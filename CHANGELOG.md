@@ -53,6 +53,30 @@ is true (Gemini Live), the delegate tool call acks immediately instead of holdin
 front tells the caller it is checking, and the reasoner's answer is injected as a terminal tool
 result when it arrives. Front tools (`onFrontToolCall`) now run off the serial event pump.
 
+### Changed — `core`: less framework work per audio frame
+
+The session's own cost per 20 ms audio frame drops from about 25 to about 7 microseconds on
+the browser path and from about 57 to about 16 on the phone path (Node 22, measured with
+`tsx scripts/bench-media-plane.ts`). The audio bytes are the same as before. This is CPU
+cost per call, not caller latency: one call used about 0.1–0.3% of a core for this work
+and now uses about 0.03–0.08%.
+
+- The session pushes `record.user_audio`, `record.assistant_audio` and `eos.audio` only
+  when something consumes them: a handler for that kind, a reader on `bus.allPackets`, or a
+  reader on `debugEvents`. A handler added later receives the frames that follow. It does
+  not receive a frame that the session handled before the handler was added. A
+  `busConfig.onQueueDelay` callback no longer sees the kinds that were not pushed, and
+  under overload these kinds no longer take places in the media queue.
+- `PipelineBusImpl` gains `hasSubscribers(kind)`. The `PipelineBus` interface does not change.
+- The `audio` field of the `audio_frame` and `playout_tick` observations is converted on
+  first read. Read it inside `observe()`. A policy that reads it gets a private copy, as
+  before; a policy that never reads it costs nothing.
+- Downsampling, G.711 mu-law and A-law, and the PCM16 byte conversions are faster and
+  return the same values. `pcm16BytesToSamples` and `pcm16SamplesToBytes` still return
+  memory the caller owns.
+- The Workers Twilio and Telnyx adapters and the `realtime` base64 helper use the native
+  `Uint8Array` base64 methods when the runtime has them.
+
 ## 4.6.3 — 2026-07-27
 
 ### Fixed — the Testing page told readers to install the internal fakes
