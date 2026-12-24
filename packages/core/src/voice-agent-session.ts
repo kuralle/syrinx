@@ -395,6 +395,15 @@ interface TurnTiming {
 /** Suffix marking a context created to speak an error fallback, so it never recurses. */
 const FALLBACK_CONTEXT_SUFFIX = ":error-fallback";
 
+/**
+ * Most policies never read the PCM, so convert it only on the first read.
+ * An odd byte count is not PCM16: convert at once, so the error is raised here.
+ */
+function lazyPcm16Samples(bytes: Uint8Array): () => Int16Array {
+  let samples = bytes.byteLength % 2 === 0 ? undefined : pcm16BytesToSamples(bytes);
+  return () => (samples ??= pcm16BytesToSamples(bytes));
+}
+
 /** Scheduler key for a pending tool call's G3 delayed-cue timer. */
 function toolCueTimerKey(contextId: string, toolId: string): string {
   return `tool_cue:${contextId}:${toolId}`;
@@ -438,6 +447,8 @@ export class VoiceAgentSession {
   private idleTimeout: IdleTimeoutManager;
   private modeSwitcher: ModeSwitcher;
   private debugPush: (event: ConversationEvent) => void;
+  /** True when a handler, a `bus.allPackets` reader or a `debugEvents` reader would see this kind. */
+  private readonly hasMediaConsumer: (kind: string) => boolean;
   private eventListeners = new Map<string, Set<EventHandler<unknown>>>();
   private currentTurnId = "";
   private busStartPromise: Promise<void> | null = null;
@@ -550,7 +561,7 @@ export class VoiceAgentSession {
     this.debugPush = push;
 
     // PipelineBus
-    this.bus = new PipelineBusImpl({
+    const bus = new PipelineBusImpl({
       ...config.busConfig,
       onQueueDelay: (kind, delayMs) => {
         // Only the kinds on the time-to-first-audio path, and only real waits.
@@ -584,6 +595,9 @@ export class VoiceAgentSession {
         });
       },
     });
+    this.bus = bus;
+    this.hasMediaConsumer = (kind) =>
+      bus.allPackets.locked || this.debugEvents.locked || bus.hasSubscribers(kind);
 
     this.segmentation = new TurnSegmentation((a) => {
       const detail =
@@ -1008,21 +1022,16 @@ export class VoiceAgentSession {
     if (this.shouldEnrollPrimarySpeaker(pkt.contextId)) {
       this.primarySpeakerGate.enrollUserTurnChunk(pkt.audio);
     }
-    if (this.endpointingOwner === "provider_stt") {
-      this.bus.push(
-        Route.Media,
-        make.recordUserAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
-        make.vadAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
-        make.sttAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
-      );
-    } else {
-      this.bus.push(
-        Route.Media,
-        make.recordUserAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
-        make.vadAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
-        make.sttAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
-        make.eosAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
-      );
+    if (this.hasMediaConsumer("record.user_audio")) {
+      this.bus.push(Route.Media, make.recordUserAudio(pkt.contextId, pkt.timestampMs, pkt.audio));
+    }
+    this.bus.push(
+      Route.Media,
+      make.vadAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
+      make.sttAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
+    );
+    if (this.endpointingOwner !== "provider_stt" && this.hasMediaConsumer("eos.audio")) {
+      this.bus.push(Route.Media, make.eosAudio(pkt.contextId, pkt.timestampMs, pkt.audio));
     }
 
     this.debugPush({
@@ -1039,11 +1048,14 @@ export class VoiceAgentSession {
 
   private observeAudioFrame(pkt: UserAudioReceivedPacket): void {
     if (pkt.audio.byteLength < 2 || pkt.audio.byteLength % 2 !== 0) return;
+    const samples = lazyPcm16Samples(pkt.audio);
     this.interaction.observe({
       kind: "audio_frame",
       contextId: pkt.contextId,
       timestampMs: pkt.timestampMs,
-      audio: pcm16BytesToSamples(pkt.audio),
+      get audio() {
+        return samples();
+      },
       sampleRateHz: pkt.sampleRateHz ?? 16_000,
     });
   }
@@ -1943,12 +1955,15 @@ export class VoiceAgentSession {
     const audioDurationMs = estimatePcm16Duration(audio, sampleRateHz);
     const now = Date.now();
     this.ttsPlayout.noteAudio(pkt.contextId, audioDurationMs, now);
+    const samples = lazyPcm16Samples(audio);
     this.interaction.observe({
       kind: "playout_tick",
       contextId: pkt.contextId,
       timestampMs: pkt.timestampMs,
       ttsActive: true,
-      audio: pcm16BytesToSamples(audio),
+      get audio() {
+        return samples();
+      },
       sampleRateHz,
     });
 
@@ -1970,7 +1985,9 @@ export class VoiceAgentSession {
       timestampMs: pkt.timestampMs,
     });
 
-    this.bus.push(Route.Media, make.recordAssistantAudio(pkt.contextId, Date.now(), audio, sampleRateHz));
+    if (this.hasMediaConsumer("record.assistant_audio")) {
+      this.bus.push(Route.Media, make.recordAssistantAudio(pkt.contextId, Date.now(), audio, sampleRateHz));
+    }
   }
 
   private normalizeOutboundAudio(audio: Uint8Array): Uint8Array {

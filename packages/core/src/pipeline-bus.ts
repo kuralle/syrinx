@@ -334,6 +334,12 @@ export class PipelineBusImpl implements PipelineBus {
     };
   }
 
+  /** True when at least one handler is registered for `kind`. */
+  hasSubscribers(kind: string): boolean {
+    const set = this.handlers.get(kind);
+    return set !== undefined && set.size > 0;
+  }
+
   async start(): Promise<void> {
     this.running = true;
     await Promise.all([this.drainMedia(), this.drainRest()]);

@@ -31,6 +31,9 @@ export interface PrimarySpeakerGateDecision {
   readonly echoRejectedFrames: number;
 }
 
+const FINGERPRINT_WINDOW_SAMPLES = 512;
+const FINGERPRINT_WINDOW_BYTES = FINGERPRINT_WINDOW_SAMPLES * 2;
+
 export class PrimarySpeakerGate {
   private readonly enabled: boolean;
   private readonly similarityThreshold: number;
@@ -40,6 +43,9 @@ export class PrimarySpeakerGate {
   private enrollFrames: SpeakerFingerprint[] = [];
   private bargeInFrames: SpeakerFingerprint[] = [];
   private assistantProfile: SpeakerFingerprint | null = null;
+  // Assistant audio that has no fingerprint yet. Length 0 means there is none.
+  private readonly pendingAssistantPcm = new Uint8Array(FINGERPRINT_WINDOW_BYTES);
+  private pendingAssistantPcmLength = 0;
 
   constructor(config: PrimarySpeakerGateConfig = {}) {
     this.enabled = config.enabled !== false;
@@ -80,21 +86,34 @@ export class PrimarySpeakerGate {
 
   observeAssistantPlayout(pcm: Uint8Array): void {
     if (!this.enabled) return;
-    const frame = extractSpeakerFingerprint(pcm);
-    if (!frame) return;
-    this.assistantProfile = frame;
+    // Only a barge-in decision reads the fingerprint, so keep the audio and compute it then.
+    // extractSpeakerFingerprint rejects these chunks; skip them so the previous chunk stays.
+    if (pcm.byteLength < MIN_SAMPLES * 2 || pcm.byteLength % 2 !== 0) return;
+    this.pendingAssistantPcmLength = Math.min(pcm.byteLength, FINGERPRINT_WINDOW_BYTES);
+    this.pendingAssistantPcm.set(pcm.subarray(0, this.pendingAssistantPcmLength));
+  }
+
+  private resolveAssistantProfile(): SpeakerFingerprint | null {
+    if (this.pendingAssistantPcmLength > 0) {
+      this.assistantProfile = extractSpeakerFingerprint(
+        this.pendingAssistantPcm.subarray(0, this.pendingAssistantPcmLength),
+      );
+      this.pendingAssistantPcmLength = 0;
+    }
+    return this.assistantProfile;
   }
 
   shouldCommitBargeIn(contextId = ""): boolean {
     if (!this.enabled || this.profile === null) return true;
     if (this.bargeInFrames.length === 0) return false;
 
+    const assistantProfile = this.resolveAssistantProfile();
     let primaryHits = 0;
     let echoRejectedFrames = 0;
     for (const frame of this.bargeInFrames) {
       const primarySim = fingerprintSimilarity(frame, this.profile);
-      if (this.assistantProfile !== null) {
-        const echoSim = fingerprintSimilarity(frame, this.assistantProfile);
+      if (assistantProfile !== null) {
+        const echoSim = fingerprintSimilarity(frame, assistantProfile);
         if (echoSim >= primarySim + this.echoDominanceMargin) {
           echoRejectedFrames += 1;
           continue;
@@ -126,7 +145,7 @@ export function extractSpeakerFingerprint(pcm: Uint8Array): SpeakerFingerprint |
   }
   if (samples.length < MIN_SAMPLES) return null;
 
-  const window = samples.length > 512 ? samples.subarray(0, 512) : samples;
+  const window = samples.length > FINGERPRINT_WINDOW_SAMPLES ? samples.subarray(0, FINGERPRINT_WINDOW_SAMPLES) : samples;
   const bands = BAND_HZ.map((hz) => goertzelMagnitude(window, hz, SAMPLE_RATE_HZ));
   const maxBand = Math.max(...bands, 1e-9);
   const normalizedBands = bands.map((b) => b / maxBand);

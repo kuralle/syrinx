@@ -56,6 +56,7 @@ export type InteractionObservation =
       readonly kind: "audio_frame";
       readonly contextId: string;
       readonly timestampMs: number;
+      /** The session converts this on first read, so read it inside `observe()`. */
       readonly audio?: Int16Array;
       readonly sampleRateHz?: number;
       readonly wordTimings?: readonly WordTiming[];
@@ -67,7 +68,10 @@ export type InteractionObservation =
       readonly timestampMs: number;
       readonly playedOutMs?: number;
       readonly ttsActive?: boolean;
-      /** PCM queued for assistant playout. Present on audio-bearing ticks. */
+      /**
+       * PCM queued for assistant playout. Present on audio-bearing ticks. The session
+       * converts it on first read, so read it inside `observe()`.
+       */
       readonly audio?: Int16Array;
       readonly sampleRateHz?: number;
     }
