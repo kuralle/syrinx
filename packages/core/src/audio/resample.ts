@@ -2,8 +2,10 @@
 
 // Windowed-sinc FIR low-pass filter for anti-alias downsampling.
 // Hann window, 127 taps — gives ~44 dB min stopband attenuation, sufficient for
-// the ≥40 dB alias-suppression requirement (F3). A polyphase structure would be
-// faster but this direct-form is simpler to audit and correct for our frame sizes.
+// the ≥40 dB alias-suppression requirement (F3).
+// Because the Hann-windowed sinc kernel is symmetric (h[half - d] === h[half + d])
+// and h[0] === h[126] === 0, interior samples use a branchless symmetric-folded
+// convolution (62 fused add+mul pairs + center tap instead of 127 bounds-checked taps).
 const FIR_TAPS = 127;
 
 function buildLowPassFir(cutoffNormalized: number): Float64Array {
@@ -29,9 +31,8 @@ function buildLowPassFir(cutoffNormalized: number): Float64Array {
 }
 
 // The FIR depends only on the (source,target) rate pair via its cutoff, which is
-// constant per connection. resamplePcm16 runs per audio chunk in the hot path, so
-// cache the kernel instead of rebuilding 127 sinc·Hann taps on every call. Bounded:
-// real deployments use a handful of distinct rate pairs (24k/16k→8k, 48k→16k, …).
+// constant per connection. Cache the kernel instead of rebuilding 127 sinc·Hann
+// taps on every call.
 const firCache = new Map<number, Float64Array>();
 
 function getLowPassFir(cutoffNormalized: number): Float64Array {
@@ -44,40 +45,95 @@ function getLowPassFir(cutoffNormalized: number): Float64Array {
   return fir;
 }
 
-// Evaluate the symmetric FIR centered at each decimated output position.
-// Using the symmetric (zero-delay) formula avoids a group-delay shift at the
-// cost of needing halfTaps future samples — which are available because we
-// process a complete chunk at once.  Edge samples (first / last halfTaps/ratio
-// output samples) use only the available taps; their amplitude tapers due to
-// the missing context, which is the accepted trade-off for stateless chunk
-// processing.
-function firDecimate(input: Int16Array, outputLength: number, ratio: number, fir: Float64Array): Int16Array {
+/**
+ * Evaluate the symmetric 127-tap FIR centered at decimated output indices
+ * `m ∈ [startOutput, endOutput)` and write into `output[0 .. endOutput - startOutput)`.
+ *
+ * Uses a branchless symmetric-folded inner loop for all interior positions
+ * (`n0 >= halfTaps && n0 + halfTaps < inputLength`), cutting multiply count
+ * in half (63 vs 127) and eliminating per-tap bounds checks.
+ */
+function firDecimateRange(
+  input: Int16Array,
+  inputLength: number,
+  startOutput: number,
+  endOutput: number,
+  ratio: number,
+  fir: Float64Array,
+): Int16Array {
+  const outCount = Math.max(0, endOutput - startOutput);
+  const output = new Int16Array(outCount);
+  if (outCount === 0) return output;
+
   const M = fir.length;
-  const halfTaps = Math.floor(M / 2); // 63 for 127-tap filter
-  const output = new Int16Array(outputLength);
-  for (let m = 0; m < outputLength; m += 1) {
-    const n0 = Math.round(m * ratio); // nearest source position for output m
-    let acc = 0;
-    // Centered: h[0] multiplies x[n0+halfTaps], h[halfTaps] multiplies x[n0],
-    // h[M-1] multiplies x[n0-halfTaps].
-    for (let k = 0; k < M; k += 1) {
-      const srcIdx = n0 - k + halfTaps;
-      if (srcIdx >= 0 && srcIdx < input.length) {
-        acc += fir[k]! * input[srcIdx]!;
+  const half = M >> 1; // 63
+  const maxInteriorN0 = inputLength - 1 - half;
+  const centerCoeff = fir[half]!;
+  // Active symmetric radius: Hann window has fir[0] === fir[126] === 0, so d=1..half-1 (1..62).
+  const activeRadius = half - 1;
+
+  for (let m = startOutput; m < endOutput; m += 1) {
+    const n0 = Math.round(m * ratio);
+    let acc: number;
+
+    if (n0 >= half && n0 <= maxInteriorN0) {
+      // Fast path: branchless symmetric-folded 4x-unrolled inner loop.
+      // Because fir[half - d] === fir[half + d], pair x[n0 - d] + x[n0 + d].
+      acc = centerCoeff * input[n0]!;
+      let d = 1;
+      for (; d <= activeRadius - 3; d += 4) {
+        acc +=
+          fir[half - d]! * (input[n0 - d]! + input[n0 + d]!) +
+          fir[half - d - 1]! * (input[n0 - d - 1]! + input[n0 + d + 1]!) +
+          fir[half - d - 2]! * (input[n0 - d - 2]! + input[n0 + d + 2]!) +
+          fir[half - d - 3]! * (input[n0 - d - 3]! + input[n0 + d + 3]!);
+      }
+      for (; d <= activeRadius; d += 1) {
+        acc += fir[half - d]! * (input[n0 - d]! + input[n0 + d]!);
+      }
+    } else {
+      // Boundary path: clamp tap range once per output sample (no inner-loop branch).
+      const kMin = Math.max(0, n0 + half - (inputLength - 1));
+      const kMax = Math.min(M - 1, n0 + half);
+      acc = 0;
+      const base = n0 + half;
+      for (let k = kMin; k <= kMax; k += 1) {
+        acc += fir[k]! * input[base - k]!;
       }
     }
-    // Clamp to Int16 range; FIR sum can slightly exceed due to rounding.
-    output[m] = Math.max(-32768, Math.min(32767, Math.round(acc)));
+
+    const rounded = Math.round(acc);
+    output[m - startOutput] = rounded < -32768 ? -32768 : rounded > 32767 ? 32767 : rounded;
   }
+
   return output;
 }
 
 function linearInterpolate(input: Int16Array, outputLength: number, ratio: number): Int16Array {
+  const len = input.length;
   const output = new Int16Array(outputLength);
+
+  // Fast path: exact 2x upsampling (e.g. 8kHz -> 16kHz telephony inbound, 24kHz -> 48kHz).
+  if (ratio === 0.5 && outputLength === len * 2) {
+    const last = len - 1;
+    for (let i = 0; i < last; i += 1) {
+      const a = input[i]!;
+      const b = input[i + 1]!;
+      const outIdx = i << 1;
+      output[outIdx] = a;
+      output[outIdx + 1] = Math.round((a + b) * 0.5);
+    }
+    const lastSample = input[last]!;
+    output[last << 1] = lastSample;
+    output[(last << 1) + 1] = lastSample;
+    return output;
+  }
+
+  const lastIdx = len - 1;
   for (let i = 0; i < outputLength; i += 1) {
     const pos = i * ratio;
-    const lo = Math.floor(pos);
-    const hi = Math.min(input.length - 1, lo + 1);
+    const lo = pos | 0;
+    const hi = lo < lastIdx ? lo + 1 : lastIdx;
     const frac = pos - lo;
     output[i] = Math.round(input[lo]! * (1 - frac) + input[hi]! * frac);
   }
@@ -105,11 +161,13 @@ export function resamplePcm16(
 
   const cutoffNormalized = (0.45 * targetSampleRateHz) / sourceSampleRateHz;
   const fir = getLowPassFir(cutoffNormalized);
-  return firDecimate(input, outputLength, ratio, fir);
+  return firDecimateRange(input, input.length, 0, outputLength, ratio, fir);
 }
 
 export class StreamingPcm16Resampler {
-  private history = new Int16Array(0);
+  private readonly historyBuf = new Int16Array(FIR_TAPS - 1);
+  private historyLength = 0;
+  private scratch = new Int16Array(FIR_TAPS - 1 + 960);
   private readonly ratio: number;
   private readonly fir: Float64Array | null;
   private readonly sourceSampleRateHz: number;
@@ -136,25 +194,39 @@ export class StreamingPcm16Resampler {
       return linearInterpolate(input, outputLength, this.ratio);
     }
 
-    const historyLength = this.history.length;
-    const combined = new Int16Array(historyLength + input.length);
-    combined.set(this.history, 0);
-    combined.set(input, historyLength);
+    const histLen = this.historyLength;
+    const totalLen = histLen + input.length;
+    if (this.scratch.length < totalLen) {
+      this.scratch = new Int16Array(totalLen);
+    }
+    const combined = this.scratch;
+    if (histLen > 0) {
+      combined.set(this.historyBuf.subarray(0, histLen), 0);
+    }
+    combined.set(input, histLen);
 
-    const fullOutputLength = outputLengthFor(combined.length, this.sourceSampleRateHz, this.targetSampleRateHz);
-    const fullOutput = firDecimate(combined, fullOutputLength, this.ratio, this.fir);
+    const fullOutputLength = outputLengthFor(totalLen, this.sourceSampleRateHz, this.targetSampleRateHz);
     let firstNewOutput = 0;
-    if (historyLength > 0) {
-      while (firstNewOutput < fullOutput.length) {
-        const centerInputIndex = Math.round(firstNewOutput * this.ratio);
-        if (centerInputIndex >= historyLength) break;
+    if (histLen > 0) {
+      // Compute firstNewOutput directly without filtering discarded history samples.
+      firstNewOutput = Math.max(0, Math.floor((histLen - 0.5) / this.ratio));
+      while (firstNewOutput < fullOutputLength && Math.round(firstNewOutput * this.ratio) < histLen) {
         firstNewOutput += 1;
       }
     }
-    const output = fullOutput.subarray(firstNewOutput);
 
-    const keepHistory = Math.min(FIR_TAPS - 1, combined.length);
-    this.history = combined.subarray(combined.length - keepHistory);
+    const output = firDecimateRange(
+      combined,
+      totalLen,
+      firstNewOutput,
+      fullOutputLength,
+      this.ratio,
+      this.fir,
+    );
+
+    const keepHistory = Math.min(FIR_TAPS - 1, totalLen);
+    this.historyBuf.set(combined.subarray(totalLen - keepHistory, totalLen), 0);
+    this.historyLength = keepHistory;
     return output;
   }
 }

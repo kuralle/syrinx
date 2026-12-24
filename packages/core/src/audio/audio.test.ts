@@ -29,6 +29,28 @@ describe("pcm16BytesToSamples (little-endian)", () => {
   });
 });
 
+describe("PCM16 conversions return memory the caller owns", () => {
+  it("pcm16BytesToSamples: changing the result does not change the input, at any byte offset", () => {
+    for (const offset of [0, 1, 2, 3]) {
+      const backing = new Uint8Array(offset + 4);
+      backing.set([0x34, 0x12, 0xcc, 0xff], offset);
+      const samples = pcm16BytesToSamples(backing.subarray(offset));
+      expect(Array.from(samples)).toEqual([0x1234, -52]);
+      samples.fill(0);
+      expect(Array.from(backing.subarray(offset))).toEqual([0x34, 0x12, 0xcc, 0xff]);
+    }
+  });
+
+  it("pcm16SamplesToBytes: changing the result does not change the input", () => {
+    const backing = new Int16Array([7, 0x1234, -52, 7]);
+    const bytes = pcm16SamplesToBytes(backing.subarray(1, 3));
+    expect(Array.from(bytes)).toEqual([0x34, 0x12, 0xcc, 0xff]);
+    expect(bytes.buffer.byteLength).toBe(4);
+    bytes.fill(0);
+    expect(Array.from(backing)).toEqual([7, 0x1234, -52, 7]);
+  });
+});
+
 describe("pcm16SamplesToBytes (little-endian)", () => {
   it("encodes a known sample sequence to LE bytes", () => {
     const samples = new Int16Array([1, 32767, -32768]);
@@ -281,5 +303,96 @@ describe("resamplePcm16 — anti-alias spectral test (F3)", () => {
     // Anti-aliased output alias must be ≥40 dB below the naive alias.
     const ratioDb = 20 * Math.log10(naiveMag / Math.max(1, aaMag));
     expect(ratioDb).toBeGreaterThanOrEqual(40);
+  });
+});
+
+// ── Downsampling equals its definition ─────────────────────────────────────
+//
+// The production kernel folds the symmetric filter and skips work at chunk
+// boundaries. These tests compare it, sample for sample, with the plain
+// definition: one 127-tap Hann-windowed sinc, evaluated at every output position.
+
+function referenceFir(cutoffNormalized: number): Float64Array {
+  const taps = 127;
+  const order = taps - 1;
+  const h = new Float64Array(taps);
+  let sum = 0;
+  for (let n = 0; n < taps; n += 1) {
+    const delay = n - order / 2;
+    const sinc = delay === 0 ? 2 * cutoffNormalized : Math.sin(2 * Math.PI * cutoffNormalized * delay) / (Math.PI * delay);
+    h[n] = sinc * (0.5 - 0.5 * Math.cos((2 * Math.PI * n) / order));
+    sum += h[n]!;
+  }
+  return h.map((value) => value / sum);
+}
+
+function referenceDecimate(input: Int16Array, sourceHz: number, targetHz: number): Int16Array {
+  const fir = referenceFir((0.45 * targetHz) / sourceHz);
+  const ratio = sourceHz / targetHz;
+  const output = new Int16Array(Math.max(1, Math.round((input.length * targetHz) / sourceHz)));
+  for (let m = 0; m < output.length; m += 1) {
+    const center = Math.round(m * ratio);
+    let acc = 0;
+    for (let k = 0; k < fir.length; k += 1) {
+      const index = center - k + 63;
+      if (index >= 0 && index < input.length) acc += fir[k]! * input[index]!;
+    }
+    output[m] = Math.max(-32768, Math.min(32767, Math.round(acc)));
+  }
+  return output;
+}
+
+/** Streaming definition: filter the last 126 samples plus the new chunk, keep outputs centred in the new chunk. */
+function referenceStream(chunks: readonly Int16Array[], sourceHz: number, targetHz: number): number[] {
+  const ratio = sourceHz / targetHz;
+  let history = new Int16Array(0);
+  const output: number[] = [];
+  for (const chunk of chunks) {
+    const combined = new Int16Array(history.length + chunk.length);
+    combined.set(history, 0);
+    combined.set(chunk, history.length);
+    const filtered = referenceDecimate(combined, sourceHz, targetHz);
+    let first = 0;
+    while (history.length > 0 && first < filtered.length && Math.round(first * ratio) < history.length) first += 1;
+    output.push(...filtered.subarray(first));
+    history = combined.subarray(combined.length - Math.min(126, combined.length));
+  }
+  return output;
+}
+
+function noise(length: number, seed: number): Int16Array {
+  const out = new Int16Array(length);
+  let state = seed >>> 0;
+  for (let i = 0; i < length; i += 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    out[i] = (state >>> 16) - 32768;
+  }
+  return out;
+}
+
+const DOWNSAMPLE_PAIRS = [
+  [48_000, 16_000],
+  [24_000, 8_000],
+  [16_000, 8_000],
+  [48_000, 8_000],
+  [44_100, 16_000],
+  [24_000, 16_000],
+] as const;
+
+describe("downsampling equals the direct 127-tap definition", () => {
+  it.each(DOWNSAMPLE_PAIRS)("whole buffer, %i Hz to %i Hz", (sourceHz, targetHz) => {
+    for (const length of [1, 62, 63, 64, 127, 480, 2000]) {
+      const input = noise(length, length + sourceHz);
+      expect([...resamplePcm16(input, sourceHz, targetHz)]).toEqual([...referenceDecimate(input, sourceHz, targetHz)]);
+    }
+  });
+
+  it.each(DOWNSAMPLE_PAIRS)("streamed in uneven chunks, %i Hz to %i Hz", (sourceHz, targetHz) => {
+    const sizes = [480, 1, 7, 126, 127, 3, 960, 2000, 2, 480, 480];
+    const chunks = sizes.map((size, index) => noise(size, 1000 + index));
+    const resampler = new StreamingPcm16Resampler(sourceHz, targetHz);
+    const actual: number[] = [];
+    for (const chunk of chunks) actual.push(...resampler.process(chunk));
+    expect(actual).toEqual(referenceStream(chunks, sourceHz, targetHz));
   });
 });

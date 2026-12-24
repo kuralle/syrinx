@@ -366,13 +366,22 @@ export async function runTelnyxEdgeWebSocketConnection(
   }
 }
 
+const utf8Decoder = new TextDecoder();
+
+type Uint8ArrayWithBase64 = Uint8Array & { toBase64?: () => string };
+type Uint8ArrayConstructorWithBase64 = Uint8ArrayConstructor & {
+  fromBase64?: (input: string) => Uint8Array;
+};
+
 function socketDataToText(data: SocketData): string {
   if (typeof data === "string") return data;
-  if (data instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(data));
-  return new TextDecoder().decode(data as Uint8Array);
+  if (data instanceof ArrayBuffer) return utf8Decoder.decode(new Uint8Array(data));
+  return utf8Decoder.decode(data as Uint8Array);
 }
 
 function base64ToBytes(value: string): Uint8Array {
+  const native = Uint8Array as Uint8ArrayConstructorWithBase64;
+  if (typeof native.fromBase64 === "function") return native.fromBase64(value);
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
@@ -380,6 +389,8 @@ function base64ToBytes(value: string): Uint8Array {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
+  const typed = bytes as Uint8ArrayWithBase64;
+  if (typeof typed.toBase64 === "function") return typed.toBase64();
   let binary = "";
   const chunkSize = 0x8000;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
