@@ -51,6 +51,14 @@ import { WebSocketClientTransport } from "./websocket-transport.js";
 export type { ClientTransport, ClientTransportHandlers } from "./transport.js";
 export { WebSocketClientTransport } from "./websocket-transport.js";
 export {
+  WebRtcClientTransport,
+  WhipSignalingAdapter,
+  type WebRtcClientTransportOptions,
+  type WebRtcSignalingAdapter,
+  type WebRtcTransportStats,
+  type WhipSignalingAdapterOptions,
+} from "./webrtc-transport.js";
+export {
   BROWSER_OPUS_FRAME_DURATION_MS,
   BROWSER_OPUS_SAMPLE_RATE_HZ,
   BROWSER_SUPPORTED_INPUT_CODECS,

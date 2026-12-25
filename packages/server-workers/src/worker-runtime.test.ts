@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -86,6 +86,24 @@ function newMiniflare(build: WorkerBuild, bindings: Record<string, unknown>): Mi
   } as MiniflareOptions);
 }
 
+async function buildProbe(name: string, source: string): Promise<Miniflare> {
+  const dir = await makeTempDir();
+  const config = join(dir, "wrangler.jsonc");
+  await writeFile(
+    config,
+    JSON.stringify({ name, main: "probe.ts", compatibility_date: "2026-06-01", compatibility_flags: ["nodejs_compat"] }),
+  );
+  await writeFile(join(dir, "probe.ts"), source);
+  await symlink(join(PKG_ROOT, "node_modules"), join(dir, "node_modules"));
+  const build = await buildWorker(config);
+  return new Miniflare({
+    modules: build.modules,
+    modulesRoot: build.modulesRoot,
+    compatibilityDate: "2026-06-01",
+    compatibilityFlags: ["nodejs_compat"],
+  } as MiniflareOptions);
+}
+
 describe("audio kernel in workerd", () => {
   it("resamples and compands exactly like the Node host", async () => {
     const input = Int16Array.from({ length: 480 }, (_, i) => Math.round(12_000 * Math.sin((2 * Math.PI * i) / 24)));
@@ -127,23 +145,6 @@ export default {
 
 describe("opus in workerd", () => {
   const packages = (path: string): string => JSON.stringify(join(REPO_ROOT, "packages", path));
-
-  async function buildProbe(name: string, source: string): Promise<Miniflare> {
-    const dir = await makeTempDir();
-    const config = join(dir, "wrangler.jsonc");
-    await writeFile(
-      config,
-      JSON.stringify({ name, main: "probe.ts", compatibility_date: "2026-06-01", compatibility_flags: ["nodejs_compat"] }),
-    );
-    await writeFile(join(dir, "probe.ts"), source);
-    const build = await buildWorker(config);
-    return new Miniflare({
-      modules: build.modules,
-      modulesRoot: build.modulesRoot,
-      compatibilityDate: "2026-06-01",
-      compatibilityFlags: ["nodejs_compat"],
-    } as MiniflareOptions);
-  }
 
   function tone(frequencyHz: number, sampleRateHz: number, seconds: number): Int16Array {
     return Int16Array.from({ length: sampleRateHz * seconds }, (_, i) =>
@@ -258,6 +259,59 @@ export default {
       });
       expect((2 * Math.hypot(re, im)) / heard.length).toBeGreaterThan(8_000);
       ws.close();
+    } finally {
+      await mf.dispose();
+    }
+  }, 30_000);
+});
+
+describe("silero vad in workerd", () => {
+  it("finds the caller's speech in a real recording", async () => {
+    const mf = await buildProbe(
+      "silero-probe",
+      `import { PipelineBusImpl, Route } from "@kuralle-syrinx/core";
+import { SileroVADPlugin } from "@kuralle-syrinx/silero-vad/workers";
+export default {
+  async fetch(request) {
+    const pcm = new Uint8Array(await request.arrayBuffer());
+    const bus = new PipelineBusImpl();
+    const events = [];
+    let atMs = 0;
+    for (const kind of ["vad.speech_started", "vad.speech_ended", "vad.error"]) {
+      bus.on(kind, (packet) => { events.push({ kind, contextId: packet.contextId, atMs }); });
+    }
+    const running = bus.start();
+    const vad = new SileroVADPlugin();
+    await vad.initialize(bus, {});
+    for (let offset = 0; offset < pcm.byteLength; offset += 640) {
+      atMs = offset / 32;
+      bus.push(Route.Media, { kind: "vad.audio", contextId: "call", timestampMs: atMs, audio: pcm.subarray(offset, offset + 640) });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await vad.close();
+    bus.stop();
+    await running;
+    return Response.json(events);
+  },
+};
+`,
+    );
+    try {
+      const speech = readWav16kMono(TURN_DETECTION_FIXTURE);
+      const silence = WORKER_INPUT_RATE_HZ;
+      const pcm = new Int16Array(speech.length + 2 * silence);
+      pcm.set(speech, silence);
+      const response = await mf.dispatchFetch("http://localhost/", { method: "POST", body: new Uint8Array(pcm.buffer) });
+      const events = (await response.json()) as Array<{ kind: string; contextId: string; atMs: number }>;
+      expect(events.length).toBeGreaterThanOrEqual(2);
+      expect(events.every((event) => event.contextId === "call")).toBe(true);
+      expect(events.map((event) => event.kind)).toEqual(
+        events.map((_, i) => (i % 2 === 0 ? "vad.speech_started" : "vad.speech_ended")),
+      );
+      const speechEndsAtMs = 1_000 + (speech.length / WORKER_INPUT_RATE_HZ) * 1_000;
+      expect(events[0]!.atMs).toBeGreaterThanOrEqual(1_000);
+      expect(events[0]!.atMs).toBeLessThan(speechEndsAtMs);
+      expect(events.at(-1)!.kind).toBe("vad.speech_ended");
     } finally {
       await mf.dispose();
     }

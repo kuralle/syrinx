@@ -6,9 +6,7 @@ import {
   type AudioMode,
   type TextToSpeechAudioPacket,
   type TextToSpeechEndPacket,
-  type TextToSpeechPlayoutProgressPacket,
   type UserAudioReceivedPacket,
-  type UserTextReceivedPacket,
   type VoiceAgentSession,
   type VoiceAgentSessionEvents,
 } from "@kuralle-syrinx/core";
@@ -30,10 +28,8 @@ import {
   BROWSER_OPUS_FRAME_DURATION_MS,
   BROWSER_OPUS_SAMPLE_RATE_HZ,
   BrowserOpusLink,
-  parseCodecCapability,
-  type CodecCapabilityMessage,
 } from "./browser-opus.js";
-import { announceTurnEpoch, parseTurnChange, type TurnChangeMessage } from "./turn-epoch.js";
+import { announceTurnEpoch } from "./turn-epoch.js";
 import {
   type AudioSequenceState,
   type ManagedSession,
@@ -45,8 +41,19 @@ import {
   resampleAudioBytes,
   socketDataToBytes,
 } from "./inbound-audio.js";
+import { applyControlMessage, nonNegativeInteger, parseClientMessage, positiveInteger } from "./client-message.js";
 import { TurnMetricsTracker, type TurnTimestampState } from "./turn-metrics.js";
 import { onUserTurnEnd } from "./user-turn-end.js";
+export {
+  attachWebRtcSession,
+  exchangeCloudflareRealtimeOffer,
+  type CloudflareRealtimeAnswer,
+  type CloudflareRealtimeOffer,
+  type WebRtcHostOptions,
+  type WebRtcPeerBridge,
+  type WebRtcSessionHandle,
+  WebRtcSessionHost,
+} from "./webrtc-host.js";
 
 export interface EdgeRecorder {
   onUserAudio(contextId: string, audio: Uint8Array, sampleRateHz: number): void;
@@ -79,15 +86,6 @@ export interface VoiceEdgeWebSocketUpgrade {
   readonly response: Response;
   readonly controller?: WorkersInboundSocketController;
 }
-
-type ClientMessage =
-  | TurnChangeMessage
-  | { readonly type: "text"; readonly text: string; readonly contextId?: string }
-  | { readonly type: "audio"; readonly audio: string; readonly contextId?: string; readonly sampleRateHz: number; readonly sequence?: number }
-  | { readonly type: "client_interrupt"; readonly assistantContextId?: string; readonly contextId?: string }
-  | { readonly type: "playout_progress"; readonly contextId?: string; readonly playedOutMs: number; readonly complete?: boolean }
-  | CodecCapabilityMessage
-  | { readonly type: "ping" };
 
 interface EdgeConnectionState {
   managed: ManagedSession | null;
@@ -533,49 +531,12 @@ function handleClientMessage(
     return nextContextId;
   }
   const message = parseClientMessage(JSON.parse(typeof data === "string" ? data : textDecoder.decode(data)));
-  if (message.type === "ping") return currentContextId;
   if (message.type === "codec_capability") {
     opus.negotiate(message.downlinkEncoding === "opus", message.audioMode);
     return currentContextId;
   }
-  if (message.type === "turn_change") {
-    turnEpochs.register(message.turnEpoch, message.turnId);
-    return currentContextId;
-  }
-  if (message.type === "client_interrupt") {
-    const interruptedContextId = message.assistantContextId ?? message.contextId ?? currentContextId;
-    if (interruptedContextId) session.requestClientInterrupt(interruptedContextId);
-    return currentContextId;
-  }
-  if (message.type === "playout_progress") {
-    const progressContextId = message.contextId ?? currentContextId;
-    if (progressContextId) {
-      session.bus.push(Route.Main, {
-        kind: "tts.playout_progress",
-        contextId: progressContextId,
-        timestampMs: Date.now(),
-        playedOutMs: message.playedOutMs,
-        complete: message.complete ?? false,
-      } satisfies TextToSpeechPlayoutProgressPacket);
-    }
-    return currentContextId;
-  }
-  if (message.type === "text") {
-    const nextContextId = message.contextId ?? contextId();
-    session.bus.push(Route.Main, {
-      kind: "turn.change",
-      contextId: nextContextId,
-      previousContextId: currentContextId,
-      reason: "websocket_text_turn",
-      timestampMs: Date.now(),
-    });
-    session.bus.push(Route.Main, {
-      kind: "user.text_received",
-      contextId: nextContextId,
-      timestampMs: Date.now(),
-      text: message.text,
-    } satisfies UserTextReceivedPacket);
-    return nextContextId;
+  if (message.type !== "audio") {
+    return applyControlMessage(session, message, currentContextId, contextId, turnEpochs);
   }
   const nextContextId = message.contextId ?? currentContextId;
   if (nextContextId !== currentContextId) {
@@ -592,51 +553,6 @@ function handleClientMessage(
   const audio = resampleAudioBytes(decodeBase64(message.audio), message.sampleRateHz, inputSampleRateHz, streamingResamplers);
   session.media.pushInbound(audio, inputSampleRateHz, nextContextId);
   return nextContextId;
-}
-
-function parseClientMessage(value: unknown): ClientMessage {
-  if (!isRecord(value)) throw new Error("Websocket JSON message must be an object");
-  if (value.type === "ping") return { type: "ping" };
-  if (value.type === "turn_change") return parseTurnChange(value);
-  if (value.type === "codec_capability") return parseCodecCapability(value);
-  if (value.type === "client_interrupt") {
-    return {
-      type: "client_interrupt",
-      assistantContextId: optionalString(value.assistantContextId),
-      contextId: optionalString(value.contextId),
-    };
-  }
-  if (value.type === "playout_progress") {
-    const playedOutMs = nonNegativeInteger(value.playedOutMs);
-    if (playedOutMs === null) {
-      throw new Error("Websocket playout_progress playedOutMs must be a non-negative integer");
-    }
-    return {
-      type: "playout_progress",
-      contextId: optionalString(value.contextId),
-      playedOutMs,
-      complete: typeof value.complete === "boolean" ? value.complete : undefined,
-    };
-  }
-  if (value.type === "text") {
-    const text = optionalString(value.text);
-    if (!text) throw new Error("Websocket JSON text must be a non-empty string");
-    return { type: "text", text, contextId: optionalString(value.contextId) };
-  }
-  if (value.type === "audio") {
-    const audio = optionalString(value.audio);
-    const sampleRateHz = positiveInteger(value.sampleRateHz);
-    if (!audio) throw new Error("Websocket JSON audio must be a non-empty base64 string");
-    if (!sampleRateHz) throw new Error("JSON websocket audio sampleRateHz must be a positive integer");
-    return {
-      type: "audio",
-      audio,
-      contextId: optionalString(value.contextId),
-      sampleRateHz,
-      sequence: nonNegativeInteger(value.sequence) ?? undefined,
-    };
-  }
-  throw new Error("Unsupported client message type");
 }
 
 function rememberInputSequence(
@@ -698,24 +614,6 @@ function sanitizeSessionId(value: string): string {
   const trimmed = value.trim();
   if (/^[A-Za-z0-9_.:-]{1,128}$/.test(trimmed)) return trimmed;
   return defaultSessionId();
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function positiveInteger(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return null;
-  return value;
-}
-
-function nonNegativeInteger(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
-  return value;
 }
 
 function requireTtsAudioSampleRate(value: unknown): number | null {

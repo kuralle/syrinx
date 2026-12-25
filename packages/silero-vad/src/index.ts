@@ -1,147 +1,29 @@
-import { fileURLToPath } from "node:url";
+import type {} from "./webassembly.js";
+import { readFileSync } from "node:fs";
+import { SileroVadKernel } from "./kernel.js";
+import { SileroVADPlugin as WasmSileroVADPlugin } from "./plugin.js";
 
-import type { PipelineBus } from "@kuralle-syrinx/core";
-import {
-  ErrorCategory,
-  Route,
-  type PluginConfig,
-  type VoiceErrorPacket,
-  type VoicePlugin,
-  isRecoverable,
-  optionalStringConfig,
-} from "@kuralle-syrinx/core";
-import {
-  CONTEXT_SAMPLES_16K,
-  Pcm16WindowBuffer,
-  SileroVadStateMachine,
-  readVadTuning,
-  windowRms,
-} from "./vad-state-machine.js";
+export { SileroVadKernel } from "./kernel.js";
 
-type Ort = typeof import("onnxruntime-node");
-type InferenceSession = import("onnxruntime-node").InferenceSession;
+type WasmRuntime = {
+  readonly WebAssembly: { readonly Module: new (bytes: Uint8Array) => WebAssembly.Module };
+};
 
-const DEFAULT_MODEL_PATH = fileURLToPath(new URL("../models/silero_vad.onnx", import.meta.url));
-const DEFAULT_SAMPLE_RATE = 16000;
+let cached: WebAssembly.Module | null = null;
 
-export class SileroVADPlugin implements VoicePlugin {
-  private bus: PipelineBus | null = null;
-  private session: InferenceSession | null = null;
-  private ort: Ort | null = null;
-  private state = new Float32Array(2 * 1 * 128);
-  private context = new Float32Array(CONTEXT_SAMPLES_16K);
-  private readonly windows = new Pcm16WindowBuffer();
-  private machine: SileroVadStateMachine | null = null;
-  private sampleRate = DEFAULT_SAMPLE_RATE;
-  private disposers: Array<() => void> = [];
-  private frameQueue: Promise<void> = Promise.resolve();
+function loadModule(): WebAssembly.Module {
+  if (cached) return cached;
+  const { WebAssembly: runtime } = globalThis as unknown as WasmRuntime;
+  cached = new runtime.Module(readFileSync(new URL("../wasm/silero_vad.wasm", import.meta.url)));
+  return cached;
+}
 
-  async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
-    this.bus = bus;
-    this.sampleRate = readSampleRate(config);
-    this.machine = new SileroVadStateMachine(bus, readVadTuning(config), () => this.resetModelState());
-
-    const modelPath = optionalStringConfig(config, "model_path") ?? DEFAULT_MODEL_PATH;
-    this.ort = await import("onnxruntime-node");
-    this.session = await this.ort.InferenceSession.create(modelPath, {
-      executionProviders: ["cpu"],
-      interOpNumThreads: 1,
-      intraOpNumThreads: 1,
-    });
-    this.resetModelState();
-    this.machine.noteModelReset();
-
-    this.disposers.push(
-      bus.on("vad.audio", (pkt) => {
-        this.enqueueAudio(pkt.audio, pkt.contextId);
-      }),
-    );
-  }
-
-  async processAudio(audio: Uint8Array, contextId: string): Promise<void> {
-    if (!this.bus || !this.session || !this.ort || !this.machine) return;
-    if (audio.byteLength % 2 !== 0) {
-      this.emitError(contextId, new Error("VAD audio must be 16-bit PCM with even byte length"));
-      return;
-    }
-
-    this.windows.push(audio);
-    for (let window = this.windows.next(); window; window = this.windows.next()) {
-      const rms = windowRms(window);
-      const confidence = await this.runModel(window, contextId);
-      this.machine.observe(confidence, contextId, rms);
-    }
-  }
-
-  async close(): Promise<void> {
-    for (const dispose of this.disposers.splice(0)) dispose();
-    this.bus = null;
-    this.session = null;
-    this.ort = null;
-    this.windows.clear();
-    this.resetModelState();
-  }
-
-  private async runModel(window: Float32Array, contextId: string): Promise<number> {
-    if (!this.session || !this.ort) return 0;
-
-    const input = new Float32Array(CONTEXT_SAMPLES_16K + window.length);
-    input.set(this.context, 0);
-    input.set(window, CONTEXT_SAMPLES_16K);
-
-    try {
-      const output = await this.session.run({
-        input: new this.ort.Tensor("float32", input, [1, input.length]),
-        state: new this.ort.Tensor("float32", this.state, [2, 1, 128]),
-        sr: new this.ort.Tensor("int64", BigInt64Array.from([BigInt(this.sampleRate)]), []),
-      });
-
-      const probability = output["output"]?.data?.[0];
-      const nextState = output["stateN"]?.data;
-      if (nextState instanceof Float32Array) {
-        this.state = new Float32Array(nextState);
-      }
-      this.context = input.slice(-CONTEXT_SAMPLES_16K);
-
-      return typeof probability === "number" ? probability : 0;
-    } catch (err) {
-      this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
-      return 0;
-    }
-  }
-
-  private enqueueAudio(audio: Uint8Array, contextId: string): void {
-    this.frameQueue = this.frameQueue
-      .then(() => this.processAudio(audio, contextId))
-      .catch((err: unknown) => {
-        this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
-      });
-  }
-
-  private resetModelState(): void {
-    this.state = new Float32Array(2 * 1 * 128);
-    this.context = new Float32Array(CONTEXT_SAMPLES_16K);
-  }
-
-  private emitError(contextId: string, err: Error): void {
-    const packet: VoiceErrorPacket = {
-      kind: "vad.error",
-      contextId,
-      timestampMs: Date.now(),
-      component: "vad",
-      category: ErrorCategory.InvalidInput,
-      cause: err,
-      isRecoverable: isRecoverable(ErrorCategory.InvalidInput),
-    };
-    this.bus?.push(Route.Critical, packet);
+export class SileroVADPlugin extends WasmSileroVADPlugin {
+  constructor(load: () => WebAssembly.Module = loadModule) {
+    super(load);
   }
 }
 
-function readSampleRate(config: PluginConfig): number {
-  const value = config["sample_rate"];
-  const sampleRate = typeof value === "number" && Number.isFinite(value) ? value : DEFAULT_SAMPLE_RATE;
-  if (sampleRate !== 16000) {
-    throw new Error(`SileroVADPlugin requires 16 kHz PCM input, got ${String(sampleRate)} Hz`);
-  }
-  return sampleRate;
+export function createSileroVadKernel(): SileroVadKernel {
+  return new SileroVadKernel(loadModule());
 }

@@ -6,6 +6,7 @@ OUT_DIR="$ROOT/.edge-build"
 OUT_FILE="$OUT_DIR/worker.js"
 META_FILE="$OUT_DIR/worker.meta.json"
 PROVIDER_OUT_FILE="$OUT_DIR/provider-cartesia.js"
+VAD_OUT_FILE="$OUT_DIR/silero-vad.js"
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
@@ -25,16 +26,17 @@ bundle() {
 
 bundle "$ROOT/packages/server-workers/src/worker.ts" --outfile="$OUT_FILE" --metafile="$META_FILE"
 bundle "$ROOT/packages/cartesia/src/index.ts" --outfile="$PROVIDER_OUT_FILE"
+bundle "$ROOT/packages/silero-vad/src/workers.ts" --outfile="$VAD_OUT_FILE"
 
-for pattern in 'from "ws"' 'onnxruntime-node' 'node:net' 'node:http' 'node:tls' 'createServer(' '.handleUpgrade(' 'WebAssembly.Module(' 'getBuiltinModule'; do
-  if grep -Fq "$pattern" "$OUT_FILE" "$PROVIDER_OUT_FILE"; then
+for pattern in 'from "ws"' 'onnxruntime-node' 'onnxruntime-web' 'node:net' 'node:http' 'node:tls' 'createServer(' '.handleUpgrade(' 'WebAssembly.Module(' 'getBuiltinModule'; do
+  if grep -Fq "$pattern" "$OUT_FILE" "$PROVIDER_OUT_FILE" "$VAD_OUT_FILE"; then
     echo "edge bundle contains forbidden pattern: $pattern" >&2
     exit 1
   fi
 done
 
-if grep -Fq 'node:fs' "$PROVIDER_OUT_FILE"; then
-  echo "provider edge bundle imports node:fs" >&2
+if grep -Fq 'node:fs' "$PROVIDER_OUT_FILE" "$VAD_OUT_FILE"; then
+  echo "provider or VAD edge bundle imports node:fs" >&2
   exit 1
 fi
 
@@ -60,4 +62,9 @@ for module in syrinx_media.wasm opus_simd.wasm; do
   fi
 done
 
-echo "edge bundle clean: $OUT_FILE $PROVIDER_OUT_FILE"
+if ! grep -Fq 'silero_vad.wasm"' "$VAD_OUT_FILE"; then
+  echo "VAD edge bundle does not import silero_vad.wasm as a WebAssembly module" >&2
+  exit 1
+fi
+
+echo "edge bundle clean: $OUT_FILE $PROVIDER_OUT_FILE $VAD_OUT_FILE"

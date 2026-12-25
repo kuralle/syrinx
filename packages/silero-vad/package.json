@@ -2,7 +2,7 @@
   "name": "@kuralle-syrinx/silero-vad",
   "version": "5.0.0",
   "private": false,
-  "description": "Silero VAD plugin for Syrinx \u2014 ONNX voice activity detection for Node and Workers",
+  "description": "Silero VAD plugin for Syrinx \u2014 pure WebAssembly voice activity detection for Node and Workers",
   "keywords": [
     "voice",
     "voice-agent",
@@ -10,7 +10,7 @@
     "syrinx",
     "vad",
     "silero",
-    "onnx"
+    "wasm"
   ],
   "license": "MIT",
   "homepage": "https://github.com/kuralle/syrinx#readme",
@@ -26,19 +26,23 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./workers": "./src/workers.ts"
+    ".": {
+      "workerd": "./src/workers.ts",
+      "node": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./workers": "./src/workers.ts",
+    "./kernel": "./src/kernel.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json",
+    "build:wasm": "bash scripts/build-wasm.sh",
     "prepublishOnly": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@kuralle-syrinx/core": "workspace:*",
-    "onnxruntime-node": "1.24.3",
-    "onnxruntime-web": "1.24.3"
+    "@kuralle-syrinx/core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
@@ -50,18 +54,34 @@
     "types": "./dist/index.d.ts",
     "exports": {
       ".": {
-        "types": "./dist/index.d.ts",
-        "default": "./dist/index.js"
+        "workerd": {
+          "types": "./dist/workers.d.ts",
+          "default": "./dist/workers.js"
+        },
+        "node": {
+          "types": "./dist/index.d.ts",
+          "default": "./dist/index.js"
+        },
+        "default": {
+          "types": "./dist/index.d.ts",
+          "default": "./dist/index.js"
+        }
       },
       "./workers": {
         "types": "./dist/workers.d.ts",
         "default": "./dist/workers.js"
+      },
+      "./kernel": {
+        "types": "./dist/kernel.d.ts",
+        "default": "./dist/kernel.js"
       }
     }
   },
   "files": [
     "dist",
     "src",
+    "wasm",
+    "wasm.d.ts",
     "README.md"
   ]
 }

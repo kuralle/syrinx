@@ -58,6 +58,7 @@
   },
   "devDependencies": {
     "@kuralle-syrinx/media-wasm": "workspace:*",
+    "@kuralle-syrinx/silero-vad": "workspace:*",
     "@cloudflare/workers-types": "^4.20260601.0",
     "@types/node": "^22.0.0",
     "esbuild": "^0.28.1",

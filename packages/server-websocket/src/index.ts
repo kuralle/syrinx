@@ -70,6 +70,16 @@ export {
 } from "./carrier-commands.js";
 export { wireCarrierControl, type CarrierControlOptions } from "./wire-carrier-control.js";
 export {
+  attachWebRtcSession,
+  exchangeCloudflareRealtimeOffer,
+  type CloudflareRealtimeAnswer,
+  type CloudflareRealtimeOffer,
+  type WebRtcHostOptions,
+  type WebRtcPeerBridge,
+  type WebRtcSessionHandle,
+  WebRtcSessionHost,
+} from "./webrtc-host.js";
+export {
   BackgroundAudioMixer,
   wireBackgroundThinking,
   wireBackgroundBackchannel,

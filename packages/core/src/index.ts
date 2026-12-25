@@ -252,7 +252,30 @@ export { categorizeSttError, categorizeTtsError, categorizeLlmError, isRecoverab
 
 export { DEFAULT_RETRY_CONFIG, VOICE_PROVIDER_RETRY_CONFIG, VOICE_PROVIDER_OUTAGE_RETRY_CONFIG, readRetryConfig, readProviderRetryConfig, retryDelayMs, waitForRetryDelay, type RetryConfig } from "./retry.js";
 
-export { ProviderFallback, type FallbackProvider, type ProviderFallbackOptions } from "./provider-fallback.js";
+export {
+  ProviderCircuitBreaker,
+  type CircuitBreakerKey,
+  type CircuitState,
+  type ProviderCircuitBreakerOptions,
+} from "./circuit-breaker.js";
+export { type FailoverCandidate, type FailoverPoolOptions } from "./failover-candidate.js";
+export {
+  SttFailoverPool,
+  TtsFailoverPool,
+  DuplexFailoverPool,
+  type SttFailoverPoolOptions,
+  type TtsFailoverPoolOptions,
+  type DuplexFailoverPoolOptions,
+} from "./failover-pool.js";
+export {
+  NetworkImpairmentChannel,
+  generateSyntheticSpeechPcm16,
+  mulberry32,
+  runMediaPlaneEvaluation,
+  type MediaEvalReport,
+  type NetworkImpairmentProfile,
+  type NetworkImpairmentStats,
+} from "./media-eval-harness.js";
 
 export { TimerScheduler, type Scheduler, type ScheduledCallback } from "./scheduler.js";
 

@@ -2,6 +2,29 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## Unreleased
+
+### Breaking — `silero-vad`: a Rust WebAssembly kernel replaces ONNX Runtime
+
+Silero VAD v5 now runs from one `.wasm` file on Node, Cloudflare Workers and browsers.
+`onnxruntime-node` and `onnxruntime-web` are no longer dependencies of this package. The
+`model_path`, `model_bytes` and `model_url` config keys are gone: the weights are inside the
+kernel. To supply the kernel yourself, pass a `WebAssembly.Module` as `wasm_module`.
+
+### Breaking — `core`: `ProviderFallback` is removed
+
+Use `SttFailoverPool`, `TtsFailoverPool` or `DuplexFailoverPool`. A pool is itself a plugin.
+It moves a live call to the next provider and replays what the failed one had not finished.
+`ProviderCircuitBreaker` keeps a failed provider out of rotation until its cooldown ends.
+
+### Added
+
+- `browser-client`: `WebRtcClientTransport`, with WHIP signaling by default.
+- `server-websocket`: `attachWebRtcSession` connects a session to a WebRTC peer with the same
+  control messages as the WebSocket transport, on Node and Workers.
+  `exchangeCloudflareRealtimeOffer` publishes an offer to a Cloudflare Realtime app.
+- `core`: `runMediaPlaneEvaluation` replays a scripted call under seeded packet loss and jitter.
+
 ## 5.0.0 — 2026-12-25
 
 This is a major release. It has three breaking changes and two smaller changes that can
