@@ -19,4 +19,7 @@ jobs:
       # Typecheck is scoped to published packages; examples/02 has a known
       # pre-existing failure (run-studio-bargein-e2e.ts, missing playwright-core).
       - run: pnpm -r --filter './packages/*' typecheck
+      # The publish build compiles without the test files, so it sees a narrower set of
+      # types than the type check. A package that only builds with test types fails here.
+      - run: pnpm -r --filter './packages/*' build
       - run: pnpm -r test

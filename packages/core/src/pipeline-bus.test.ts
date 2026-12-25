@@ -294,4 +294,19 @@ describe("PipelineBusImpl", () => {
       expect(fn2).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe("runtime without a Node `process` global", () => {
+    it("constructs and delivers an audio packet pushed on Route.Main", () => {
+      const delivered = vi.fn();
+      vi.stubGlobal("process", undefined);
+      try {
+        const bus = createBus();
+        bus.on("tts.audio", delivered);
+        // An audio kind on Route.Main takes the path that asks whether development checks are on.
+        expect(() => bus.push(Route.Main, pkt("tts.audio"))).not.toThrow();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
 });

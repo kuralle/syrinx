@@ -20,6 +20,16 @@
 import type { VoicePacket, AsyncPacket, VoiceErrorPacket } from "./packets.js";
 import { ErrorCategory, type ConversationMetricPacket, type PipelineErrorPacket } from "./packets.js";
 
+// `process` is a Node global. Some runtimes that run the bus do not have it, and a package
+// that compiles without Node types cannot see it. Bundlers replace the literal
+// `process.env.NODE_ENV`, so that expression stays as written.
+declare const process: { readonly env: Readonly<Record<string, string | undefined>> } | undefined;
+
+/** Development checks are off in production, and off where there is no `process` to ask. */
+function devChecksEnabled(): boolean {
+  return typeof process !== "undefined" && process.env.NODE_ENV !== "production";
+}
+
 // =============================================================================
 // Public Types
 // =============================================================================
@@ -179,7 +189,7 @@ export class PipelineBusImpl implements PipelineBus {
   private warnedMainMediaKinds = new Set<string>();
   private warnedSlowKinds = new Set<string>();
   /** Timing every handler costs a clock read per dispatch, so it is dev-only. */
-  private readonly timeHandlers = process.env.NODE_ENV !== "production";
+  private readonly timeHandlers = devChecksEnabled();
   private allPacketsController:
     | ReadableStreamDefaultController<{ route: Route; packet: VoicePacket }>
     | null = null;
@@ -403,7 +413,7 @@ export class PipelineBusImpl implements PipelineBus {
   private warnMediaOnMainOnce(kind: string): void {
     if (this.warnedMainMediaKinds.has(kind)) return;
     this.warnedMainMediaKinds.add(kind);
-    if (process.env.NODE_ENV !== "production") {
+    if (devChecksEnabled()) {
       console.warn(
         `PipelineBus: media kind "${kind}" pushed onto Route.Main — use Route.Media instead.`,
       );
