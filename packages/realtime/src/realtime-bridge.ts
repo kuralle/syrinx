@@ -1,20 +1,23 @@
 import {
-  Route,
   asExchangeId,
   asResponseId,
-  asTurnId,
   assistantResponseCompleted,
   assistantResponseInterrupted,
   assistantResponseStarted,
+  asTurnId,
   categorizeLlmError,
+  ErrorCategory,
+  concatBytes,
+  toError,
+  Route,
   userTurnCommitted,
   type DelegateQueryPacket,
   type DelegateResultPacket,
   type EndOfSpeechPacket,
-  type InterruptTtsPacket,
-  type InterruptionDetectedPacket,
-  type LlmErrorPacket,
   type ExchangeId,
+  type InterruptionDetectedPacket,
+  type InterruptTtsPacket,
+  type LlmErrorPacket,
   type LlmToolCallPacket,
   type LlmToolResultPacket,
   type PipelineBus,
@@ -23,13 +26,13 @@ import {
   type Reasoner,
   type ReasonerMessage,
   type ResponseId,
-  type UserAudioReceivedPacket,
-  type UserTextReceivedPacket,
   type SttResultPacket,
   type TextToSpeechAudioPacket,
   type TextToSpeechPlayoutProgressPacket,
   type TurnChangePacket,
   type TurnId,
+  type UserAudioReceivedPacket,
+  type UserTextReceivedPacket,
   type VoicePlugin,
 } from "@kuralle-syrinx/core";
 import {
@@ -195,7 +198,7 @@ export class RealtimeBridge implements VoicePlugin {
       if (!this.bus || isAbortError(err)) return;
       this.onError(
         this.bus,
-        err instanceof Error ? err : new Error(String(err)),
+        toError(err),
         false,
       );
     }
@@ -293,7 +296,7 @@ export class RealtimeBridge implements VoicePlugin {
   ): void {
     this.handleFrontTool(bus, ev).catch((err) => {
       if (!this.bus || isAbortError(err)) return;
-      this.onError(bus, err instanceof Error ? err : new Error(String(err)), true);
+      this.onError(bus, toError(err), true);
     });
   }
 
@@ -306,7 +309,7 @@ export class RealtimeBridge implements VoicePlugin {
     try {
       result = (await this.opts.onFrontToolCall({ toolId: ev.toolId, toolName: ev.toolName, args: ev.args })) ?? "";
     } catch (err) {
-      this.onError(bus, err instanceof Error ? err : new Error(String(err)), true);
+      this.onError(bus, toError(err), true);
       return;
     }
     this.adapter.injectToolResult(ev.toolId, result);
@@ -318,7 +321,7 @@ export class RealtimeBridge implements VoicePlugin {
   ): void {
     this.delegateTask = this.runDelegate(bus, ev).catch((err) => {
       if (!this.bus || isAbortError(err)) return;
-      this.onError(bus, err instanceof Error ? err : new Error(String(err)), false);
+      this.onError(bus, toError(err), false);
     });
   }
 
@@ -347,6 +350,7 @@ export class RealtimeBridge implements VoicePlugin {
         bus,
         new Error(`delegate tool "${ev.toolName}" called without a string "${queryArg}" argument`),
         true,
+        ErrorCategory.InvalidInput,
       );
       return;
     }
@@ -468,7 +472,7 @@ export class RealtimeBridge implements VoicePlugin {
       }
     } catch (err) {
       if (isAbortError(err)) return;
-      this.onError(bus, err instanceof Error ? err : new Error(String(err)), false);
+      this.onError(bus, toError(err), false);
       return;
     } finally {
       if (this.inflight === controller) this.inflight = undefined;
@@ -800,13 +804,18 @@ export class RealtimeBridge implements VoicePlugin {
     bus.push(Route.Media, packet);
   }
 
-  private onError(bus: PipelineBus, cause: Error, isRecoverable: boolean): void {
+  private onError(
+    bus: PipelineBus,
+    cause: Error,
+    isRecoverable: boolean,
+    category: ErrorCategory = categorizeLlmError(cause),
+  ): void {
     const packet: LlmErrorPacket = {
       kind: "llm.error",
       contextId: this.contextId,
       timestampMs: Date.now(),
       component: "bridge",
-      category: categorizeLlmError(cause),
+      category,
       cause,
       isRecoverable,
     };
@@ -816,13 +825,6 @@ export class RealtimeBridge implements VoicePlugin {
 
 function userTranscript(contextId: string, timestampMs: number, text: string): SttResultPacket {
   return { kind: "stt.result", contextId, timestampMs, text, confidence: 0 };
-}
-
-function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
-  const out = new Uint8Array(a.byteLength + b.byteLength);
-  out.set(a, 0);
-  out.set(b, a.byteLength);
-  return out;
 }
 
 function resampleWith(resampler: StreamingPcm16Resampler, pcm16: Uint8Array): Uint8Array {

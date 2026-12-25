@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-
-// Every function here returns memory that the caller owns. On a little-endian host
-// the PCM16 byte layout already matches Int16Array, so one native copy replaces the
-// per-sample loop.
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([0x0102]).buffer)[0] === 0x02;
 
 export function pcm16BytesToSamples(audio: Uint8Array): Int16Array {

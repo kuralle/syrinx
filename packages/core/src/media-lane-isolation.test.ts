@@ -1,17 +1,32 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { PipelineBusImpl, Route } from "./pipeline-bus.js";
-import type { VoicePacket, ConversationMetricPacket } from "./packets.js";
+import type { VoicePacket } from "./packets.js";
+import { collectMetrics, settle } from "./test-helpers.js";
 
 function pkt(kind: string, contextId = "ctx-1"): VoicePacket {
   return { kind, contextId, timestampMs: Date.now() } as VoicePacket;
 }
+
+const running: Array<() => Promise<void>> = [];
+
+function start(bus: PipelineBusImpl): void {
+  const drain = bus.start();
+  running.push(async () => {
+    bus.stop();
+    await drain;
+  });
+}
+
+afterEach(async () => {
+  for (const stop of running.splice(0)) await stop();
+});
 
 describe("media lane isolation", () => {
   it.each(["tts.audio", "user.audio_received"])(
     "dispatches %s before push returns while a Main handler is blocked",
     async (kind) => {
       const bus = new PipelineBusImpl();
-      const drain = bus.start();
+      start(bus);
       let release!: () => void;
       const blocked = new Promise<void>((resolve) => {
         release = resolve;
@@ -28,9 +43,7 @@ describe("media lane isolation", () => {
         { serial: true },
       );
       const heard: string[] = [];
-      bus.on(kind, (p: VoicePacket) => {
-        heard.push(p.contextId);
-      });
+      bus.on(kind, (p: VoicePacket) => { heard.push(p.contextId); });
 
       bus.push(Route.Main, pkt("tts.text"));
       await vi.waitFor(() => expect(mainStarted).toBe(true));
@@ -39,29 +52,21 @@ describe("media lane isolation", () => {
       expect(heard).toEqual(["a", "b"]);
       expect(mainFinished).toBe(false);
       release();
-      bus.stop();
-      await drain;
     },
   );
 
   it("holds media pushed before start and delivers it in order, synchronously, at start", async () => {
     const bus = new PipelineBusImpl();
     const heard: string[] = [];
-    bus.on("stt.audio", (p) => {
-      heard.push(p.contextId);
-    });
-    bus.on("stt.finalize", () => {
-      heard.push("finalize");
-    });
+    bus.on("stt.audio", (p) => { heard.push(p.contextId); });
+    bus.on("stt.finalize", () => { heard.push("finalize"); });
     bus.push(Route.Media, pkt("stt.audio", "a"), pkt("stt.audio", "b"));
     bus.push(Route.Main, pkt("stt.finalize"));
     expect(heard).toEqual([]);
 
-    const drain = bus.start();
+    start(bus);
 
     expect(heard).toEqual(["a", "b", "finalize"]);
-    bus.stop();
-    await drain;
   });
 
   it("finishes delivering stt.audio to every subscriber before a finalize pushed during it", async () => {
@@ -71,19 +76,13 @@ describe("media lane isolation", () => {
       heard.push("endpointer");
       bus.push(Route.Main, pkt("stt.finalize"));
     });
-    bus.on("stt.audio", () => {
-      heard.push("stt");
-    });
-    bus.on("stt.finalize", () => {
-      heard.push("finalize");
-    });
-    const drain = bus.start();
+    bus.on("stt.audio", () => { heard.push("stt"); });
+    bus.on("stt.finalize", () => { heard.push("finalize"); });
+    start(bus);
 
     bus.push(Route.Media, pkt("stt.audio"));
 
     expect(heard).toEqual(["endpointer", "stt", "finalize"]);
-    bus.stop();
-    await drain;
   });
 
   it.each(["tts.audio", "stt.audio", "stt.finalize"])(
@@ -93,13 +92,9 @@ describe("media lane isolation", () => {
       const errors: string[] = [];
       let heard = 0;
       bus.on(kind, async () => {}, { serial: true });
-      bus.on(kind, () => {
-        heard += 1;
-      });
-      bus.on("pipeline.error", (p) => {
-        errors.push(p.cause.message);
-      });
-      const drain = bus.start();
+      bus.on(kind, () => { heard += 1; });
+      bus.on("pipeline.error", (p) => { errors.push(p.cause.message); });
+      start(bus);
 
       bus.push(Route.Media, pkt(kind), pkt(kind));
 
@@ -107,10 +102,8 @@ describe("media lane isolation", () => {
       await vi.waitFor(() => expect(errors).toHaveLength(1));
       expect(errors[0]).toContain(`"${kind}" is dispatched synchronously on the media lane`);
       bus.push(Route.Media, pkt(kind));
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await settle(5);
       expect(errors).toHaveLength(1);
-      bus.stop();
-      await drain;
     },
   );
 
@@ -126,13 +119,11 @@ describe("media lane isolation", () => {
       },
       { serial: true },
     );
-    const drain = bus.start();
+    start(bus);
 
     bus.push(Route.Critical, pkt("record.assistant_audio", "a"), pkt("record.assistant_audio", "b"));
 
     await vi.waitFor(() => expect(order).toEqual(["start a", "end a", "start b", "end b"]));
-    bus.stop();
-    await drain;
   });
 
   it("reports a media handler that throws or rejects, and still runs the other handlers", async () => {
@@ -149,20 +140,14 @@ describe("media lane isolation", () => {
       },
       { concurrent: true },
     );
-    bus.on("tts.audio", () => {
-      heard += 1;
-    });
-    bus.on("pipeline.error", (p) => {
-      errors.push(p.cause.message);
-    });
-    const drain = bus.start();
+    bus.on("tts.audio", () => { heard += 1; });
+    bus.on("pipeline.error", (p) => { errors.push(p.cause.message); });
+    start(bus);
 
     bus.push(Route.Media, pkt("tts.audio"));
 
     expect(heard).toBe(1);
     await vi.waitFor(() => expect(errors).toEqual(["threw", "rejected"]));
-    bus.stop();
-    await drain;
   });
 
   it("warns once per media kind pushed on Route.Main in dev", () => {
@@ -179,28 +164,19 @@ describe("media lane isolation", () => {
 
   it("drops the oldest media, and reports it, when more is pushed before start than the lane holds", async () => {
     const dropped: string[] = [];
-    const metrics: string[] = [];
     const heard: string[] = [];
     const bus = new PipelineBusImpl({
       mediaCapacity: 2,
-      onMediaDrop: (d) => {
-        dropped.push(d.contextId);
-      },
+      onMediaDrop: (d) => { dropped.push(d.contextId); },
     });
-    bus.on("tts.audio", (p) => {
-      heard.push(p.contextId);
-    });
-    bus.on("metric.conversation", (p) => {
-      metrics.push((p as ConversationMetricPacket).name);
-    });
+    bus.on("tts.audio", (p) => { heard.push(p.contextId); });
+    const metrics = collectMetrics(bus);
 
     bus.push(Route.Media, pkt("tts.audio", "1"), pkt("tts.audio", "2"), pkt("tts.audio", "3"));
-    const drain = bus.start();
+    start(bus);
 
     expect(heard).toEqual(["2", "3"]);
     expect(dropped).toEqual(["1"]);
-    await vi.waitFor(() => expect(metrics).toEqual(["pipeline.bus.media.dropped"]));
-    bus.stop();
-    await drain;
+    await vi.waitFor(() => expect(metrics.map(([name]) => name)).toEqual(["pipeline.bus.media.dropped"]));
   });
 });

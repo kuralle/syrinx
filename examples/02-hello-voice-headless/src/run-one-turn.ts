@@ -1,13 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// This example's default kernel: Deepgram STT + SileroVAD + an OpenAI-backed
-// ReasoningBridge + Cartesia TTS. Hardcoded providers are legitimate HERE —
-// this is a demo harness, not a shipped package — but the mechanics of
-// actually driving a turn (feed audio, capture the transcript/reply/timings,
-// write artifacts) must not be duplicated. That part moved to
-// @kuralle-syrinx/cli's `driveTurn` (LDT-20): this file builds the session,
-// `driveTurn` runs it. There is exactly one implementation of "run a turn".
-
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -55,7 +45,6 @@ export interface RunOneTurnOptions {
 
 export interface ExtendedRunOneTurnOptions extends RunOneTurnOptions {
   readonly sessionOverrides?: HeadlessSessionOptions;
-  /** Skips WAV read; must be mono 16 kHz PCM decoded samples. */
   readonly syntheticMono16kSamples?: Readonly<Int16Array>;
   readonly realtimePacing?: boolean;
 }
@@ -73,16 +62,6 @@ export function ensureRepoRootDotenv(): void {
   loadDotenv({ path: resolve(repoRoot, ".env") });
 }
 
-export function coerceGoogleGenAiKey(): void {
-  if (
-    !process.env["GOOGLE_GENERATIVE_AI_API_KEY"] &&
-    typeof process.env["GEMINI_API_KEY"] === "string" &&
-    process.env["GEMINI_API_KEY"].length > 0
-  ) {
-    process.env["GOOGLE_GENERATIVE_AI_API_KEY"] = process.env["GEMINI_API_KEY"];
-  }
-}
-
 export function listMissingVoiceHeadlessEnvKeys(): string[] {
   const missing: string[] = [];
   if (!process.env["DEEPGRAM_API_KEY"]?.trim()) missing.push("DEEPGRAM_API_KEY");
@@ -95,7 +74,6 @@ async function resolveKernelOptions(ext: ExtendedRunOneTurnOptions): Promise<Hea
   if (ext.sessionOverrides !== undefined) return ext.sessionOverrides;
 
   ensureRepoRootDotenv();
-  coerceGoogleGenAiKey();
   const missing = listMissingVoiceHeadlessEnvKeys();
   if (missing.length > 0) throw new Error(`missing live provider env: ${missing.join(", ")}`);
 

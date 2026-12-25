@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Wires flag parsing -> validation -> file generation -> (optional) install.
-
 import { resolveOptions, warningsFor, type RawFlags } from "./options.js";
 import { buildFileMap, runNpmInstall, writeProject } from "./write-project.js";
 import type { CliIO } from "./cli.js";

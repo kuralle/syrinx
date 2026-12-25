@@ -8,7 +8,7 @@ transport edge and hands the agent runtime a clean stream of mono PCM16 audio.
 
 ## What it provides
 
-- Resumable WebSocket audio protocol (mono PCM16, turn and session management,
+- Resumable WebSocket audio protocol (PCM16 or Opus, turn and session management,
   sequence and sample-rate locks, reconnect within a retention window).
 - Streaming STT and TTS provider adapters (Deepgram incl. Flux semantic end-of-turn, Cartesia,
   ElevenLabs — multi-context WS TTS + Scribe v2 realtime STT, Google, Grok, Gemini, OpenAI-compatible
@@ -18,10 +18,31 @@ transport edge and hands the agent runtime a clean stream of mono PCM16 audio.
   transfer. **Unit-verified only** — no live carrier credentials in this build; treat green unit
   tests as protocol-correctness, not carrier certification (real IVR DTMF decode, trunk G.722
   negotiation, and a live transfer bridge are unverified).
-- A provider-testing suite for realtime audio backends.
+- A provider testing guide, from local protocol tests to a deployed Worker.
 - Runs on Node **and** Cloudflare Workers — one hibernatable Durable Object per
   conversation (`WebSocketPair` inbound, timers→DO alarms, SQLite session store,
-  optional R2 call recording). See `docs/serverless-edge-port-implementation-notes.md`.
+  optional R2 call recording).
+
+## Media Plane v2
+
+Node and Cloudflare Workers run the same media code and give the same output.
+
+- **DSP:** `media-wasm`, a Rust WebAssembly SIMD128 kernel, does resampling, G.711, G.722 and
+  mixing. Audio frames move through a synchronous lane, separate from control packets.
+- **Opus:** encodes and decodes on Node, Workers and browsers.
+- **Wire format:** `syrinx.audio.v2` puts a 16-byte binary header in front of each frame. The
+  header carries the codec, sample rate, sequence number and turn.
+- **Telephony:** when the carrier and the provider use the same codec, frames pass through
+  without transcoding.
+- **Turn-taking:** Silero VAD runs as pure WebAssembly SIMD128. Three layers decide when a turn
+  ends: voice activity, a turn model or the STT provider, and an optional marker the reasoner
+  writes at the start of its reply.
+- **Interruption:** the session tracks the caller's and the agent's audio on separate timelines.
+  `PlayoutLedger` records what the caller heard, so history keeps only that part.
+- **Failover:** `SttFailoverPool`, `TtsFailoverPool` and `DuplexFailoverPool` move a live call to
+  the next provider and replay unfinished work.
+- **WebRTC:** `attachWebRtcSession` and `WebRtcClientTransport` carry the same session over a
+  peer connection.
 
 ## Edge deployment (Cloudflare Workers)
 
@@ -83,8 +104,8 @@ CARTESIA_API_KEY=
 CARTESIA_VOICE_ID=
 ```
 
-See `docs/websocket-audio-protocol.md` for the wire protocol and
-`PROVIDER-TESTING.md` for the provider test matrix.
+See the [architecture reference](https://syrinx.asyncdot.com/reference/architecture/) for how the
+parts fit together and [`PROVIDER-TESTING.md`](PROVIDER-TESTING.md) for how to test a provider.
 
 ## Contributing
 

@@ -4,24 +4,24 @@ import { decodeMuLawToPcm16, encodePcm16ToMuLaw } from "./mulaw.js";
 import { decodeALawToPcm16, encodePcm16ToALaw } from "./alaw.js";
 import { resamplePcm16, resamplePcm16Streaming, StreamingPcm16Resampler } from "./resample.js";
 
-describe("pcm16BytesToSamples (little-endian)", () => {
-  it("decodes a known LE byte sequence", () => {
-    const bytes = new Uint8Array([0x01, 0x00, 0xff, 0x7f, 0x00, 0x80]);
-    const samples = pcm16BytesToSamples(bytes);
-    expect(samples[0]).toBe(1);
-    expect(samples[1]).toBe(32767);
-    expect(samples[2]).toBe(-32768);
+describe.each([
+  ["little-endian", pcm16BytesToSamples, pcm16SamplesToBytes, [0x01, 0x00, 0xff, 0x7f, 0x00, 0x80]],
+  ["big-endian", bigEndianPcm16BytesToSamples, pcm16SamplesToBigEndianBytes, [0x00, 0x01, 0x7f, 0xff, 0x80, 0x00]],
+])("PCM16 %s bytes", (_order, toSamples, toBytes, knownBytes) => {
+  const knownSamples = [1, 32767, -32768];
+
+  it("decodes and encodes a known byte sequence", () => {
+    expect([...toSamples(new Uint8Array(knownBytes))]).toEqual(knownSamples);
+    expect([...toBytes(new Int16Array(knownSamples))]).toEqual(knownBytes);
   });
 
   it("throws on odd byte length", () => {
-    expect(() => pcm16BytesToSamples(new Uint8Array(3))).toThrow(/even/);
+    expect(() => toSamples(new Uint8Array(3))).toThrow(/even/);
   });
 
-  it("round-trips through pcm16SamplesToBytes", () => {
+  it("round-trips samples through bytes", () => {
     const original = new Int16Array([0, 1, -1, 32767, -32768, 1000, -1000]);
-    const bytes = pcm16SamplesToBytes(original);
-    const recovered = pcm16BytesToSamples(bytes);
-    expect(Array.from(recovered)).toEqual(Array.from(original));
+    expect(toSamples(toBytes(original))).toEqual(original);
   });
 });
 
@@ -47,90 +47,26 @@ describe("PCM16 conversions return memory the caller owns", () => {
   });
 });
 
-describe("pcm16SamplesToBytes (little-endian)", () => {
-  it("encodes a known sample sequence to LE bytes", () => {
-    const samples = new Int16Array([1, 32767, -32768]);
-    const bytes = pcm16SamplesToBytes(samples);
-    expect(bytes[0]).toBe(0x01);
-    expect(bytes[1]).toBe(0x00);
-    expect(bytes[2]).toBe(0xff);
-    expect(bytes[3]).toBe(0x7f);
-    expect(bytes[4]).toBe(0x00);
-    expect(bytes[5]).toBe(0x80);
-  });
-});
-
-describe("bigEndianPcm16BytesToSamples", () => {
-  it("decodes a known BE byte sequence", () => {
-    const bytes = new Uint8Array([0x00, 0x01, 0x7f, 0xff, 0x80, 0x00]);
-    const samples = bigEndianPcm16BytesToSamples(bytes);
-    expect(samples[0]).toBe(1);
-    expect(samples[1]).toBe(32767);
-    expect(samples[2]).toBe(-32768);
-  });
-
-  it("throws on odd byte length", () => {
-    expect(() => bigEndianPcm16BytesToSamples(new Uint8Array(3))).toThrow(/even/);
-  });
-
-  it("round-trips through pcm16SamplesToBigEndianBytes", () => {
-    const original = new Int16Array([0, 1, -1, 32767, -32768, 1000]);
-    const bytes = pcm16SamplesToBigEndianBytes(original);
-    const recovered = bigEndianPcm16BytesToSamples(bytes);
-    expect(Array.from(recovered)).toEqual(Array.from(original));
-  });
-});
-
-describe("LE vs BE byte order", () => {
-  it("produces distinct byte sequences for the same samples", () => {
-    const samples = new Int16Array([256]);
-    const le = pcm16SamplesToBytes(samples);
-    const be = pcm16SamplesToBigEndianBytes(samples);
-    expect(le[0]).not.toBe(be[0]);
-  });
-
-  it("LE bytes decoded as BE yield wrong values and vice versa", () => {
-    const samples = new Int16Array([1000, -500]);
-    const leBytes = pcm16SamplesToBytes(samples);
-    const beBytes = pcm16SamplesToBigEndianBytes(samples);
-    const mismatch = bigEndianPcm16BytesToSamples(leBytes);
-    expect(mismatch[0]).not.toBe(1000);
-    const mismatch2 = pcm16BytesToSamples(beBytes);
-    expect(mismatch2[0]).not.toBe(1000);
-  });
-});
-
-describe("μ-law round-trip", () => {
+describe.each([
+  ["μ-law", encodePcm16ToMuLaw, decodeMuLawToPcm16, 8],
+  ["A-law", encodePcm16ToALaw, decodeALawToPcm16, 16],
+])("%s round-trip", (_law, encode, decode, silenceTolerance) => {
   it("round-trips silence to near zero", () => {
-    const silence = new Int16Array(160);
-    const encoded = encodePcm16ToMuLaw(silence);
-    const decoded = decodeMuLawToPcm16(encoded);
-    for (let i = 0; i < decoded.length; i += 1) {
-      expect(Math.abs(decoded[i]!)).toBeLessThanOrEqual(8);
-    }
+    for (const sample of decode(encode(new Int16Array(160)))) expect(Math.abs(sample)).toBeLessThanOrEqual(silenceTolerance);
   });
 
-  it("round-trips a sine wave within μ-law quantization tolerance", () => {
-    const N = 160;
-    const input = new Int16Array(N);
-    for (let i = 0; i < N; i += 1) {
-      input[i] = Math.round(16000 * Math.sin((2 * Math.PI * 1000 * i) / 8000));
-    }
-    const encoded = encodePcm16ToMuLaw(input);
-    expect(encoded.length).toBe(N);
-    const decoded = decodeMuLawToPcm16(encoded);
-    for (let i = 0; i < N; i += 1) {
-      expect(Math.abs(decoded[i]! - input[i]!)).toBeLessThanOrEqual(1638);
-    }
+  it("round-trips a 1 kHz sine within quantization tolerance", () => {
+    const input = tone(1_000, 8_000, 160, 16_000);
+    const encoded = encode(input);
+    expect(encoded.length).toBe(160);
+    const decoded = decode(encoded);
+    for (const [i, sample] of input.entries()) expect(Math.abs(decoded[i]! - sample)).toBeLessThanOrEqual(1638);
   });
 
-  it("preserves sign correctly", () => {
-    const positive = new Int16Array([10000]);
-    const negative = new Int16Array([-10000]);
-    const decPos = decodeMuLawToPcm16(encodePcm16ToMuLaw(positive));
-    const decNeg = decodeMuLawToPcm16(encodePcm16ToMuLaw(negative));
-    expect(decPos[0]).toBeGreaterThan(0);
-    expect(decNeg[0]).toBeLessThan(0);
+  it("preserves sign", () => {
+    const [positive, negative] = decode(encode(new Int16Array([10_000, -10_000])));
+    expect(positive).toBeGreaterThan(0);
+    expect(negative).toBeLessThan(0);
   });
 });
 

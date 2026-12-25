@@ -1,22 +1,7 @@
-// SPDX-License-Identifier: MIT
-
 import { Route, type PipelineBus } from "@kuralle-syrinx/core";
 
 const PROGRESS_THROTTLE_MS = 200;
 
-/**
- * Tracks realtime playout position per context for one connection and emits
- * `tts.playout_progress` as paced audio reaches the wire. This makes the output
- * transport the authoritative playout clock that the engine's turn-taking (and,
- * later, recording) consume — instead of reconstructing timing from TTS
- * generation arrival, which is provider-stream-rate dependent.
- *
- * - `onFramePlayed` is wired to the PacedPlayoutQueue and called per frame; it
- *   accumulates and emits throttled progress.
- * - `complete` is called from the transport's end-of-context drain (the control
- *   frame that runs after all audio has been paced out) and is authoritative.
- * - `discard` drops a context on interrupt/clear without emitting completion.
- */
 export class PlayoutProgressEmitter {
   private readonly playedOutMs = new Map<string, number>();
   private readonly lastEmittedMs = new Map<string, number>();

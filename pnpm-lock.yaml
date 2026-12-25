@@ -22,9 +22,6 @@ importers:
 
   .:
     devDependencies:
-      dotenv:
-        specifier: ^16.6.1
-        version: 16.6.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -68,37 +65,6 @@ importers:
       '@kuralle-agents/skills':
         specifier: ^0.8.5
         version: 0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3)
-      ai:
-        specifier: ^6.0.0
-        version: 6.0.191(zod@4.4.3)
-      zod:
-        specifier: ^4.0.0
-        version: 4.4.3
-    devDependencies:
-      '@cloudflare/workers-types':
-        specifier: ^4.20250601.0
-        version: 4.20260603.1
-      wrangler:
-        specifier: ^4.0.0
-        version: 4.97.0(@cloudflare/workers-types@4.20260603.1)
-
-  apps/kuralle-edge-aigateway:
-    dependencies:
-      '@ai-sdk/openai':
-        specifier: ^3.0.0
-        version: 3.0.67(zod@4.4.3)
-      '@kuralle-agents/core':
-        specifier: ^0.8.5
-        version: 0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3)
-      '@kuralle-agents/rag':
-        specifier: ^0.8.5
-        version: 0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3)
-      '@kuralle-agents/skills':
-        specifier: ^0.8.5
-        version: 0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3)
-      '@kuralle-agents/vectorize-store':
-        specifier: ^0.8.5
-        version: 0.8.5(@kuralle-agents/rag@0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3))
       ai:
         specifier: ^6.0.0
         version: 6.0.191(zod@4.4.3)
@@ -233,30 +199,12 @@ importers:
 
   examples/02-hello-voice-headless:
     dependencies:
-      '@ai-sdk/google':
-        specifier: ^3.0.0
-        version: 3.0.79(zod@4.4.3)
       '@ai-sdk/openai':
         specifier: ^3.0.67
         version: 3.0.67(zod@4.4.3)
-      '@evan/opus':
-        specifier: 1.0.3
-        version: 1.0.3
-      '@kuralle-agents/core':
-        specifier: ^0.8.5
-        version: 0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3)
-      '@kuralle-agents/rag':
-        specifier: ^0.8.5
-        version: 0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3)
-      '@kuralle-agents/skills':
-        specifier: ^0.8.5
-        version: 0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3)
       '@kuralle-syrinx/aisdk':
         specifier: workspace:*
         version: link:../../packages/aisdk
-      '@kuralle-syrinx/browser-client':
-        specifier: workspace:*
-        version: link:../../packages/browser-client
       '@kuralle-syrinx/cartesia':
         specifier: workspace:*
         version: link:../../packages/cartesia
@@ -269,73 +217,31 @@ importers:
       '@kuralle-syrinx/deepgram':
         specifier: workspace:*
         version: link:../../packages/deepgram
-      '@kuralle-syrinx/elevenlabs':
-        specifier: workspace:*
-        version: link:../../packages/elevenlabs
-      '@kuralle-syrinx/gemini':
-        specifier: workspace:*
-        version: link:../../packages/gemini
-      '@kuralle-syrinx/grok':
-        specifier: workspace:*
-        version: link:../../packages/grok
-      '@kuralle-syrinx/kuralle':
-        specifier: workspace:*
-        version: link:../../packages/kuralle
-      '@kuralle-syrinx/mastra':
-        specifier: workspace:*
-        version: link:../../packages/mastra
-      '@kuralle-syrinx/openai-tts':
-        specifier: workspace:*
-        version: link:../../packages/openai-tts
-      '@kuralle-syrinx/pipecat-smart-turn':
-        specifier: workspace:*
-        version: link:../../packages/pipecat-smart-turn
-      '@kuralle-syrinx/realtime':
-        specifier: workspace:*
-        version: link:../../packages/realtime
-      '@kuralle-syrinx/recorder':
-        specifier: workspace:*
-        version: link:../../packages/recorder
       '@kuralle-syrinx/server-websocket':
         specifier: workspace:*
         version: link:../../packages/server-websocket
       '@kuralle-syrinx/silero-vad':
         specifier: workspace:*
         version: link:../../packages/silero-vad
-      '@kuralle-syrinx/test':
-        specifier: workspace:*
-        version: link:../../packages/test
-      '@kuralle-syrinx/tts-core':
-        specifier: workspace:*
-        version: link:../../packages/tts-core
-      '@kuralle-syrinx/ws':
-        specifier: workspace:*
-        version: link:../../packages/ws
-      '@mastra/core':
-        specifier: ^1.41.0
-        version: 1.41.0(@cfworker/json-schema@4.1.1)(ai@6.0.191(zod@4.4.3))(express@5.2.1)(zod@4.4.3)
       ai:
         specifier: ^6.0.0
         version: 6.0.191(zod@4.4.3)
       dotenv:
         specifier: ^16.6.1
         version: 16.6.1
-      wavefile:
-        specifier: ^11.0.0
-        version: 11.0.0
-      ws:
-        specifier: '>=8.21.0'
-        version: 8.21.0
-      zod:
-        specifier: ^4.1.8
-        version: 4.4.3
     devDependencies:
+      '@kuralle-syrinx/browser-client':
+        specifier: workspace:*
+        version: link:../../packages/browser-client
+      '@kuralle-syrinx/test':
+        specifier: workspace:*
+        version: link:../../packages/test
+      '@kuralle-syrinx/ws':
+        specifier: workspace:*
+        version: link:../../packages/ws
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19
-      '@types/ws':
-        specifier: ^8.18.1
-        version: 8.18.1
       '@typescript-eslint/eslint-plugin':
         specifier: ^8.59.2
         version: 8.59.4(@typescript-eslint/parser@8.59.4(eslint@10.4.0(jiti@2.7.0))(typescript@6.0.3))(eslint@10.4.0(jiti@2.7.0))(typescript@6.0.3)
@@ -397,9 +303,6 @@ importers:
 
   packages/aisdk:
     dependencies:
-      '@ai-sdk/openai':
-        specifier: ^3.0.67
-        version: 3.0.67(zod@4.4.3)
       '@kuralle-syrinx/core':
         specifier: workspace:*
         version: link:../core
@@ -422,9 +325,6 @@ importers:
 
   packages/browser-client:
     dependencies:
-      '@evan/opus':
-        specifier: 1.0.3
-        version: 1.0.3
       '@kuralle-syrinx/core':
         specifier: workspace:*
         version: link:../core
@@ -438,9 +338,6 @@ importers:
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
-      vite:
-        specifier: 6.4.3
-        version: 6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.0)
       vitest:
         specifier: ^3.2.6
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.19.19)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.0)
@@ -580,6 +477,9 @@ importers:
       '@kuralle-syrinx/stt-core':
         specifier: workspace:*
         version: link:../stt-core
+      '@kuralle-syrinx/tts-core':
+        specifier: workspace:*
+        version: link:../tts-core
       '@kuralle-syrinx/ws':
         specifier: workspace:*
         version: link:../ws
@@ -856,9 +756,6 @@ importers:
         specifier: '>=8.21.0'
         version: 8.21.0
     devDependencies:
-      '@evan/opus':
-        specifier: 1.0.3
-        version: 1.0.3
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19
@@ -889,12 +786,6 @@ importers:
       '@kuralle-agents/vectorize-store':
         specifier: ^0.8.5
         version: 0.8.5(@kuralle-agents/rag@0.8.5(ai@6.0.191(zod@4.4.3))(zod@4.4.3))
-      '@kuralle-syrinx/aisdk':
-        specifier: workspace:*
-        version: link:../aisdk
-      '@kuralle-syrinx/cartesia':
-        specifier: workspace:*
-        version: link:../cartesia
       '@kuralle-syrinx/cf-agents':
         specifier: workspace:*
         version: link:../cf-agents
@@ -913,12 +804,6 @@ importers:
       '@kuralle-syrinx/realtime':
         specifier: workspace:*
         version: link:../realtime
-      '@kuralle-syrinx/recorder':
-        specifier: workspace:*
-        version: link:../recorder
-      '@kuralle-syrinx/server-websocket':
-        specifier: workspace:*
-        version: link:../server-websocket
       '@kuralle-syrinx/ws':
         specifier: workspace:*
         version: link:../ws
@@ -990,9 +875,6 @@ importers:
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19
-      miniflare:
-        specifier: ^4.20260601.0
-        version: 4.20260601.0
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
@@ -1050,9 +932,6 @@ importers:
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
-      vitest:
-        specifier: ^3.2.6
-        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.19.19)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.0)
 
   packages/tts-core:
     dependencies:
@@ -1139,12 +1018,6 @@ packages:
 
   '@ai-sdk/gateway@3.0.120':
     resolution: {integrity: sha512-MYKAeD2q7/sa1ZdqtL2tw0Me0B8Tok6Q/fhkJDhJl39dG8u+VBlWO9yk9lcdm784bM418o1EKObo4aOxs6+18Q==}
-    engines: {node: '>=18'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
-
-  '@ai-sdk/google@3.0.79':
-    resolution: {integrity: sha512-QWVAvYeA7JzEX2wkSyXOWv/I9PD9kvTzdykkSTLi+Eu8RyJ6gA0tdPIGa8esEtOcHE//G5vy6FTB70qQw8l/uw==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -5873,12 +5746,6 @@ snapshots:
       '@ai-sdk/provider': 3.0.10
       '@ai-sdk/provider-utils': 4.0.27(zod@4.4.3)
       '@vercel/oidc': 3.2.0
-      zod: 4.4.3
-
-  '@ai-sdk/google@3.0.79(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 3.0.10
-      '@ai-sdk/provider-utils': 4.0.27(zod@4.4.3)
       zod: 4.4.3
 
   '@ai-sdk/openai@3.0.67(zod@4.4.3)':

@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Streaming WSOLA (Waveform Similarity Overlap-Add) time-stretch.
-// Pitch-preserving tempo control: tempo < 1 slows, > 1 speeds, 1.0 passthrough.
-// Matches the intent of ffmpeg atempo without an ffmpeg runtime dependency.
-
 const PASSTHROUGH_EPS = 1e-6;
 const FRAME_MS = 0.03;
 const SEARCH_MS = 0.01;
@@ -18,29 +12,18 @@ export class WsolaTimeStretch {
   private readonly searchRadius: number;
   private readonly window: Float64Array;
 
-  /** Accumulated input samples (float). */
   private input: Float64Array = new Float64Array(0);
   private inputLen = 0;
-  /** Absolute sample index of input[0] in the stream. */
   private inputOrigin = 0;
 
-  /** Overlap-add synthesis buffer (float). */
   private ola: Float64Array = new Float64Array(0);
   private olaLen = 0;
-  /** Absolute synthesis index of ola[0]. */
   private olaOrigin = 0;
-  /**
-   * Absolute synthesis index up to which samples are final (no further OLA).
-   * After placing a frame at absSynth, samples in [0, absSynth) are complete.
-   */
   private emitThrough = 0;
 
-  /** Ideal analysis position (absolute input sample index). */
   private analysisPos = 0;
-  /** Absolute synthesis index for the next frame. */
   private synthPos = 0;
   private havePrev = false;
-  /** Natural continuation of previous frame (hs samples) for waveform matching. */
   private prevContinuation: Float64Array;
 
   constructor(tempo: number, sampleRateHz: number) {
@@ -81,7 +64,6 @@ export class WsolaTimeStretch {
 
   private extractReady(flushing: boolean): Int16Array {
     while (this.tryAddFrame(flushing)) {
-      // keep consuming frames while input allows
     }
 
     if (flushing) {
@@ -114,10 +96,6 @@ export class WsolaTimeStretch {
     return out;
   }
 
-  /**
-   * Place one more synthesis frame via WSOLA.
-   * @returns false when more input is needed or the stream is exhausted.
-   */
   private tryAddFrame(flushing: boolean): boolean {
     const frame = this.frame;
     const hs = this.hs;
@@ -132,21 +110,16 @@ export class WsolaTimeStretch {
       this.havePrev = true;
       this.analysisPos = this.ha;
       this.synthPos = hs;
-      // Samples [0, hs) still receive the next frame's OLA contribution.
       this.emitThrough = 0;
       return true;
     }
 
-    // Need a full frame at some position in [ideal - search, ideal + search].
     const ideal = this.analysisPos;
     if (!flushing) {
-      // Require full right-side search room so offsets are unbiased while streaming.
       if (inputEnd < ideal + frame + search) return false;
     } else {
-      // On flush, accept any position that can hold a frame near the ideal.
       if (inputEnd < ideal - search + frame && inputEnd < frame) return false;
       if (inputEnd - this.inputOrigin < frame) return false;
-      // If even the earliest searchable start cannot fit a frame, stop.
       const latestStart = inputEnd - frame;
       if (latestStart < Math.max(this.inputOrigin, ideal - search)) return false;
     }
@@ -157,7 +130,6 @@ export class WsolaTimeStretch {
     this.storeContinuation(bestLocal);
     this.analysisPos = ideal + this.ha;
     this.synthPos = absSynth + hs;
-    // After placing frame at absSynth, no future frame touches [0, absSynth).
     this.emitThrough = absSynth;
     return true;
   }
@@ -252,7 +224,6 @@ export class WsolaTimeStretch {
   }
 }
 
-/** Symmetric Hann window; 50% overlap is COLA (overlapping windows sum ≈ 1). */
 function hann(n: number): Float64Array {
   const w = new Float64Array(n);
   if (n === 1) {

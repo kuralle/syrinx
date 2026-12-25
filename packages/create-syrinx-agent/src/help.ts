@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 export const HELP_TEXT = `create-syrinx-agent — scaffold a Syrinx voice agent project.
 
 One generator with conditional emission, not enumerated template directories:

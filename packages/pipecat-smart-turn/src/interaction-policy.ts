@@ -13,6 +13,7 @@ import {
   type SemanticEndpointFusionConfig,
 } from "./semantic-completeness.js";
 import { LocalSmartTurnV3Predictor, type SmartTurnPredictor } from "./predictor.js";
+import { readNonNegativeNumber } from "./smart-turn-types.js";
 
 const SAMPLE_RATE = 16000;
 const DEFAULT_MAX_AUDIO_SAMPLES = SAMPLE_RATE * 8;
@@ -260,11 +261,6 @@ function clampProbability(value: number): number {
 
 function readBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
-}
-
-function readNonNegativeNumber(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.floor(value));
 }
 
 function readPositiveNumber(value: unknown, fallback: number): number {

@@ -4,11 +4,14 @@ export type SocketData = string | Uint8Array;
 
 export interface ManagedSocket {
   readonly isOpen: boolean;
+  readonly bufferedAmount?: number;
   send(data: SocketData): void;
   keepAlivePing(): void;
   readonly supportsFramePing?: boolean;
   verify(timeoutMs: number): Promise<boolean>;
   dispose(): void;
+  close?(code: number, reason: string): void;
+  terminate?(): void;
   onOpen(handler: () => void): void;
   onMessage(handler: (data: SocketData, isBinary: boolean) => void): void;
   onClose(handler: (code: number, reason: string) => void): void;

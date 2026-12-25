@@ -1,11 +1,11 @@
 import { Route, type AudioEncoding, type InterruptTtsPacket, type TextToSpeechAudioPacket, type TextToSpeechEndPacket, type VoiceAgentSession } from "@kuralle-syrinx/core";
-import { WebSocket } from "ws";
+import type { ManagedSocket } from "@kuralle-syrinx/ws";
 import type { BackgroundAudioMixer } from "./background-audio.js";
 import { wireBackgroundAudio } from "./background-audio.js";
 import type { PacedPlayoutFrame } from "./paced-playout.js";
 import { PacedPlayoutQueue } from "./paced-playout.js";
 import { PlayoutProgressEmitter } from "./playout-progress.js";
-import { closeWebSocketWithFallback } from "./websocket-close.js";
+import { closeSocket } from "./socket-io.js";
 import { requireTtsAudioSampleRate } from "./transport-helpers.js";
 import { onUserTurnEnd } from "./user-turn-end.js";
 
@@ -27,7 +27,8 @@ export interface TelephonyOutboundCallbacks {
 
 export interface TelephonyOutboundHandle {
   clearPlayout(reason: string): void;
-  drainAndClose(socket: WebSocket, deadlineMs: number): Promise<void>;
+  isIdle(): boolean;
+  drainAndClose(deadlineMs: number): Promise<void>;
 }
 
 export interface RotatableTurnContext {
@@ -60,7 +61,7 @@ export function installTelephonyTurnRotation(
 
 export function wireTelephonyOutboundPipeline(args: {
   readonly session: VoiceAgentSession;
-  readonly socket: WebSocket;
+  readonly socket: ManagedSocket;
   readonly disposers: Array<() => void>;
   readonly outboundFrameDurationMs: number;
   readonly maxQueuedOutputAudioMs: number;
@@ -114,6 +115,9 @@ export function wireTelephonyOutboundPipeline(args: {
 
   disposers.push(
     () => playout.close(),
+    onUserTurnEnd(session.bus, ({ contextId }) => {
+      interruptedContextIds.delete(contextId);
+    }),
     session.bus.on("interrupt.tts", (pkt) => {
       const interrupt = pkt as InterruptTtsPacket;
       interruptedContextIds.add(interrupt.contextId);
@@ -133,7 +137,7 @@ export function wireTelephonyOutboundPipeline(args: {
       const audioPacket = pkt as TextToSpeechAudioPacket;
       if (interruptedContextIds.has(audioPacket.contextId)) return;
       if (!callbacks.isActive()) return;
-      if (socket.readyState !== WebSocket.OPEN) {
+      if (!socket.isOpen) {
         session.bus.push(Route.Background, {
           kind: "metric.conversation",
           contextId: audioPacket.contextId,
@@ -168,36 +172,22 @@ export function wireTelephonyOutboundPipeline(args: {
       callbacks.onClear?.();
       recordDiscardedPlayout(playout.clear(), reason);
     },
-    drainAndClose: (socket: WebSocket, deadlineMs: number): Promise<void> => {
-      if (socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
-        return Promise.resolve();
-      }
+    isIdle: () => playout.idle,
+    drainAndClose: (deadlineMs: number): Promise<void> => {
+      if (!socket.isOpen) return Promise.resolve();
       return new Promise<void>((resolve) => {
-        let settled = false;
-        let deadlineTimer: ReturnType<typeof setTimeout>;
-        const settle = () => {
-          if (settled) return;
-          settled = true;
+        const deadlineTimer = setTimeout(() => {
+          if (socket.terminate) socket.terminate();
+          else socket.dispose();
+          resolve();
+        }, Math.max(0, deadlineMs - Date.now()));
+        const settle = (): void => {
           clearTimeout(deadlineTimer);
-          socket.off("close", onSocketClose);
           resolve();
         };
-
-        const onSocketClose = (): void => {
-          settle();
-        };
-
-        deadlineTimer = setTimeout(() => {
-          if (socket.readyState !== WebSocket.CLOSED && socket.readyState !== WebSocket.CLOSING) {
-            socket.terminate();
-          }
-          settle();
-        }, Math.max(0, deadlineMs - Date.now()));
-        (deadlineTimer as NodeJS.Timeout).unref?.();
-        socket.once("close", onSocketClose);
-
+        socket.onClose(settle);
         playout.enqueueControl(() => {
-          closeWebSocketWithFallback(socket, 1001, "server going away");
+          closeSocket(socket, 1001, "server going away");
           settle();
         });
       });

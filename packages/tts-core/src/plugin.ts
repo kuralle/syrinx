@@ -1,10 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Ergonomic factory: wires a provider `WireProtocol` into a running streaming-TTS session
-// over a `WebSocketConnection`-backed transport, with the standard PipelineBus wiring
-// (tts.text→onText / tts.done→onDone / interrupt.tts→onInterrupt). A provider's published
-// `*TTSPlugin` class delegates `initialize`/`close` to this — its public surface is unchanged.
-
 import { Route, type AudioFormat, type PipelineBus, type RetryConfig } from "@kuralle-syrinx/core";
 import { WebSocketConnection, type SocketData, type SocketFactory } from "@kuralle-syrinx/ws";
 
@@ -33,7 +26,6 @@ export interface StreamingTtsSession {
   dispose(): Promise<void>;
 }
 
-/** Open the provider socket, wire the bus, and return a handle whose `dispose()` tears it all down. */
 export async function startStreamingTtsSession(
   bus: PipelineBus,
   spec: StreamingTtsSpec,
@@ -65,6 +57,7 @@ export async function startStreamingTtsSession(
     keepAliveIntervalMs: spec.keepAliveIntervalMs,
     keepAliveMessage: spec.keepAliveMessage,
     onMessage: (data, isBinary) => engine.onMessage(data, isBinary),
+    onReadyBeforeReplay: () => spec.protocol.connected?.(),
     onConnectionLost: (err) => engine.onConnectionLost(err),
     onUnrecoverable: (err) => engine.onConnectionLost(err),
     onReplay: (event, count) =>
@@ -78,11 +71,6 @@ export async function startStreamingTtsSession(
   });
   await conn.connect();
 
-  // Text frames must reach the provider in order, but awaiting the handler parks
-  // the Main drain loop: onText -> trySend -> `await transport.ensureReady()`, so a
-  // reconnect stalls every packet behind it, inbound caller audio included. Chain
-  // on an internal queue instead — order preserved, bus free. `{ concurrent: true }`
-  // alone would let two frames race and reorder the spoken text.
   let queue: Promise<void> = Promise.resolve();
   const chain = (work: () => Promise<void>): void => {
     queue = queue.then(work, work);
@@ -105,11 +93,7 @@ export async function startStreamingTtsSession(
       },
       { concurrent: true },
     ),
-    bus.on("interrupt.tts", () => {
-      engine.onInterrupt().catch(() => {
-        // Best-effort interruption.
-      });
-    }),
+    bus.on("interrupt.tts", () => engine.onInterrupt()),
   ];
 
   return {
@@ -120,7 +104,6 @@ export async function startStreamingTtsSession(
   };
 }
 
-/** Default Node socket factory — lazily imported so the heavy `ws` dep only loads when used. */
 export async function defaultNodeSocketFactory(): Promise<SocketFactory> {
   const mod = await import("@kuralle-syrinx/ws/node");
   return mod.createNodeWsSocket;

@@ -1,13 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Session-level latency aggregates. A one-off spike and a consistent regression
-// look identical turn by turn; you need the distribution to tell them apart.
-//
-// Deliberately reports a FLOOR as well as a ceiling. A sub-second reply is the
-// number every voice framework optimises for, and in a turn-taking system it is
-// usually evidence the endpointer fired while the caller was still speaking.
-// Celebrating it is how "fast" agents ship that interrupt people.
-
 import type { TurnRecord, TurnTimings } from "./session-record.js";
 import { FAST_TURN_FLOOR_MS } from "./turn-timeline.js";
 
@@ -22,19 +12,13 @@ export interface StageStats {
 
 export interface SessionMetrics {
   readonly turnCount: number;
-  /** Turns that carried timings. The Workers path sends none, so this can be 0. */
   readonly measuredTurnCount: number;
   readonly stages: readonly StageStats[];
-  /** Turns whose end-to-end fell below the floor — probable premature endpointing. */
   readonly suspiciouslyFastTurnIds: readonly string[];
   readonly floorMs: number;
-  /** True when nothing could be measured, so the UI says why instead of showing zeroes. */
   readonly unavailable: boolean;
 }
 
-// "End to end" prefers ttfaPlayedMs (anchor -> audio actually PLAYED, what the caller
-// experienced) and falls back to ttfaMs (anchor -> first audio byte) when playout was
-// never reported for a turn.
 const STAGES: readonly { readonly keys: readonly (keyof TurnTimings)[]; readonly stage: string; readonly label: string }[] = [
   { keys: ["eouDelayMs"], stage: "stt", label: "Hearing you" },
   { keys: ["llmTtftMs"], stage: "llm", label: "Thinking (to first word)" },
@@ -50,11 +34,6 @@ function firstDefined(timings: TurnTimings | undefined, keys: readonly (keyof Tu
   return undefined;
 }
 
-/**
- * Nearest-rank percentile. Chosen over interpolation deliberately: every value
- * reported is a real measurement that occurred, so a p95 can be traced back to
- * an actual turn rather than being a number no turn ever had.
- */
 export function percentile(sortedAsc: readonly number[], p: number): number {
   if (sortedAsc.length === 0) return 0;
   const rank = Math.ceil((p / 100) * sortedAsc.length);

@@ -1,11 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Emits scripts/dev-server.ts for the node runtime — a transport host that
-// resolves --agent <module>[#export] exactly like
-// examples/02-hello-voice-headless/scripts/dev-server.ts, minus that example's
-// Studio-asset serving (this is a standalone project, not inside the monorepo;
-// bring your own browser client, e.g. @kuralle-syrinx/browser-client).
-
 import type { Transport } from "../options.js";
 
 interface TransportServerBinding {

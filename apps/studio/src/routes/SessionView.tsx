@@ -58,8 +58,7 @@ export function SessionView() {
         onPlaySample={() => void session.playSample()}
       />
 
-      {/* Directly under the connection bar: a failed connection is the first thing
-          to explain, and nothing below it will have any data to show. */}
+      {}
       <ConnectionDiagnostics
         failure={session.failure}
         resumeWindowMs={session.record.config.resumeWindowMs}
@@ -76,8 +75,7 @@ export function SessionView() {
 
       <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
         <div className="flex min-h-0 flex-col gap-4">
-          {/* Above the transcript: an error explains the gap in the conversation
-              below it, and it persists rather than passing by as a toast. */}
+          {}
           <AgentErrorPanel record={session.record} />
           <TranscriptPanel
             record={session.record}
@@ -109,7 +107,7 @@ export function SessionView() {
           />
           <Timeline record={session.record} textTurnIds={session.textTurnIds} />
           <MetricsPanel record={session.record} textTurnIds={session.textTurnIds} />
-          {/* Last on purpose — the timeline is primary, this is the escape hatch. */}
+          {}
           <EventLog record={session.record} />
         </div>
 
@@ -131,12 +129,10 @@ export function SessionView() {
                 {session.micActive
                   ? "Microphone streaming — server VAD decides turn boundaries."
                   : session.mode === "text"
-                    ? // Not "waiting" — text mode released it, and saying otherwise
-                      // would leave the user unsure whether the mic is still live.
+                    ?
                       "Microphone released — text mode. Switch back to voice to re-request it."
                     : session.micFailure
-                      ? // Never "waiting" for something that already failed — the
-                        // panel below says which problem it is and how to fix it.
+                      ?
                         "No microphone — see the reason below."
                       : session.status === "connected"
                         ? "Waiting for microphone…"

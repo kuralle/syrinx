@@ -1,7 +1,5 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
-import type { Reasoner, ReasonerTurn, ReasoningPart } from "@kuralle-syrinx/core";
+import type { ReasonerTurn, ReasoningPart } from "@kuralle-syrinx/core";
 import {
   buildKuralleTurnRunOptions,
   fromKuralleRuntime,
@@ -15,241 +13,143 @@ import {
   type KuralleStreamPart,
 } from "./from-kuralle.js";
 
-function baseTurn(): ReasonerTurn {
-  return {
-    userText: "Hi",
-    messages: [{ role: "system", content: "test" }],
-    signal: new AbortController().signal,
-  };
+const SESSION_ID = "sess-1";
+const DONE: KuralleStreamPart = { type: "done" };
+
+const textDelta = (delta: string): KuralleStreamPart => ({ type: "text-delta", delta });
+
+const baseTurn = (): ReasonerTurn => ({
+  userText: "Hi",
+  messages: [{ role: "system", content: "test" }],
+  signal: new AbortController().signal,
+});
+
+async function run(
+  events: KuralleStreamPart[],
+  turn: Partial<ReasonerTurn> = {},
+  runtime: Partial<KuralleRuntimeLike> = {},
+) {
+  let runOpts: KuralleRunOptions | undefined;
+  const reasoner = fromKuralleRuntime(
+    {
+      run(opts) {
+        runOpts = opts;
+        return {
+          events: (async function* () {
+            yield* events;
+          })(),
+        };
+      },
+      ...runtime,
+    },
+    { sessionId: SESSION_ID },
+  );
+  const parts: ReasoningPart[] = [];
+  for await (const part of reasoner.stream({ ...baseTurn(), ...turn })) parts.push(part);
+  return { parts, runOpts };
 }
 
-function textDelta(delta: string): KuralleStreamPart {
-  return { type: "text-delta", delta };
-}
+const partsFrom = async (...events: KuralleStreamPart[]) => (await run(events)).parts;
 
-function toolCall(toolCallId: string, toolName: string, args: Record<string, unknown>): KuralleStreamPart {
-  return { type: "tool-call", toolCallId, toolName, args };
-}
-
-function toolResult(toolCallId: string, toolName: string, result: unknown): KuralleStreamPart {
-  return { type: "tool-result", toolCallId, toolName, result };
-}
-
-function errorPart(error: string): KuralleStreamPart {
-  return { type: "error", error };
-}
-
-function done(sessionId?: string): KuralleStreamPart {
-  return { type: "done", sessionId };
-}
-
-function safetyBlocked(userFacingMessage: string): KuralleStreamPart {
-  return { type: "safety-blocked", userFacingMessage };
-}
-
-async function* partsToEvents(parts: KuralleStreamPart[]): AsyncIterable<KuralleStreamPart> {
-  for (const p of parts) yield p;
-}
-
-function fakeRuntime(
-  parts: KuralleStreamPart[],
-  spy?: {
-    runOpts?: {
-      input?: string;
-      sessionId?: string;
-      userId?: string;
-      agentId?: string;
-      abortSignal?: AbortSignal;
-    };
-  },
-): KuralleRuntimeLike {
-  return {
-    run(opts) {
-      if (spy) spy.runOpts = opts;
-      return { events: partsToEvents(parts) };
+function storedSession(messages: KuralleMessageLike[], runState?: { activeFlow?: string }) {
+  const session: KuralleStoredSession = { id: SESSION_ID, messages };
+  if (runState) session.durableRuns = { [SESSION_ID]: { runState: { ...runState, messages }, steps: [] } };
+  let saved = structuredClone(session);
+  const store: KuralleSessionStoreLike = {
+    get: async (id) => (id === SESSION_ID ? structuredClone(saved) : null),
+    save: async (next) => {
+      saved = structuredClone(next);
     },
   };
-}
-
-async function collectParts(reasoner: Reasoner, turn: ReasonerTurn): Promise<ReasoningPart[]> {
-  const collected: ReasoningPart[] = [];
-  for await (const part of reasoner.stream(turn)) {
-    collected.push(part);
-  }
-  return collected;
+  const runtime: KuralleRuntimeLike = {
+    run: () => ({ events: (async function* () {})() }),
+    getSession: (id) => store.get(id),
+    getSessionStore: () => store,
+  };
+  return {
+    runtime,
+    messages: () => saved.messages,
+    runMessages: () =>
+      (saved.durableRuns as Record<string, { runState: { messages: KuralleMessageLike[] } }>)[SESSION_ID]!.runState
+        .messages,
+  };
 }
 
 describe("fromKuralleRuntime G4 resume-by-seed (historyDelta)", () => {
-  const turnWithContext = (): ReasonerTurn => ({
-    userText: "Second question",
-    messages: [
-      { role: "system", content: "sys" },
-      { role: "user", content: "First question" },
-      { role: "assistant", content: "First answer" },
+  const priorExchange = [
+    { role: "user", content: "First question" },
+    { role: "assistant", content: "First answer" },
+  ] as const;
+
+  it.each([
+    ["seeds prior turn.messages into an EMPTY kuralle session (fresh isolate resume)", null, priorExchange],
+    [
+      "does NOT seed into a non-empty session (no double-applied history, R6)",
+      { id: SESSION_ID, messages: [{ role: "user", content: "already there" }] },
+      undefined,
     ],
-    signal: new AbortController().signal,
-  });
-
-  it("seeds prior turn.messages into an EMPTY kuralle session (fresh isolate resume)", async () => {
-    const spy: { runOpts?: KuralleRunOptions } = {};
-    const runtime: KuralleRuntimeLike = {
-      run(opts) {
-        spy.runOpts = opts;
-        return { events: partsToEvents([textDelta("ok"), done()]) };
-      },
-      getSession: async () => null,
-    };
-    const reasoner = fromKuralleRuntime(runtime, { sessionId: "sess-1" });
-
-    await collectParts(reasoner, turnWithContext());
-
-    expect(spy.runOpts?.input).toBe("Second question");
-    expect(spy.runOpts?.historyDelta).toEqual([
-      { role: "user", content: "First question" },
-      { role: "assistant", content: "First answer" },
-    ]);
-  });
-
-  it("does NOT seed into a non-empty session (no double-applied history, R6)", async () => {
-    const spy: { runOpts?: KuralleRunOptions } = {};
-    const runtime: KuralleRuntimeLike = {
-      run(opts) {
-        spy.runOpts = opts;
-        return { events: partsToEvents([textDelta("ok"), done()]) };
-      },
-      getSession: async () => ({
-        id: "sess-1",
-        messages: [{ role: "user", content: "already there" }],
-      }),
-    };
-    const reasoner = fromKuralleRuntime(runtime, { sessionId: "sess-1" });
-
-    await collectParts(reasoner, turnWithContext());
-
-    expect(spy.runOpts?.input).toBe("Second question");
-    expect(spy.runOpts?.historyDelta).toBeUndefined();
+  ])("%s", async (_name, session, historyDelta) => {
+    const { runOpts } = await run(
+      [textDelta("ok"), DONE],
+      { userText: "Second question", messages: [{ role: "system", content: "sys" }, ...priorExchange] },
+      { getSession: async () => session },
+    );
+    expect(runOpts?.input).toBe("Second question");
+    expect(runOpts?.historyDelta).toEqual(historyDelta);
   });
 });
 
 describe("fromKuralleRuntime", () => {
   it("maps happy path: text deltas and done to finish:stop", async () => {
-    const reasoner = fromKuralleRuntime(
-      fakeRuntime([textDelta("Hi"), textDelta(" there"), done("sess-1")]),
-      { sessionId: "sess-1" },
-    );
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toEqual([
+    expect(await partsFrom(textDelta("Hi"), textDelta(" there"), { type: "done", sessionId: SESSION_ID })).toEqual([
       { type: "text-delta", text: "Hi" },
       { type: "text-delta", text: " there" },
       { type: "finish", reason: "stop", text: "Hi there" },
     ]);
   });
 
-  it("speaks a kuralle per-tool interim: it arrives as text-delta before the tool result", async () => {
-    // Kuralle's `Tool.interim` / `interimAfterMs` is the tool-level equivalent of a spoken
-    // preamble — "Let me pull up your record" while a slow tool runs. It is NOT a distinct
-    // stream part: `ToolExecutor` fires an `onInterim` callback, and kuralle's `Runtime`
-    // converts it to `text-start` / `text-delta` / `text-end` on the run stream
-    // (Runtime.js — `onInterim: (message) => { emit({type:'text-delta', delta: message}) }`).
-    //
-    // So it reaches Syrinx as an ordinary text-delta and flows llm.delta -> bufferTtsText ->
-    // tts.text -> spoken audio, with no bridge change needed. This test pins that path so a
-    // future refactor of the text-delta case cannot silently mute every tool interim.
-    const reasoner = fromKuralleRuntime(
-      fakeRuntime([
-        toolCall("call-1", "studentRelationsLookup", { requestType: "late_add" }),
-        // The interim, as the runtime actually emits it — bare text-delta, mid-tool.
-        textDelta("Let me pull up your registration record."),
-        toolResult("call-1", "studentRelationsLookup", { addDeadline: "2027-02-05" }),
-        textDelta("Your late add deadline was February 5th."),
-        done("sess-interim"),
-      ]),
-      { sessionId: "sess-interim" },
+  it("maps tool parts with toolId from toolCallId, and speaks a per-tool interim before the tool result", async () => {
+    const parts = await partsFrom(
+      { type: "tool-call", toolCallId: "tc-1", toolName: "lookup", args: { id: "123" } },
+      textDelta("Let me pull up your registration record."),
+      { type: "tool-result", toolCallId: "tc-1", toolName: "lookup", result: { found: true } },
+      DONE,
     );
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    const firstSpoken = parts.find((p) => p.type === "text-delta");
-    expect(firstSpoken).toEqual({
-      type: "text-delta",
-      text: "Let me pull up your registration record.",
-    });
-    // And it precedes the tool result, so the user hears it while the tool is still running.
-    const interimIdx = parts.findIndex((p) => p.type === "text-delta");
-    const resultIdx = parts.findIndex((p) => p.type === "tool-result");
-    expect(interimIdx).toBeLessThan(resultIdx);
-  });
-
-  it("maps tool-call and tool-result with toolId from toolCallId", async () => {
-    const reasoner = fromKuralleRuntime(
-      fakeRuntime([
-        toolCall("tc-1", "lookup", { id: "123" }),
-        toolResult("tc-1", "lookup", { found: true }),
-        done(),
-      ]),
-      { sessionId: "sess-1" },
-    );
-
-    const parts = await collectParts(reasoner, baseTurn());
-
     expect(parts).toEqual([
-      {
-        type: "tool-call",
-        toolId: "tc-1",
-        toolName: "lookup",
-        args: { id: "123" },
-      },
-      {
-        type: "tool-result",
-        toolId: "tc-1",
-        toolName: "lookup",
-        result: JSON.stringify({ found: true }),
-      },
-      { type: "finish", reason: "stop", text: "" },
+      { type: "tool-call", toolId: "tc-1", toolName: "lookup", args: { id: "123" } },
+      { type: "text-delta", text: "Let me pull up your registration record." },
+      { type: "tool-result", toolId: "tc-1", toolName: "lookup", result: JSON.stringify({ found: true }) },
+      { type: "finish", reason: "stop", text: "Let me pull up your registration record." },
     ]);
   });
 
-  it("maps error part to terminal error", async () => {
-    const reasoner = fromKuralleRuntime(fakeRuntime([errorPart("boom")]), { sessionId: "sess-1" });
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toHaveLength(1);
-    expect(parts[0]?.type).toBe("error");
-    if (parts[0]?.type === "error") {
-      expect(parts[0].cause.message).toBe("boom");
-      expect(parts[0].recoverable).toBe(false);
-    }
+  it.each<[string, KuralleStreamPart[], ReasoningPart[], string]>([
+    ["error part", [{ type: "error", error: "boom" }], [], "boom"],
+    [
+      "stream ending without done",
+      [textDelta("partial")],
+      [{ type: "text-delta", text: "partial" }],
+      "Kuralle stream ended without a done part",
+    ],
+  ])("maps %s to terminal error", async (_name, events, before, message) => {
+    const parts = await partsFrom(...events);
+    expect(parts.slice(0, -1)).toEqual(before);
+    expect(parts.at(-1)).toMatchObject({ type: "error", recoverable: false, cause: { message } });
   });
 
   it("maps safety-blocked to a terminal blocked part without the missing-done error", async () => {
-    const reasoner = fromKuralleRuntime(
-      fakeRuntime([safetyBlocked("I cannot help with that request.")]),
-      { sessionId: "sess-safety" },
-    );
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toEqual([
-      {
-        type: "blocked",
-        userFacingMessage: "I cannot help with that request.",
-        payload: { type: "safety-blocked", userFacingMessage: "I cannot help with that request." },
-      },
-    ]);
-    expect(parts.some((part) => part.type === "error")).toBe(false);
+    const userFacingMessage = "I cannot help with that request.";
+    const blocked: KuralleStreamPart = { type: "safety-blocked", userFacingMessage };
+    expect(await partsFrom(blocked)).toEqual([{ type: "blocked", userFacingMessage, payload: blocked }]);
   });
 
   it("preserves orchestration parts as opaque control parts", async () => {
     const handoff = { type: "handoff", targetAgent: "billing", reason: "account question" } satisfies KuralleStreamPart;
-    const outcome = { type: "conversation-outcome", outcome: { taskSuccess: true, satisfaction: false } } satisfies KuralleStreamPart;
-    const reasoner = fromKuralleRuntime(fakeRuntime([handoff, outcome, done()]), { sessionId: "sess-control" });
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toEqual([
+    const outcome = {
+      type: "conversation-outcome",
+      outcome: { taskSuccess: true, satisfaction: false },
+    } satisfies KuralleStreamPart;
+    expect(await partsFrom(handoff, outcome, DONE)).toEqual([
       { type: "control", name: "handoff", payload: handoff },
       { type: "control", name: "conversation-outcome", payload: outcome },
       { type: "finish", reason: "stop", text: "" },
@@ -261,101 +161,41 @@ describe("fromKuralleRuntime", () => {
       type: "client-message",
       payload: { card: "invoice", amount: 42 },
     } satisfies KuralleStreamPart;
-    const reasoner = fromKuralleRuntime(
-      fakeRuntime([textDelta("Here is your invoice."), clientMessage, done()]),
-      { sessionId: "sess-client-message" },
-    );
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toEqual([
+    expect(await partsFrom(textDelta("Here is your invoice."), clientMessage, DONE)).toEqual([
       { type: "text-delta", text: "Here is your invoice." },
       { type: "client-message", payload: { card: "invoice", amount: 42 } },
       { type: "finish", reason: "stop", text: "Here is your invoice." },
     ]);
   });
 
-  it("yields terminal error when stream ends without done", async () => {
-    const reasoner = fromKuralleRuntime(fakeRuntime([textDelta("partial")]), { sessionId: "sess-1" });
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toHaveLength(2);
-    expect(parts[0]).toEqual({ type: "text-delta", text: "partial" });
-    expect(parts[1]?.type).toBe("error");
-    if (parts[1]?.type === "error") {
-      expect(parts[1].cause.message).toBe("Kuralle stream ended without a done part");
-      expect(parts[1].recoverable).toBe(false);
-    }
-  });
-
   it("returns without yielding when turn.signal is already aborted", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const turn: ReasonerTurn = { ...baseTurn(), signal: controller.signal };
-
-    const reasoner = fromKuralleRuntime(
-      fakeRuntime([textDelta("should not appear"), done()]),
-      { sessionId: "sess-1" },
-    );
-
-    const parts = await collectParts(reasoner, turn);
-
+    const { parts } = await run([textDelta("should not appear"), DONE], { signal: AbortSignal.abort() });
     expect(parts).toEqual([]);
   });
 
   it("passes only userText to run, not turn.messages", async () => {
-    const spy: { runOpts?: { input?: string; sessionId?: string } } = {};
-    const reasoner = fromKuralleRuntime(fakeRuntime([done()], spy), { sessionId: "sess-42" });
-
-    const turn: ReasonerTurn = {
+    const { runOpts } = await run([DONE], {
       userText: "What is my name?",
       messages: [
         { role: "system", content: "ignored" },
         { role: "user", content: "also ignored" },
       ],
-      signal: new AbortController().signal,
-    };
-    await collectParts(reasoner, turn);
-
-    expect(spy.runOpts?.input).toBe("What is my name?");
-    expect(spy.runOpts?.sessionId).toBe("sess-42");
+    });
+    expect(runOpts?.input).toBe("What is my name?");
+    expect(runOpts?.sessionId).toBe(SESSION_ID);
   });
 
   it("flow resume pre-appends user message and omits input", async () => {
-    const sessionId = "sess-flow";
-    const store = createMockSessionStore(sessionId, [{ role: "assistant", content: "What is your name?" }]);
-    const session = (await store.get(sessionId))!;
-    session.durableRuns = {
-      [sessionId]: {
-        runState: {
-          activeFlow: "book-advisor-appointment",
-          messages: [{ role: "assistant", content: "What is your name?" }],
-        },
-        steps: [],
-      },
-    };
-    await store.save(session);
-
-    const runtime: KuralleRuntimeLike = {
-      run: () => ({ events: partsToEvents([done()]) }),
-      getSession: (id) => store.get(id),
-      getSessionStore: () => store,
-    };
-
-    const opts = await buildKuralleTurnRunOptions(runtime, {
-      sessionId,
-      userText: "Priya, CS masters, Friday",
+    const userText = "Priya, CS masters, Friday";
+    const stored = storedSession([{ role: "assistant", content: "What is your name?" }], {
+      activeFlow: "book-advisor-appointment",
     });
+    const opts = await buildKuralleTurnRunOptions(stored.runtime, { sessionId: SESSION_ID, userText });
 
     expect(opts.input).toBeUndefined();
     expect(opts.historyDelta).toBeUndefined();
-    const saved = await store.get(sessionId);
-    expect(saved?.messages.at(-1)).toEqual({ role: "user", content: "Priya, CS masters, Friday" });
-    const runMessages = (
-      saved?.durableRuns as Record<string, { runState: { messages: KuralleMessageLike[] } }>
-    )[sessionId]?.runState.messages;
-    expect(runMessages?.at(-1)).toEqual({ role: "user", content: "Priya, CS masters, Friday" });
+    expect(stored.messages().at(-1)).toEqual({ role: "user", content: userText });
+    expect(stored.runMessages().at(-1)).toEqual({ role: "user", content: userText });
   });
 
   it("rewriteLastAssistant truncates only when spoken prefix is shorter", () => {
@@ -371,70 +211,19 @@ describe("fromKuralleRuntime", () => {
   });
 
   it("after barge-in abort, reconciles persisted assistant message to spoken prefix", async () => {
-    const fullText = "Hello there friend";
-    const spokenPrefix = "Hello";
-    const sessionId = "sess-barge";
-    const store = createMockSessionStore(sessionId, []);
+    const empty = storedSession([]);
+    await reconcileSpokenPrefix(empty.runtime, SESSION_ID, "Hello");
+    expect(empty.messages()).toEqual([]);
 
-    await reconcileSpokenPrefix(
-      { run: () => ({ events: partsToEvents([]) }), getSessionStore: () => store },
-      sessionId,
-      spokenPrefix,
-    );
-    let session = await store.get(sessionId);
-    expect(session?.messages).toEqual([]);
-
-    session = (await store.get(sessionId)) ?? { id: sessionId, messages: [] };
-    session.messages = [{ role: "assistant", content: fullText }];
-    await store.save(session);
-
-    await reconcileSpokenPrefix(
-      { run: () => ({ events: partsToEvents([]) }), getSessionStore: () => store },
-      sessionId,
-      spokenPrefix,
-    );
-    session = await store.get(sessionId);
-    expect(session?.messages.at(-1)).toEqual({ role: "assistant", content: spokenPrefix });
+    const stored = storedSession([{ role: "assistant", content: "Hello there friend" }]);
+    await reconcileSpokenPrefix(stored.runtime, SESSION_ID, "Hello");
+    expect(stored.messages().at(-1)).toEqual({ role: "assistant", content: "Hello" });
   });
 
   it("reconcileSpokenPrefix rewrites durable run messages", async () => {
-    const sessionId = "sess-durable";
-    const store = createMockSessionStore(sessionId, []);
-    const session = (await store.get(sessionId))!;
-    session.messages = [{ role: "assistant", content: "full reply text" }];
-    session.durableRuns = {
-      [sessionId]: {
-        runState: { messages: [{ role: "assistant", content: "full reply text" }] },
-        steps: [],
-      },
-    };
-    await store.save(session);
-
-    await reconcileSpokenPrefix(
-      { run: () => ({ events: partsToEvents([]) }), getSessionStore: () => store },
-      sessionId,
-      "full",
-    );
-
-    const saved = await store.get(sessionId);
-    expect(saved?.messages.at(-1)).toEqual({ role: "assistant", content: "full" });
-    const runState = (saved?.durableRuns as Record<string, { runState: { messages: KuralleMessageLike[] } }>)[sessionId]
-      ?.runState;
-    expect(runState?.messages.at(-1)).toEqual({ role: "assistant", content: "full" });
+    const stored = storedSession([{ role: "assistant", content: "full reply text" }], {});
+    await reconcileSpokenPrefix(stored.runtime, SESSION_ID, "full");
+    expect(stored.messages().at(-1)).toEqual({ role: "assistant", content: "full" });
+    expect(stored.runMessages().at(-1)).toEqual({ role: "assistant", content: "full" });
   });
 });
-
-function createMockSessionStore(sessionId: string, messages: KuralleMessageLike[]): KuralleSessionStoreLike {
-  const sessions = new Map<string, KuralleStoredSession>([
-    [sessionId, { id: sessionId, messages: [...messages] }],
-  ]);
-  return {
-    async get(id) {
-      const session = sessions.get(id);
-      return session ? structuredClone(session) : null;
-    },
-    async save(session) {
-      sessions.set(session.id, structuredClone(session));
-    },
-  };
-}

@@ -14,15 +14,11 @@ export {
 } from "./packets.js";
 
 export {
-  asSessionId,
   asTurnId,
   asResponseId,
-  asSynthesisAttemptId,
   asExchangeId,
-  type SessionId,
   type TurnId,
   type ResponseId,
-  type SynthesisAttemptId,
   type ExchangeId,
 } from "./ids.js";
 
@@ -92,7 +88,7 @@ export {
   type CallTransferMode,
   type CallTransferPacket,
 } from "./packets.js";
-export { parseDtmfDigit, dtmfReceived, dtmfSend, callTransfer } from "./packet-factories.js";
+export { dtmfSend, callTransfer } from "./packet-factories.js";
 
 export {
   type LlmDeltaPacket,
@@ -133,7 +129,6 @@ export {
 } from "./iu-ledger.js";
 export {
   IU_LEDGER_CONFIG_KEY,
-  isIuLedger,
   TurnSegmentation,
   type TranscriptMessage,
   type TranscriptViews,
@@ -248,7 +243,7 @@ export {
   optionalStringConfig,
 } from "./plugin-contract.js";
 
-export { categorizeSttError, categorizeTtsError, categorizeLlmError, isRecoverable, isFatalError } from "./error-handler.js";
+export { categorizeSttError, categorizeTtsError, categorizeLlmError, isRecoverable, } from "./error-handler.js";
 
 export { DEFAULT_RETRY_CONFIG, VOICE_PROVIDER_RETRY_CONFIG, VOICE_PROVIDER_OUTAGE_RETRY_CONFIG, readRetryConfig, readProviderRetryConfig, retryDelayMs, waitForRetryDelay, type RetryConfig } from "./retry.js";
 
@@ -295,7 +290,6 @@ export {
   audioBytesPerSample,
   encodeSyrinxAudioEnvelope,
   encodeSyrinxAudioEnvelopeInto,
-  stampSyrinxAudioHeader,
   createSyrinxAudioEnvelopeView,
   decodeSyrinxAudioEnvelope,
   decodeSyrinxAudioEnvelopeInto,
@@ -412,3 +406,15 @@ export {
   type RoutingReasonerOptions,
   type ReasonerRoute,
 } from "./reasoner-route.js";
+
+export {
+  applyQueryParams,
+  concatBytes,
+  decodeProviderBase64,
+  isRecord,
+  readNonNegativeInteger,
+  readPlainObject,
+  readPositiveInteger,
+  toError,
+} from "./config-values.js";
+export { decodeBase64, decodeCanonicalBase64, encodeBase64, isCanonicalBase64 } from "./base64.js";

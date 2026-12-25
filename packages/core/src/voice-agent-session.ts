@@ -59,8 +59,7 @@ import {
 } from "./packets.js";
 import { LatencyFillerController } from "./latency-filler.js";
 import { PrimarySpeakerGate } from "./primary-speaker-gate.js";
-import { takeFirstFragment } from "./voice-text.js";
-import { takeCompleteVoiceText, isCompleteVoiceText, appendVoiceText, normalizeForSpeech } from "./voice-text.js";
+import { takeCompleteVoiceText, takeFirstFragment, isCompleteVoiceText, appendVoiceText, normalizeForSpeech } from "./voice-text.js";
 import {
   HEARD_PREFIX_ESTIMATED_METRIC,
   HEARD_PREFIX_PRECISION_METRIC,
@@ -87,13 +86,13 @@ import {
   requireTtsAudioSampleRate,
   VoiceSessionWatchdogs,
 } from "./voice-agent-session-util.js";
-import { noopMetricsExporter, type MetricsExporter } from "./observability.js";
-import { localizeTurn, type ObservabilityLayer } from "./observability.js";
+import { localizeTurn, noopMetricsExporter, type MetricsExporter, type ObservabilityLayer } from "./observability.js";
 import { ObservabilityObserver } from "./observability-observer.js";
 import { TimerScheduler, type Scheduler } from "./scheduler.js";
 import { TurnSegmentation } from "./iu-segmentation.js";
 import type { IncrementalUnitId } from "./incremental-unit.js";
 import type { IuLedger } from "./iu-ledger.js";
+import type { TranscriptMessage } from "./transcript-views.js";
 
 export interface VoiceAgentSessionConfig {
   plugins: Record<string, PluginConfig>;
@@ -235,6 +234,16 @@ interface MediaAdmission {
   encoding: AudioEncoding;
 }
 
+const USAGE_FIELDS = [
+  "inputTokens",
+  "outputTokens",
+  "totalTokens",
+  "cachedInputTokens",
+  "reasoningTokens",
+  "audioSeconds",
+  "characters",
+] as const;
+
 const DEFAULT_INBOUND_SAMPLE_RATE_HZ = 16_000;
 
 const FALLBACK_CONTEXT_SUFFIX = ":error-fallback";
@@ -293,7 +302,6 @@ export class VoiceAgentSession {
   readonly media = new MediaPlane();
   readonly debugEvents: ReadableStream<ConversationEvent>;
   private readonly config: VoiceAgentSessionConfig;
-  private readonly sttForceFinalizeTimeoutMs: number;
   private _state: SessionState = SessionState.Uninitialized;
   private plugins: Map<string, VoicePlugin> = new Map();
   private initSteps: InitStep[] = [];
@@ -313,7 +321,6 @@ export class VoiceAgentSession {
   private ttsTextBuffers = new Map<string, TtsTextBuffer>();
   private turnQueuedMs = new Map<string, number>();
   private currentLatencyContextId = "";
-  private readonly minInterruptionMs: number;
   private readonly primarySpeakerGate: PrimarySpeakerGate;
   private readonly ruleBasedPolicy!: RuleBasedInteractionPolicy;
   private readonly injectedInteractionPolicy: InteractionPolicy | null;
@@ -321,8 +328,6 @@ export class VoiceAgentSession {
   private readonly interaction!: InteractionCoordinator;
   private readonly latencyFiller: LatencyFillerController;
   private firstLlmDeltaReceived = new Set<string>();
-  private readonly vaqiMissedResponseMs: number;
-  private readonly ttsStallMs: number;
   private readonly policyObservesAudio: boolean;
   private readonly sttResamplers = new Map<string, StreamingPcm16Resampler>();
   private compandedSttFormat: AudioFormat | null = null;
@@ -331,7 +336,6 @@ export class VoiceAgentSession {
   private inboundAdmission: MediaAdmission | null = null;
   private outboundAdmission: MediaAdmission | null = null;
   private readonly admittedPackets = new WeakSet<VoicePacket>();
-  private readonly inputCadenceTimeoutMs: number;
   private readonly watchdogs!: VoiceSessionWatchdogs;
   private readonly observabilityObserver: ObservabilityObserver;
   private readonly metricsExporter: MetricsExporter;
@@ -355,8 +359,6 @@ export class VoiceAgentSession {
   private pendingToolCues = new Map<string, Map<string, string>>();
   private readonly endpointingOwner: "provider_stt" | "smart_turn" | "timer";
   private readonly firstFragmentMinChars: number;
-  private readonly fullDuplex: boolean;
-  private readonly emitsBackchannel: boolean;
   private userSpeaking = false;
   private lastFinalizedContextId = "";
   private readonly sttPartialWordTimings = new Map<string, readonly WordTiming[]>();
@@ -374,13 +376,9 @@ export class VoiceAgentSession {
     }
     this.endpointingOwner = owner ?? "provider_stt";
     this.firstFragmentMinChars = config.firstFragmentMinChars ?? 25;
-    this.fullDuplex = config.fullDuplex === true;
-    this.emitsBackchannel = config.emitsBackchannel === true;
     this.config = config;
     this.scheduler = config.scheduler ?? new TimerScheduler();
     this.playout = new PlayoutLedger(this.scheduler);
-    this.sttForceFinalizeTimeoutMs = config.sttForceFinalizeTimeoutMs ?? 7000;
-    this.minInterruptionMs = config.minInterruptionMs ?? 280;
     this.delayCueAfterMs = config.delayCueAfterMs ?? 2000;
     this.primarySpeakerGate = new PrimarySpeakerGate({
       enabled: config.primarySpeakerBargeInEnabled !== false,
@@ -396,9 +394,6 @@ export class VoiceAgentSession {
     this.latencyFiller = new LatencyFillerController({
       enabled: config.latencyFillerEnabled === true,
     });
-    this.vaqiMissedResponseMs = config.vaqiMissedResponseMs ?? 4000;
-    this.ttsStallMs = config.ttsStallMs ?? 15000;
-    this.inputCadenceTimeoutMs = config.inputCadenceTimeoutMs ?? 0;
     this.errorFallbackText = config.errorFallbackText ?? "Sorry, I'm having trouble right now. Could you try again?";
 
     const [stream, push] = createConversationEventStream();
@@ -417,27 +412,14 @@ export class VoiceAgentSession {
       interceptMedia: (packet) => this.admitMediaPacket(packet),
       onPacket: (route, packet) => {
         if (!this.debugEvents.locked) return;
-        this.debugPush({
-          component: "bus",
-          type: "packet",
-          data: {
-            context_id: packet.contextId,
-            route: Route[route] ?? String(route),
-            kind: packet.kind,
-          },
-          timestampMs: packet.timestampMs,
-        });
+        this.emitDebug("bus", "packet", {
+          context_id: packet.contextId,
+          route: Route[route] ?? String(route),
+          kind: packet.kind,
+        }, packet.timestampMs);
       },
       onBackgroundDrop: (dropped) => {
-        this.debugPush({
-          component: "pipeline",
-          type: "background_dropped",
-          data: {
-            context_id: dropped.contextId,
-            kind: dropped.kind,
-          },
-          timestampMs: Date.now(),
-        });
+        this.emitDebug("pipeline", "background_dropped", { context_id: dropped.contextId, kind: dropped.kind });
       },
     });
     this.bus = bus;
@@ -466,10 +448,10 @@ export class VoiceAgentSession {
       bus: this.bus,
       primarySpeakerGate: this.primarySpeakerGate,
       ttsPlayout: this.playout.clock,
-      minInterruptionMs: this.minInterruptionMs,
+      minInterruptionMs: config.minInterruptionMs ?? 280,
       scheduler: this.scheduler,
     });
-    const coordinatorPolicy: InteractionPolicy = this.fullDuplex
+    const coordinatorPolicy: InteractionPolicy = config.fullDuplex === true
       ? new DeferInteractionPolicy()
       : (this.injectedInteractionPolicy ?? this.ruleBasedPolicy);
     this.activeInteractionPolicy = coordinatorPolicy;
@@ -482,7 +464,7 @@ export class VoiceAgentSession {
       policy: coordinatorPolicy,
       executor: this.ruleBasedPolicy.arbiter,
       scheduler: this.scheduler,
-      caps: { emitsBackchannel: this.emitsBackchannel },
+      caps: { emitsBackchannel: config.emitsBackchannel === true },
       isUserSpeaking: () => this.userSpeaking,
       isTtsActive: () => this.playout.clock.activeContexts().length > 0,
       onBackchannelEmitted: (contextId) => {
@@ -500,10 +482,10 @@ export class VoiceAgentSession {
       bus: this.bus,
       plugins: this.plugins,
       ttsPlayout: this.playout.clock,
-      sttForceFinalizeTimeoutMs: this.sttForceFinalizeTimeoutMs,
-      vaqiMissedResponseMs: this.vaqiMissedResponseMs,
-      ttsStallMs: this.ttsStallMs,
-      inputCadenceTimeoutMs: this.inputCadenceTimeoutMs,
+      sttForceFinalizeTimeoutMs: config.sttForceFinalizeTimeoutMs ?? 7000,
+      vaqiMissedResponseMs: config.vaqiMissedResponseMs ?? 4000,
+      ttsStallMs: config.ttsStallMs ?? 15000,
+      inputCadenceTimeoutMs: config.inputCadenceTimeoutMs ?? 0,
       getSessionState: () => this._state,
       isGenerationInterrupted: (contextId) => this.interruptedGenerationContextIds.has(contextId),
       onVaqiMissedResponseFired: (contextId) => {
@@ -551,11 +533,11 @@ export class VoiceAgentSession {
     return this.segmentation.ledger;
   }
 
-  speculativeTranscript(contextId?: string): readonly import("./transcript-views.js").TranscriptMessage[] {
+  speculativeTranscript(contextId?: string): readonly TranscriptMessage[] {
     return this.segmentation.speculativeTranscript(contextId);
   }
 
-  committedTranscript(contextId?: string): readonly import("./transcript-views.js").TranscriptMessage[] {
+  committedTranscript(contextId?: string): readonly TranscriptMessage[] {
     return this.segmentation.committedTranscript(contextId);
   }
 
@@ -822,39 +804,17 @@ export class VoiceAgentSession {
       throw new Error(`Session input audio must be pcm_s16le, got ${frame.encoding}`);
     }
     this.handleUserAudio(frame);
-    if (admission) {
-      admission.audio = frame.bytes;
-      admission.sampleRateHz = frame.sampleRateHz;
-      admission.encoding = frame.encoding;
-      return;
-    }
-    if (!this.hasMediaConsumer("user.audio_received")) return;
-    this.forwardAdmitted({
-      kind: "user.audio_received",
-      contextId: frame.contextId,
-      timestampMs: frame.timestampMs,
-      audio: frame.bytes,
-      sampleRateHz: frame.sampleRateHz,
-      encoding: frame.encoding,
-    } satisfies UserAudioReceivedPacket);
+    this.forwardFrame("user.audio_received", frame, admission);
   }
 
   private passesInbound(encoding: AudioEncoding, sampleRateHz: number): boolean {
     const route = this.mediaRoute;
-    return (
-      route !== null &&
-      route.inboundPassthrough &&
-      sameAudioFormat(route.inboundFormat, { encoding, sampleRateHz, channels: 1 })
-    );
+    return route?.inboundPassthrough === true && sameAudioFormat(route.inboundFormat, { encoding, sampleRateHz, channels: 1 });
   }
 
   private passesOutbound(encoding: AudioEncoding, sampleRateHz: number): boolean {
     const route = this.mediaRoute;
-    return (
-      route !== null &&
-      route.outboundPassthrough &&
-      sameAudioFormat(route.outboundFormat, { encoding, sampleRateHz, channels: 1 })
-    );
+    return route?.outboundPassthrough === true && sameAudioFormat(route.outboundFormat, { encoding, sampleRateHz, channels: 1 });
   }
 
   private handleOutboundFrame(frame: Readonly<AudioFrameView>): void {
@@ -864,24 +824,20 @@ export class VoiceAgentSession {
       throw new Error(`Session assistant audio must be pcm_s16le, got ${frame.encoding}`);
     }
     this.handleTtsAudio(frame);
-    if (admission) {
-      admission.audio = frame.bytes;
-      admission.sampleRateHz = frame.sampleRateHz;
-      admission.encoding = frame.encoding;
-      return;
-    }
-    if (!this.hasMediaConsumer("tts.audio")) return;
-    this.forwardAdmitted({
-      kind: "tts.audio",
-      contextId: frame.contextId,
-      timestampMs: frame.timestampMs,
-      audio: frame.bytes,
-      sampleRateHz: frame.sampleRateHz,
-      encoding: frame.encoding,
-    } satisfies TextToSpeechAudioPacket);
+    this.forwardFrame("tts.audio", frame, admission);
   }
 
-  private forwardAdmitted(pkt: UserAudioReceivedPacket | TextToSpeechAudioPacket): void {
+  private forwardFrame(
+    kind: "user.audio_received" | "tts.audio",
+    { bytes: audio, sampleRateHz, encoding, contextId, timestampMs }: Readonly<AudioFrameView>,
+    admission: MediaAdmission | null,
+  ): void {
+    if (admission) {
+      Object.assign(admission, { audio, sampleRateHz, encoding });
+      return;
+    }
+    if (!this.hasMediaConsumer(kind)) return;
+    const pkt: UserAudioReceivedPacket | TextToSpeechAudioPacket = { kind, contextId, timestampMs, audio, sampleRateHz, encoding };
     this.admittedPackets.add(pkt);
     this.bus.push(Route.Media, pkt);
   }
@@ -994,12 +950,9 @@ export class VoiceAgentSession {
     else this.bus.push(Route.Media, make.sttAudio(frame.contextId, frame.timestampMs, frame.bytes, frame.encoding));
 
     if (this.debugEvents.locked) {
-      this.debugPush({
-        component: "input",
-        type: "audio_received",
-        data: { context_id: frame.contextId, bytes: String(frame.bytes.length) },
-        timestampMs: frame.timestampMs,
-      });
+      this.emitDebug("input", "audio_received", {
+        context_id: frame.contextId, bytes: String(frame.bytes.length),
+      }, frame.timestampMs);
     }
 
     this.watchdogs.scheduleInputCadenceWatchdog(frame.contextId);
@@ -1081,52 +1034,28 @@ export class VoiceAgentSession {
       text: pkt.text,
       iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "user"),
     });
-    this.debugPush({
-      component: "stt",
-      type: "interim",
-      data: { context_id: pkt.contextId, text: pkt.text },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("stt", "interim", { context_id: pkt.contextId, text: pkt.text }, pkt.timestampMs);
   }
 
   private handleSttResult(pkt: SttResultPacket): void {
-    if (pkt.isTurnFinal === true) {
-      this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
-    }
-    this.observeSttForBargeIn(pkt.contextId, pkt.timestampMs, pkt.text, "stt_final", pkt.confidence);
-    if (this.segmentation.isBackchannel(pkt.contextId)) {
-      this.debugPush({
-        component: "stt",
-        type: "final",
-        data: {
-          context_id: pkt.contextId,
-          text: pkt.text,
-          confidence: String(pkt.confidence),
-        },
-        timestampMs: pkt.timestampMs,
-      });
-      return;
-    }
-    this.segmentation.onSttPartial(pkt.contextId);
-    this.segmentation.onSttResult(pkt.contextId);
-    this.currentTurnId = pkt.contextId;
-    this.segmentation.recordUserTranscript(pkt.contextId, pkt.text);
+    const { contextId, timestampMs, text, confidence } = pkt;
+    if (pkt.isTurnFinal === true) this.watchdogs.clearSttForceFinalizeIfContext(contextId);
+    this.observeSttForBargeIn(contextId, timestampMs, text, "stt_final", confidence);
+    if (!this.segmentation.isBackchannel(contextId)) this.recordFinalUserText(contextId, timestampMs, text, confidence);
+    this.emitDebug("stt", "final", { context_id: contextId, text, confidence: String(confidence) }, timestampMs);
+  }
+
+  private recordFinalUserText(contextId: string, tsMs: number, text: string, confidence: number): void {
+    this.segmentation.onSttPartial(contextId);
+    this.segmentation.onSttResult(contextId);
+    this.currentTurnId = contextId;
+    this.segmentation.recordUserTranscript(contextId, text);
     this.emit("user_input_final", {
-      tsMs: pkt.timestampMs,
-      turnId: pkt.contextId,
-      text: this.segmentation.userTranscript(pkt.contextId) || pkt.text,
-      confidence: pkt.confidence,
-      iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "user"),
-    });
-    this.debugPush({
-      component: "stt",
-      type: "final",
-      data: {
-        context_id: pkt.contextId,
-        text: pkt.text,
-        confidence: String(pkt.confidence),
-      },
-      timestampMs: pkt.timestampMs,
+      tsMs,
+      turnId: contextId,
+      text: this.segmentation.userTranscript(contextId) || text,
+      confidence,
+      iuId: this.segmentation.requireTranscriptIu(contextId, "user"),
     });
   }
 
@@ -1157,26 +1086,8 @@ export class VoiceAgentSession {
         ? this.latestActiveTtsContextId() ?? undefined
         : undefined;
     const wordTimings = this.sttPartialWordTimings.get(contextId);
-    if (kind === "stt_partial") {
-      this.interaction.observe({
-        kind: "stt_partial",
-        contextId,
-        timestampMs,
-        text,
-        interruptedContextId,
-        ...(wordTimings ? { wordTimings } : {}),
-      });
-      return;
-    }
-    this.interaction.observe({
-      kind: "stt_final",
-      contextId,
-      timestampMs,
-      text,
-      confidence,
-      interruptedContextId,
-      ...(wordTimings ? { wordTimings } : {}),
-    });
+    const evidence = { contextId, timestampMs, text, interruptedContextId, ...(wordTimings ? { wordTimings } : {}) };
+    this.interaction.observe(kind === "stt_partial" ? { kind, ...evidence } : { kind, ...evidence, confidence });
   }
 
   private handleVadSpeechStarted(pkt: VadSpeechStartedPacket): void {
@@ -1192,15 +1103,10 @@ export class VoiceAgentSession {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
     });
-    this.debugPush({
-      component: "vad",
-      type: "speech_started",
-      data: {
-        context_id: pkt.contextId,
-        confidence: String(pkt.confidence),
-      },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("vad", "speech_started", {
+      context_id: pkt.contextId,
+      confidence: String(pkt.confidence),
+    }, pkt.timestampMs);
 
     const interruptedContextId = this.latestActiveTtsContextId();
     if (!interruptedContextId) {
@@ -1230,12 +1136,7 @@ export class VoiceAgentSession {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
     });
-    this.debugPush({
-      component: "vad",
-      type: "speech_ended",
-      data: { context_id: pkt.contextId },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("vad", "speech_ended", { context_id: pkt.contextId }, pkt.timestampMs);
 
     if (this.speakerEnrollmentContextId === pkt.contextId) {
       this.speakerEnrollmentContextId = null;
@@ -1390,26 +1291,9 @@ export class VoiceAgentSession {
     }
 
     this.generatingContextIds.add(pkt.contextId);
-    this.currentTurnId = pkt.contextId;
     this.idleTimeout.setContextId(pkt.contextId);
-
-    this.segmentation.onSttPartial(pkt.contextId);
-    this.segmentation.onSttResult(pkt.contextId);
-    this.segmentation.recordUserTranscript(pkt.contextId, pkt.text);
-
-    this.emit("user_input_final", {
-      tsMs: pkt.timestampMs,
-      turnId: pkt.contextId,
-      text: this.segmentation.userTranscript(pkt.contextId) || pkt.text,
-      confidence: 1.0,
-      iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "user"),
-    });
-    this.debugPush({
-      component: "eos",
-      type: "turn_complete",
-      data: { context_id: pkt.contextId, text: pkt.text },
-      timestampMs: pkt.timestampMs,
-    });
+    this.recordFinalUserText(pkt.contextId, pkt.timestampMs, pkt.text, 1.0);
+    this.emitDebug("eos", "turn_complete", { context_id: pkt.contextId, text: pkt.text }, pkt.timestampMs);
 
     this.bus.push(Route.Main, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
 
@@ -1441,12 +1325,9 @@ export class VoiceAgentSession {
       const timing = this.timingFor(pkt.contextId);
       if (timing.firstLlmDeltaMs === undefined) timing.eosMs ??= pkt.timestampMs;
     }
-    this.debugPush({
-      component: "eos",
-      type: "turn_committed",
-      data: { context_id: pkt.contextId, exchange_id: pkt.exchangeId, turn_id: pkt.turnId, text: pkt.text },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("eos", "turn_committed", {
+      context_id: pkt.contextId, exchange_id: pkt.exchangeId, turn_id: pkt.turnId, text: pkt.text,
+    }, pkt.timestampMs);
     this.bus.push(Route.Main, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
     this.bus.push(Route.Main, make.userInput(pkt.contextId, Date.now(), pkt.text, languageFromTranscripts([])));
   }
@@ -1480,12 +1361,7 @@ export class VoiceAgentSession {
   }
 
   private handleEosInterim(pkt: InterimEndOfSpeechPacket): void {
-    this.debugPush({
-      component: "eos",
-      type: "interim",
-      data: { context_id: pkt.contextId, text: pkt.text },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("eos", "interim", { context_id: pkt.contextId, text: pkt.text }, pkt.timestampMs);
   }
 
   private handleLlmDelta(pkt: LlmDeltaPacket): void {
@@ -1516,12 +1392,7 @@ export class VoiceAgentSession {
       delta: deltaText,
       iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "assistant"),
     });
-    this.debugPush({
-      component: "llm",
-      type: "delta",
-      data: { context_id: pkt.contextId, text: deltaText },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("llm", "delta", { context_id: pkt.contextId, text: deltaText }, pkt.timestampMs);
 
     this.bufferTtsText(pkt.contextId, deltaText, pkt.timestampMs);
   }
@@ -1556,12 +1427,7 @@ export class VoiceAgentSession {
       turnId: pkt.contextId,
       iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "assistant"),
     });
-    this.debugPush({
-      component: "llm",
-      type: "done",
-      data: { context_id: pkt.contextId },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("llm", "done", { context_id: pkt.contextId }, pkt.timestampMs);
 
     this.bus.push(Route.Main, make.startIdleTimeout(pkt.contextId, Date.now()));
 
@@ -1626,16 +1492,11 @@ export class VoiceAgentSession {
       name: pkt.toolName,
       args: pkt.toolArgs,
     });
-    this.debugPush({
-      component: "tool",
-      type: "call_started",
-      data: {
-        context_id: pkt.contextId,
-        tool_id: pkt.toolId,
-        tool_name: pkt.toolName,
-      },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("tool", "call_started", {
+      context_id: pkt.contextId,
+      tool_id: pkt.toolId,
+      tool_name: pkt.toolName,
+    }, pkt.timestampMs);
 
     const pending = this.pendingToolCues.get(pkt.contextId) ?? new Map<string, string>();
     pending.set(pkt.toolId, pkt.toolName);
@@ -1699,16 +1560,11 @@ export class VoiceAgentSession {
       toolId: pkt.toolId,
       toolName: pkt.toolName,
     });
-    this.debugPush({
-      component: "delegate",
-      type: "query",
-      data: {
-        context_id: pkt.contextId,
-        query: pkt.query,
-        ...(pkt.toolName ? { tool_name: pkt.toolName } : {}),
-      },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("delegate", "query", {
+      context_id: pkt.contextId,
+      query: pkt.query,
+      ...(pkt.toolName ? { tool_name: pkt.toolName } : {}),
+    }, pkt.timestampMs);
   }
 
   private handleDelegateResult(pkt: DelegateResultPacket): void {
@@ -1727,16 +1583,11 @@ export class VoiceAgentSession {
       ...(pkt.control ? { control: pkt.control } : {}),
       ...(pkt.blocked ? { blocked: pkt.blocked } : {}),
     });
-    this.debugPush({
-      component: "delegate",
-      type: "result",
-      data: {
-        context_id: pkt.contextId,
-        duration_ms: String(pkt.durationMs),
-        grounded: String(pkt.grounded),
-      },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("delegate", "result", {
+      context_id: pkt.contextId,
+      duration_ms: String(pkt.durationMs),
+      grounded: String(pkt.grounded),
+    }, pkt.timestampMs);
   }
 
   private handleLlmToolResult(pkt: LlmToolResultPacket): void {
@@ -1748,16 +1599,11 @@ export class VoiceAgentSession {
       result: pkt.result,
       durationMs: 0,
     });
-    this.debugPush({
-      component: "tool",
-      type: "call_completed",
-      data: {
-        context_id: pkt.contextId,
-        tool_id: pkt.toolId,
-        tool_name: pkt.toolName,
-      },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("tool", "call_completed", {
+      context_id: pkt.contextId,
+      tool_id: pkt.toolId,
+      tool_name: pkt.toolName,
+    }, pkt.timestampMs);
   }
 
   private handleConversationMetric(pkt: ConversationMetricPacket): void {
@@ -1835,20 +1681,10 @@ export class VoiceAgentSession {
     });
   }
 
-  private static readonly USAGE_FIELDS = [
-    "inputTokens",
-    "outputTokens",
-    "totalTokens",
-    "cachedInputTokens",
-    "reasoningTokens",
-    "audioSeconds",
-    "characters",
-  ] as const;
-
   private handleUsageRecorded(pkt: UsageRecordedPacket): void {
     const prev = this.usageByStage.get(pkt.stage) ?? { stage: pkt.stage };
     const next: Record<string, unknown> = { ...prev };
-    for (const field of VoiceAgentSession.USAGE_FIELDS) {
+    for (const field of USAGE_FIELDS) {
       const add = pkt[field];
       if (typeof add === "number") next[field] = ((prev[field] as number | undefined) ?? 0) + add;
     }
@@ -1862,7 +1698,7 @@ export class VoiceAgentSession {
         model: pkt.model ?? "",
         layer: "infrastructure" as const,
       };
-      for (const field of VoiceAgentSession.USAGE_FIELDS) {
+      for (const field of USAGE_FIELDS) {
         const value = pkt[field];
         if (typeof value === "number") exporter.observeCounter(`usage.${field}`, value, tags);
       }
@@ -1895,16 +1731,10 @@ export class VoiceAgentSession {
         );
         this.turnUserStoppedAtMs.delete(frame.contextId);
       }
-      if (this.generatingContextIds.has(frame.contextId)) {
-        this.pendingTurnLatency.set(frame.contextId, frame.timestampMs);
-      } else {
-        const timing = this.timingFor(frame.contextId);
-        if (timing.speechEndedMs !== undefined || timing.eosMs !== undefined) {
-          this.emitTurnLatency(frame.contextId, frame.timestampMs);
-        } else {
-          this.pendingTurnLatency.set(frame.contextId, frame.timestampMs);
-        }
-      }
+      const timing = this.timingFor(frame.contextId);
+      const anchored = timing.speechEndedMs !== undefined || timing.eosMs !== undefined;
+      this.pendingTurnLatency.set(frame.contextId, frame.timestampMs);
+      if (anchored && !this.generatingContextIds.has(frame.contextId)) this.flushPendingTurnLatency(frame.contextId);
     }
 
     const { bytes: audio, sampleRateHz } = frame;
@@ -1920,15 +1750,7 @@ export class VoiceAgentSession {
     this.idleTimeout.extend(playoutEndMs !== undefined ? Math.max(0, playoutEndMs - now) : audioDurationMs);
 
     if (this.debugEvents.locked) {
-      this.debugPush({
-        component: "tts",
-        type: "audio",
-        data: {
-          context_id: frame.contextId,
-          bytes: String(audio.length),
-        },
-        timestampMs: frame.timestampMs,
-      });
+      this.emitDebug("tts", "audio", { context_id: frame.contextId, bytes: String(audio.length) }, frame.timestampMs);
     }
 
     if (frame.encoding === "pcm_s16le" && this.hasMediaConsumer("record.assistant_audio")) {
@@ -1957,23 +1779,14 @@ export class VoiceAgentSession {
 
   private handleTtsEnd(pkt: TextToSpeechEndPacket): void {
     this.generatingContextIds.delete(pkt.contextId);
-    const firstAudioMs = this.pendingTurnLatency.get(pkt.contextId);
-    if (firstAudioMs !== undefined) {
-      this.pendingTurnLatency.delete(pkt.contextId);
-      this.emitTurnLatency(pkt.contextId, firstAudioMs);
-    }
+    this.flushPendingTurnLatency(pkt.contextId);
     const now = Date.now();
     this.playout.scheduleRelease(pkt.contextId, now);
     const playoutEndMs = this.playout.clock.playoutEnd(pkt.contextId);
     const remainingMs = playoutEndMs === undefined ? 0 : Math.max(0, playoutEndMs - now);
     this.scheduleInteractionPlayoutTick(pkt.contextId, remainingMs);
     this.watchdogs.clearTtsStallTimerFor(pkt.contextId);
-    this.debugPush({
-      component: "tts",
-      type: "end",
-      data: {},
-      timestampMs: Date.now(),
-    });
+    this.emitDebug("tts", "end", {});
     this.scheduleTurnLocalization(pkt.contextId);
   }
 
@@ -2038,26 +1851,15 @@ export class VoiceAgentSession {
       );
     }
     this.interruptedGenerationContextIds.add(pkt.contextId);
-    this.failPendingToolCues(pkt.contextId);
-    this.latencyFiller.cancel(pkt.contextId);
     this.flushPendingTurnLatency(pkt.contextId);
     this.emitAcousticSignal(pkt.contextId, pkt.timestampMs, "interruption", {
       source: pkt.source,
     });
-    this.turnTimings.delete(pkt.contextId);
-    this.firstLlmDeltaReceived.delete(pkt.contextId);
-    this.ttsTextBuffers.delete(pkt.contextId);
-    this.playout.clear(pkt.contextId);
-    this.watchdogs.clearTtsStallTimerFor(pkt.contextId);
-    this.debugPush({
-      component: "turn",
-      type: "interrupt_detected",
-      data: {
-        context_id: pkt.contextId,
-        source: pkt.source,
-      },
-      timestampMs: pkt.timestampMs,
-    });
+    this.dropGeneration(pkt.contextId);
+    this.emitDebug("turn", "interrupt_detected", {
+      context_id: pkt.contextId,
+      source: pkt.source,
+    }, pkt.timestampMs);
 
     this.bus.push(
       Route.Background,
@@ -2075,21 +1877,24 @@ export class VoiceAgentSession {
     this.bus.push(Route.Critical, make.interruptTts(pkt.contextId, pkt.timestampMs));
     this.bus.push(Route.Critical, make.interruptLlm(pkt.contextId, pkt.timestampMs));
     this.bus.push(Route.Critical, make.interruptStt(pkt.contextId, pkt.timestampMs));
-    this.generatingContextIds.delete(pkt.contextId);
   }
 
-  private cancelStaleGeneration(contextId: string, timestampMs: number): void {
-    this.cancelInteractionPlayoutTick(contextId);
-    this.interruptedGenerationContextIds.add(contextId);
+  private dropGeneration(contextId: string): void {
     this.failPendingToolCues(contextId);
+    this.latencyFiller.cancel(contextId);
     this.generatingContextIds.delete(contextId);
     this.pendingTurnLatency.delete(contextId);
-    this.latencyFiller.cancel(contextId);
     this.turnTimings.delete(contextId);
     this.firstLlmDeltaReceived.delete(contextId);
     this.ttsTextBuffers.delete(contextId);
     this.playout.clear(contextId);
     this.watchdogs.clearTtsStallTimerFor(contextId);
+  }
+
+  private cancelStaleGeneration(contextId: string, timestampMs: number): void {
+    this.cancelInteractionPlayoutTick(contextId);
+    this.interruptedGenerationContextIds.add(contextId);
+    this.dropGeneration(contextId);
     this.bus.push(Route.Critical, make.recordAssistantTruncate(contextId, Date.now()));
     this.bus.push(Route.Critical, make.interruptTts(contextId, timestampMs));
     this.bus.push(Route.Critical, make.interruptLlm(contextId, timestampMs));
@@ -2110,16 +1915,11 @@ export class VoiceAgentSession {
       message: pkt.cause.message,
     });
 
-    this.debugPush({
-      component: pkt.component,
-      type: "error",
-      data: {
-        category: pkt.category,
-        message: pkt.cause.message,
-        recoverable: String(pkt.isRecoverable),
-      },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug(pkt.component, "error", {
+      category: pkt.category,
+      message: pkt.cause.message,
+      recoverable: String(pkt.isRecoverable),
+    }, pkt.timestampMs);
 
     if (pkt.component === "llm" || pkt.component === "bridge") {
       this.failPendingToolCues(pkt.contextId);
@@ -2188,12 +1988,7 @@ export class VoiceAgentSession {
 
   private handleDisconnect(pkt: DisconnectRequestedPacket): void {
     this.emit("closed", { tsMs: pkt.timestampMs, reason: pkt.reason });
-    this.debugPush({
-      component: "session",
-      type: "disconnect_requested",
-      data: { reason: pkt.reason },
-      timestampMs: pkt.timestampMs,
-    });
+    this.emitDebug("session", "disconnect_requested", { reason: pkt.reason }, pkt.timestampMs);
     void this.close().catch(() => {});
   }
 
@@ -2303,17 +2098,8 @@ export class VoiceAgentSession {
     return true;
   }
 
-  private emitDebug(
-    component: string,
-    type: string,
-    data: Record<string, string>,
-  ): void {
-    this.debugPush({
-      component,
-      type,
-      data,
-      timestampMs: Date.now(),
-    });
+  private emitDebug(component: string, type: string, data: Record<string, string>, timestampMs = Date.now()): void {
+    this.debugPush({ component, type, data, timestampMs });
   }
 
   private latestActiveTtsContextId(): string {

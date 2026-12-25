@@ -1,9 +1,4 @@
-// SPDX-License-Identifier: MIT
-//
-// Bus wiring for dtmf.send + call.transfer → pure constructor + injectable dispatch.
-// Mechanism unit-tested; live carrier HTTP unverified.
-
-import { Route, type CallTransferPacket, type DtmfSendPacket, type VoiceAgentSession } from "@kuralle-syrinx/core";
+import { Route, toError, type CallTransferPacket, type DtmfSendPacket, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import {
   buildTelnyxSendDtmf,
   buildTelnyxTransfer,
@@ -13,6 +8,10 @@ import {
   dispatchTwilioCommand,
   resolveTransferSummary,
   type FetchLike,
+  type TelnyxSendDtmfCommand,
+  type TelnyxTransferCommand,
+  type TwilioSendDigitsCommand,
+  type TwilioTransferCommand,
   type TelnyxRestCredentials,
   type TwilioRestCredentials,
   type WarmTransferSummarizer,
@@ -20,7 +19,6 @@ import {
 
 export interface TwilioCarrierControlOptions {
   readonly carrier: "twilio";
-  /** Call SID for the active media stream (injected; may resolve lazily). */
   getCallSid: () => string | undefined;
   readonly credentials?: TwilioRestCredentials;
   readonly fetchImpl?: FetchLike;
@@ -39,11 +37,6 @@ export interface TelnyxCarrierControlOptions {
 
 export type CarrierControlOptions = TwilioCarrierControlOptions | TelnyxCarrierControlOptions;
 
-/**
- * Subscribe to `dtmf.send` and `call.transfer` on the session bus.
- * When credentials are absent, still builds the command and emits a metric so
- * unit tests can assert the constructor path without live HTTP.
- */
 export function wireCarrierControl(
   session: VoiceAgentSession,
   disposers: Array<() => void>,
@@ -59,45 +52,36 @@ export function wireCarrierControl(
   );
 }
 
-async function handleDtmfSend(
-  session: VoiceAgentSession,
-  pkt: DtmfSendPacket,
-  options: CarrierControlOptions,
-): Promise<void> {
-  try {
-    if (options.carrier === "twilio") {
-      const callSid = options.getCallSid();
-      if (!callSid) {
-        emitMetric(session, pkt.contextId, "carrier.dtmf_send.missing_call_handle", "twilio");
-        return;
-      }
-      const command = buildTwilioSendDigits(callSid, pkt);
-      emitMetric(session, pkt.contextId, "carrier.dtmf_send.built", JSON.stringify({ carrier: "twilio", digits: command.form.SendDigits }));
-      if (!options.credentials) {
-        emitMetric(session, pkt.contextId, "carrier.dtmf_send.no_credentials", "twilio");
-        return;
-      }
-      const res = await dispatchTwilioCommand(options.credentials, command, options.fetchImpl);
-      emitMetric(session, pkt.contextId, "carrier.dtmf_send.dispatched", String(res.status));
-      return;
-    }
+interface PreparedCommand {
+  readonly built: Record<string, unknown>;
+  dispatch(): Promise<Response> | undefined;
+}
 
-    const callControlId = options.getCallControlId();
-    if (!callControlId) {
-      emitMetric(session, pkt.contextId, "carrier.dtmf_send.missing_call_handle", "telnyx");
-      return;
+function prepareTwilio(
+  { credentials, fetchImpl }: TwilioCarrierControlOptions,
+  command: TwilioSendDigitsCommand | TwilioTransferCommand,
+  built: Record<string, unknown>,
+): PreparedCommand {
+  return { built, dispatch: () => credentials && dispatchTwilioCommand(credentials, command, fetchImpl) };
+}
+
+function prepareTelnyx(
+  { credentials, fetchImpl }: TelnyxCarrierControlOptions,
+  command: TelnyxSendDtmfCommand | TelnyxTransferCommand,
+  built: Record<string, unknown>,
+): PreparedCommand {
+  return { built, dispatch: () => credentials && dispatchTelnyxCommand(credentials, command, fetchImpl) };
+}
+
+async function handleDtmfSend(session: VoiceAgentSession, pkt: DtmfSendPacket, options: CarrierControlOptions): Promise<void> {
+  await runCommand(session, pkt.contextId, "carrier.dtmf_send", options, (handle) => {
+    if (options.carrier === "twilio") {
+      const command = buildTwilioSendDigits(handle, pkt);
+      return prepareTwilio(options, command, { digits: command.form.SendDigits });
     }
-    const command = buildTelnyxSendDtmf(callControlId, pkt);
-    emitMetric(session, pkt.contextId, "carrier.dtmf_send.built", JSON.stringify({ carrier: "telnyx", digits: command.json.digits }));
-    if (!options.credentials) {
-      emitMetric(session, pkt.contextId, "carrier.dtmf_send.no_credentials", "telnyx");
-      return;
-    }
-    const res = await dispatchTelnyxCommand(options.credentials, command, options.fetchImpl);
-    emitMetric(session, pkt.contextId, "carrier.dtmf_send.dispatched", String(res.status));
-  } catch (err) {
-    emitMetric(session, pkt.contextId, "carrier.dtmf_send.error", err instanceof Error ? err.message : String(err));
-  }
+    const command = buildTelnyxSendDtmf(handle, pkt);
+    return prepareTelnyx(options, command, { digits: command.json.digits });
+  });
 }
 
 async function handleCallTransfer(
@@ -105,66 +89,41 @@ async function handleCallTransfer(
   pkt: CallTransferPacket,
   options: CarrierControlOptions,
 ): Promise<void> {
-  try {
+  await runCommand(session, pkt.contextId, "carrier.transfer", options, async (handle) => {
     const summary = await resolveTransferSummary(pkt, options.warmSummarizer);
     const resolved = summary !== undefined ? { ...pkt, summary } : pkt;
+    const built = { mode: pkt.mode, target: pkt.target, summary: summary ?? null };
+    return options.carrier === "twilio"
+      ? prepareTwilio(options, buildTwilioTransfer(handle, resolved, { redirectUrl: options.redirectUrl }), built)
+      : prepareTelnyx(options, buildTelnyxTransfer(handle, resolved, { webhookUrl: options.webhookUrl }), built);
+  });
+}
 
-    if (options.carrier === "twilio") {
-      const callSid = options.getCallSid();
-      if (!callSid) {
-        emitMetric(session, pkt.contextId, "carrier.transfer.missing_call_handle", "twilio");
-        return;
-      }
-      const command = buildTwilioTransfer(callSid, resolved, {
-        redirectUrl: options.redirectUrl,
-      });
-      emitMetric(
-        session,
-        pkt.contextId,
-        "carrier.transfer.built",
-        JSON.stringify({
-          carrier: "twilio",
-          mode: command.mode,
-          target: resolved.target,
-          summary: command.summary ?? null,
-        }),
-      );
-      if (!options.credentials) {
-        emitMetric(session, pkt.contextId, "carrier.transfer.no_credentials", "twilio");
-        return;
-      }
-      const res = await dispatchTwilioCommand(options.credentials, command, options.fetchImpl);
-      emitMetric(session, pkt.contextId, "carrier.transfer.dispatched", String(res.status));
+async function runCommand(
+  session: VoiceAgentSession,
+  contextId: string,
+  metric: string,
+  options: CarrierControlOptions,
+  prepare: (callHandle: string) => PreparedCommand | Promise<PreparedCommand>,
+): Promise<void> {
+  const { carrier } = options;
+  try {
+    const handle = options.carrier === "twilio" ? options.getCallSid() : options.getCallControlId();
+    if (!handle) {
+      emitMetric(session, contextId, `${metric}.missing_call_handle`, carrier);
       return;
     }
-
-    const callControlId = options.getCallControlId();
-    if (!callControlId) {
-      emitMetric(session, pkt.contextId, "carrier.transfer.missing_call_handle", "telnyx");
-      return;
-    }
-    const command = buildTelnyxTransfer(callControlId, resolved, {
-      webhookUrl: options.webhookUrl,
-    });
+    const { built, dispatch } = await prepare(handle);
+    emitMetric(session, contextId, `${metric}.built`, JSON.stringify({ carrier, ...built }));
+    const response = await dispatch();
     emitMetric(
       session,
-      pkt.contextId,
-      "carrier.transfer.built",
-      JSON.stringify({
-        carrier: "telnyx",
-        mode: command.mode,
-        target: command.json.to,
-        summary: command.summary ?? null,
-      }),
+      contextId,
+      response ? `${metric}.dispatched` : `${metric}.no_credentials`,
+      response ? String(response.status) : carrier,
     );
-    if (!options.credentials) {
-      emitMetric(session, pkt.contextId, "carrier.transfer.no_credentials", "telnyx");
-      return;
-    }
-    const res = await dispatchTelnyxCommand(options.credentials, command, options.fetchImpl);
-    emitMetric(session, pkt.contextId, "carrier.transfer.dispatched", String(res.status));
   } catch (err) {
-    emitMetric(session, pkt.contextId, "carrier.transfer.error", err instanceof Error ? err.message : String(err));
+    emitMetric(session, contextId, `${metric}.error`, toError(err).message);
   }
 }
 

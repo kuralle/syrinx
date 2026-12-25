@@ -1,11 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Ergonomic factory: wires a provider `SttWireProtocol` into a running streaming-STT
-// session over a `WebSocketConnection`-backed transport, with standard PipelineBus wiring
-// (stt.audio → send, stt.finalize → encodeFinalize, turn.change / interrupt.stt context
-// bookkeeping). A provider's published `*STTPlugin` class delegates `initialize`/`close`
-// to this — its public surface is unchanged.
-
 import {
   Route,
   type AudioFormat,
@@ -42,7 +34,6 @@ export interface StreamingSttSession {
   reset(): void;
 }
 
-/** Open the provider socket, wire the bus, and return a handle whose `dispose()` tears it all down. */
 export async function startStreamingSttSession(
   bus: PipelineBus,
   spec: StreamingSttSpec,
@@ -98,9 +89,6 @@ export async function startStreamingSttSession(
   await conn.connect();
 
   const disposers: Array<() => void> = [
-    // STT plugins consume `stt.audio` only — the canonical STT ingress. VoiceAgentSession
-    // fans `user.audio_received` out to `stt.audio` (handleUserAudio), so subscribing to both
-    // would double-send + double-bill every frame in a real session.
     bus.on("stt.audio", (pkt: unknown) => {
       const audioPkt = pkt as { audio: Uint8Array; contextId?: string };
       void engine.onAudio(audioPkt.audio, audioPkt.contextId);
@@ -133,7 +121,6 @@ export async function startStreamingSttSession(
   };
 }
 
-/** Default Node socket factory — lazily imported so the heavy `ws` dep only loads when used. */
 export async function defaultNodeSocketFactory(): Promise<SocketFactory> {
   const mod = await import("@kuralle-syrinx/ws/node");
   return mod.createNodeWsSocket;

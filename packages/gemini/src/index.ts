@@ -1,35 +1,22 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Gemini TTS Plugin
-//
-// Uses Google Gemini's multimodal API (`responseModalities: ['AUDIO']`) to
-// synthesize speech. Non-streaming (chunked) — sends full text, receives
-// complete audio. Modeled after LiveKit's google.gemini.TTS implementation.
-//
-// Reference: LiveKit agents-js plugins/google/src/beta/gemini_tts.ts
-// Reference: Rapida transformer/google/tts.go (GCP TTS API, not Gemini)
-
 import type { PipelineBus } from "@kuralle-syrinx/core";
 import {
-  Route,
-  type AudioFormat,
-  type VoicePlugin,
-  type PluginConfig,
-  type TextToSpeechEndPacket,
   assertAudioFormat,
   assertAudioPayload,
-  requireStringConfig,
-  optionalStringConfig,
   categorizeTtsError,
   isRecoverable,
+  optionalStringConfig,
+  readPlainObject,
+  readPositiveInteger,
   readRetryConfig,
+  requireStringConfig,
+  Route,
   waitForRetryDelay,
+  type AudioFormat,
+  type PluginConfig,
   type RetryConfig,
+  type TextToSpeechEndPacket,
+  type VoicePlugin,
 } from "@kuralle-syrinx/core";
-
-// =============================================================================
-// Types
-// =============================================================================
 
 export type GeminiVoice =
   | "Kore"
@@ -50,10 +37,6 @@ const DEFAULT_MODEL: GeminiTTSModel = "gemini-3.1-flash-tts-preview";
 const DEFAULT_VOICE: GeminiVoice = "Kore";
 const DEFAULT_SAMPLE_RATE = 24000;
 
-// =============================================================================
-// Plugin
-// =============================================================================
-
 export class GeminiTTSPlugin implements VoicePlugin {
   private bus: PipelineBus | null = null;
   private apiKey: string = "";
@@ -64,12 +47,8 @@ export class GeminiTTSPlugin implements VoicePlugin {
   private timeoutMs = 45_000;
   private sampleRate = DEFAULT_SAMPLE_RATE;
   private generationConfig: Record<string, unknown> | undefined;
-  // One controller per in-flight turn. A single shared field let a second turn's
-  // synthesize() overwrite the first's controller, so a barge-in on turn N aborted
-  // only turn N+1 and turn N's stale audio could still stream after the interrupt.
   private readonly abortControllers = new Map<string, AbortController>();
   private textByContextId = new Map<string, string>();
-  /** Synthesized character counts per contextId — billed on successful tts.end. */
   private charactersByContextId = new Map<string, number>();
   private retryConfig: RetryConfig = readRetryConfig({});
   private disposers: Array<() => void> = [];
@@ -94,8 +73,6 @@ export class GeminiTTSPlugin implements VoicePlugin {
     this.audioFormat = { encoding: "pcm_s16le", sampleRateHz: this.sampleRate, channels: 1 };
     assertAudioFormat(this.audioFormat);
 
-    // Accumulate streaming text deltas; Gemini TTS returns chunked audio for
-    // complete text, not true token-by-token low-latency streaming.
     this.disposers.push(
       bus.on("tts.text", (pkt: unknown) => {
         const textPkt = pkt as { text: string; contextId: string };
@@ -121,7 +98,6 @@ export class GeminiTTSPlugin implements VoicePlugin {
         { concurrent: true },
       ),
 
-      // Listen for TTS interrupts — abort only the interrupted turn's synthesis.
       bus.on("interrupt.tts", (pkt) => {
         const ctxId = (pkt as { contextId: string }).contextId;
         this.charactersByContextId.delete(ctxId);
@@ -144,7 +120,6 @@ export class GeminiTTSPlugin implements VoicePlugin {
     try {
       await this.synthesizeWithRetry(text, contextId, signal);
     } finally {
-      // Only clear if still ours — an interrupt may have already removed it.
       if (this.abortControllers.get(contextId) === controller) {
         this.abortControllers.delete(contextId);
       }
@@ -220,7 +195,6 @@ export class GeminiTTSPlugin implements VoicePlugin {
   }
 
   private async synthesizeOnce(text: string, contextId: string, signal: AbortSignal): Promise<number> {
-    // Dynamic import — @google/genai is heavy, only load when used
     const { GoogleGenAI } = await import("@google/genai");
 
     const client = new GoogleGenAI({ apiKey: this.apiKey });
@@ -275,7 +249,6 @@ export class GeminiTTSPlugin implements VoicePlugin {
     return audioChunks;
   }
 
-  /** Flush/cancel all in-flight synthesis (called on interrupt/shutdown). */
   flush(): void {
     for (const controller of this.abortControllers.values()) controller.abort();
     this.abortControllers.clear();
@@ -320,17 +293,4 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, signal: Ab
       },
     );
   });
-}
-
-function readPositiveInteger(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  const integer = Math.floor(value);
-  return integer > 0 ? integer : fallback;
-}
-
-function readPlainObject(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return undefined;
 }

@@ -1,13 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Minimal cascade voice agent — the runnable version of the "Building a voice agent"
-// docs guide. Deepgram STT -> an AI SDK reasoner -> Cartesia TTS, with Deepgram
-// owning endpointing. See docs: /guides/building-a-voice-agent
-//
-// Run it against a WAV fixture (no mic, no transport, no server):
-//
-//   pnpm -C examples/02-hello-voice-headless exec tsx src/hello-voice-agent.ts
-
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -33,7 +23,6 @@ import {
 export function createHelloVoiceAgent(): VoiceAgentSession {
   const openai = createOpenAI({ apiKey: process.env["OPENAI_API_KEY"] });
 
-  // Per-slot config (API keys, model, voice) goes in the constructor.
   const session = new VoiceAgentSession({
     plugins: {
       stt: {
@@ -51,7 +40,6 @@ export function createHelloVoiceAgent(): VoiceAgentSession {
     endpointingOwner: "provider_stt",
   });
 
-  // The plugin instances are registered by slot: stt, the reasoner bridge, and tts.
   const plugins: Record<string, VoicePlugin> = {
     stt: new DeepgramSTTPlugin(),
     bridge: new ReasoningBridge(
@@ -69,14 +57,6 @@ export function createHelloVoiceAgent(): VoiceAgentSession {
   return session;
 }
 
-// --- Running it ------------------------------------------------------------
-//
-// The session above is only *built*. Nothing happens until `start()` runs the
-// plugin init chain and starts draining the bus, and nothing reaches the STT
-// until a transport pushes audio frames. In production the transport is a
-// browser socket or a phone call; here it is a WAV file, which is what makes
-// this runnable on your laptop with no server.
-
 const FIXTURE = join(
   dirname(fileURLToPath(import.meta.url)),
   "..",
@@ -84,13 +64,12 @@ const FIXTURE = join(
   "fixtures",
   "university-cs-masters-deadline.wav",
 );
-const FRAME_SAMPLES = 320; // 20ms at 16kHz
-const TRAILING_SILENCE_MS = 1500; // lets the endpointer close the turn
+const FRAME_SAMPLES = 320;
+const TRAILING_SILENCE_MS = 1500;
 const TURN_TIMEOUT_MS = 60_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** Push 20ms PCM frames the way a real transport would. */
 async function feed(session: VoiceAgentSession, samples: Int16Array, contextId: string): Promise<void> {
   for (let offset = 0; offset < samples.length; offset += FRAME_SAMPLES) {
     const frame = new Int16Array(FRAME_SAMPLES);
@@ -101,7 +80,7 @@ async function feed(session: VoiceAgentSession, samples: Int16Array, contextId: 
       timestampMs: Date.now(),
       audio: new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength),
     });
-    await sleep(20); // real-time pacing — the endpointer reads wall-clock gaps
+    await sleep(20);
   }
 }
 
@@ -134,8 +113,6 @@ async function main(): Promise<void> {
     spoken = true;
   });
 
-  // THE line the docs used to omit: without it no plugin is initialized and the
-  // bus never drains, so audio pushed below would go nowhere.
   await session.start();
 
   const samples = readPcm16Mono16kWav(FIXTURE);

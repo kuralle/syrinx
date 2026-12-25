@@ -8,14 +8,24 @@ import {
   windowRms,
 } from "./vad-state-machine.js";
 
-function machineWith(config: Record<string, unknown>): { machine: SileroVadStateMachine; kinds: string[] } {
+function machineWith(config: Record<string, unknown> = {}) {
   const kinds: string[] = [];
+  let resets = 0;
   const bus = {
     push(_route: unknown, pkt: { kind: string }) {
       kinds.push(pkt.kind);
     },
   } as unknown as PipelineBus;
-  return { machine: new SileroVadStateMachine(bus, readVadTuning(config), () => {}), kinds };
+  const machine = new SileroVadStateMachine(bus, readVadTuning(config), () => {
+    resets += 1;
+  });
+  return {
+    machine,
+    kinds,
+    observe: (...confidences: number[]) => confidences.forEach((confidence) => machine.observe(confidence, "c")),
+    count: (kind: string) => kinds.filter((seen) => seen === kind).length,
+    resets: () => resets,
+  };
 }
 
 function pcm16(samples: readonly number[]): Uint8Array {
@@ -108,24 +118,6 @@ describe("SileroVadStateMachine turn boundaries", () => {
   const speech = 0.9;
   const quiet = 0.2;
 
-  function observing(config: Record<string, unknown> = {}) {
-    const kinds: string[] = [];
-    let resets = 0;
-    const bus = {
-      push(_route: unknown, pkt: { kind: string }) {
-        kinds.push(pkt.kind);
-      },
-    } as unknown as PipelineBus;
-    const machine = new SileroVadStateMachine(bus, readVadTuning(config), () => {
-      resets += 1;
-    });
-    return {
-      observe: (...confidences: number[]) => confidences.forEach((confidence) => machine.observe(confidence, "c")),
-      count: (kind: string) => kinds.filter((seen) => seen === kind).length,
-      resets: () => resets,
-    };
-  }
-
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
@@ -135,26 +127,26 @@ describe("SileroVadStateMachine turn boundaries", () => {
   });
 
   it("rejects a burst shorter than the configured start duration", () => {
-    const vad = observing({ speech_start_duration_ms: 96 });
+    const vad = machineWith({ speech_start_duration_ms: 96 });
     vad.observe(speech, quiet);
     expect(vad.count("vad.speech_started")).toBe(0);
   });
 
   it("does not end speech on a brief dip", () => {
-    const vad = observing();
+    const vad = machineWith();
     vad.observe(speech, quiet, quiet, quiet, speech);
     expect(vad.count("vad.speech_ended")).toBe(0);
     expect(vad.count("vad.speech_started")).toBe(1);
   });
 
   it("absorbs a lone spike while stopping", () => {
-    const vad = observing();
+    const vad = machineWith();
     vad.observe(speech, quiet, quiet, quiet, quiet, speech, quiet, quiet, quiet, quiet, quiet);
     expect(vad.count("vad.speech_ended")).toBe(1);
   });
 
   it("resumes on two consecutive speech windows while stopping", () => {
-    const vad = observing();
+    const vad = machineWith();
     vad.observe(speech, quiet, quiet, quiet, speech, speech);
     expect(vad.count("vad.speech_ended")).toBe(0);
     vad.observe(...Array.from({ length: 9 }, () => quiet));
@@ -162,7 +154,7 @@ describe("SileroVadStateMachine turn boundaries", () => {
   });
 
   it("resets the model on the quiet interval only once speech has ended", () => {
-    const vad = observing();
+    const vad = machineWith();
     vad.observe(speech);
     vi.setSystemTime(6_000);
     vad.observe(speech);
@@ -173,7 +165,7 @@ describe("SileroVadStateMachine turn boundaries", () => {
   });
 
   it("resets the model during speech that outlasts the saturation guard", () => {
-    const vad = observing();
+    const vad = machineWith();
     vad.observe(speech);
     vi.setSystemTime(13_000);
     vad.observe(speech, speech);

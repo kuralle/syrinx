@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { Route, VoiceAgentSession, type UserAudioReceivedPacket, type VoicePacket } from "@kuralle-syrinx/core";
+import { Route, VoiceAgentSession, type VoicePacket } from "@kuralle-syrinx/core";
 import {
   attachWebRtcSession,
   exchangeCloudflareRealtimeOffer,
@@ -9,6 +9,7 @@ import {
 import * as edge from "./edge.js";
 import * as node from "./index.js";
 import { waitForCondition } from "./test-helpers.js";
+import { collectPackets } from "@kuralle-syrinx/core/testing";
 
 class FakePeer implements WebRtcPeerBridge {
   readonly log: Array<Record<string, unknown>> = [];
@@ -47,10 +48,7 @@ async function call(opts: WebRtcHostOptions = {}) {
   const session = new VoiceAgentSession({ plugins: {} });
   await session.start();
   const peer = new FakePeer();
-  const heard: UserAudioReceivedPacket[] = [];
-  session.bus.on("user.audio_received", (pkt) => {
-    heard.push(pkt);
-  });
+  const heard = collectPackets(session.bus, "user.audio_received");
   let turns = 0;
   const handle = attachWebRtcSession(session, peer, {
     sessionId: "s1",

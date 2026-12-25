@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// The exit-code contract an agent depends on. Every verb resolves to exactly one
-// of these — never collapsed to a bare 1 for "something went wrong". Documented
-// here once; `--help` and the README quote this table verbatim.
-
 export const EXIT_CODES = {
   SUCCESS: 0,
   INTERNAL: 1,
@@ -24,7 +18,6 @@ export const EXIT_CODE_TABLE: ReadonlyArray<{ readonly code: ExitCode; readonly 
   { code: EXIT_CODES.ASSERTION, name: "ASSERTION", meaning: "a replayed fixture's transcript drifted from the expected transcript" },
 ];
 
-/** A typed error carrying the exit code it should terminate the process with. */
 export class CliError extends Error {
   readonly exitCode: ExitCode;
   readonly details: Record<string, unknown> | undefined;

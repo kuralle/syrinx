@@ -1,18 +1,5 @@
-// SPDX-License-Identifier: MIT
-//
-// Twilio request-signature validation (X-Twilio-Signature). Runtime-neutral —
-// uses Web Crypto (HMAC-SHA1), so it works on Node and Cloudflare Workers. Twilio
-// signs each webhook: signature = base64(HMAC-SHA1(authToken, fullUrl + concat of
-// POST params sorted by key, each as key+value)). Reference:
-// https://www.twilio.com/docs/usage/security#validating-requests
-//
-// Plug into the transport `authorize` hook, or call directly in a webhook handler.
+import { encodeBase64 } from "@kuralle-syrinx/core";
 
-/**
- * Validate a Twilio request signature. `params` are the POST form fields (empty
- * for a bare GET / WS upgrade). Constant-time compares the computed signature
- * against the provided one. Returns false on any mismatch or malformed input.
- */
 export async function validateTwilioSignature(args: {
   readonly authToken: string;
   readonly signature: string | null | undefined;
@@ -36,15 +23,8 @@ export async function validateTwilioSignature(args: {
     ["sign"],
   );
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
-  const expected = base64FromBytes(new Uint8Array(mac));
+  const expected = encodeBase64(new Uint8Array(mac));
   return timingSafeEqual(expected, signature);
-}
-
-function base64FromBytes(bytes: Uint8Array): string {
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  // btoa exists on Workers and modern Node globals.
-  return btoa(binary);
 }
 
 function timingSafeEqual(a: string, b: string): boolean {

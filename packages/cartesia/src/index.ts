@@ -1,10 +1,13 @@
 import {
-  Route,
   assertAudioFormat,
   assertAudioPayload,
+  decodeProviderBase64,
   optionalStringConfig,
+  readNonNegativeInteger,
+  readPlainObject,
   readProviderRetryConfig,
   requireStringConfig,
+  Route,
   type AudioCapabilities,
   type AudioEncoding,
   type AudioFormat,
@@ -127,7 +130,7 @@ export class CartesiaWireProtocol implements WireProtocol {
     }
     if (typeof msg["data"] === "string" && msg["data"].length > 0) {
       try {
-        const bytes = new Uint8Array(decodeStrictBase64(msg["data"], "Cartesia TTS provider audio data"));
+        const bytes = decodeProviderBase64(msg["data"], "Cartesia TTS provider audio data");
         assertAudioPayload(this.cfg.audioFormat, bytes);
         events.push({ type: "audio", key, pcm: bytes });
       } catch (err) {
@@ -237,18 +240,6 @@ function cartesiaProviderError(msg: Record<string, unknown>): Error {
   return new Error(details ? `${title}: ${details}` : title);
 }
 
-function decodeStrictBase64(value: string, name: string): Buffer {
-  const normalized = value.replace(/\s+/g, "");
-  if (normalized.length === 0 || normalized.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) {
-    throw new Error(`${name} must be valid base64`);
-  }
-  const decoded = Buffer.from(normalized, "base64");
-  if (decoded.toString("base64") !== normalized) {
-    throw new Error(`${name} must be valid base64`);
-  }
-  return decoded;
-}
-
 function parseWordTimestamps(value: unknown): TtsWordTimestamp[] {
   if (value === null || typeof value !== "object") return [];
   const raw = value as Record<string, unknown>;
@@ -265,17 +256,4 @@ function parseWordTimestamps(value: unknown): TtsWordTimestamp[] {
     words.push({ word, startMs: Math.round(start * 1000), endMs: Math.round(end * 1000) });
   }
   return words;
-}
-
-function readNonNegativeInteger(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  const integer = Math.floor(value);
-  return integer >= 0 ? integer : fallback;
-}
-
-function readPlainObject(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return undefined;
 }

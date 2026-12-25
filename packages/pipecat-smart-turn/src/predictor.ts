@@ -1,9 +1,7 @@
-// SPDX-License-Identifier: MIT
-
 import { fileURLToPath } from "node:url";
 
 import { optionalStringConfig, type PluginConfig } from "@kuralle-syrinx/core";
-import type { SmartTurnPredictor } from "./smart-turn-types.js";
+import { readNonNegativeNumber, type SmartTurnPredictor } from "./smart-turn-types.js";
 
 export type { SmartTurnPredictor } from "./smart-turn-types.js";
 
@@ -66,9 +64,4 @@ export class LocalSmartTurnV3Predictor implements SmartTurnPredictor {
     this.ort = null;
     this.featureExtractor = null;
   }
-}
-
-function readNonNegativeNumber(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.floor(value));
 }

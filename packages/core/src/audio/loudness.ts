@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 const INT16_MAX = 32767;
 const DEFAULT_MAX_GAIN_STEP = 0.5;
 const DEFAULT_RMS_SMOOTHING = 0.25;

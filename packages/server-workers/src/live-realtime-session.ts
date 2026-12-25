@@ -1,10 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Bi-model voice pipeline for the Cloudflare Workers host: a gpt-realtime or Gemini
-// Live front model with a kuralle Vectorize-backed Reasoner back model, consulted
-// via the `ask_university` front-model delegate tool. This is the pipeline/brain
-// layer — the host (worker-realtime.ts) composes it via `withVoice(Agent)`.
-
 import type { Reasoner } from "@kuralle-syrinx/core";
 import type { VoicePipelineFields, VoicePipelineContext } from "@kuralle-syrinx/cf-agents";
 import { fromGeminiLive, fromOpenAIRealtime } from "@kuralle-syrinx/realtime";
@@ -69,13 +62,11 @@ function buildRealtimeFront(env: RealtimeSessionEnv): RealtimeAdapter {
   });
 }
 
-/** Realtime pipeline descriptor consumed by `withVoice(Agent)`. */
 export const realtimeVoicePipeline: VoicePipelineFields<RealtimeSessionEnv> = {
   realtime: (env) => buildRealtimeFront(env),
   delegateToolName: ASK_UNIVERSITY_TOOL.name,
 };
 
-/** The back model: a kuralle Vectorize-backed Reasoner, keyed by the session id. */
 export function createRealtimeReasoner(
   env: RealtimeSessionEnv,
   ctx: VoicePipelineContext,

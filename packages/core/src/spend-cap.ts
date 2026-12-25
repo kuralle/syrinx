@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Pure spend accumulator + policy. Observe (record) and control (check) are
-// separated so the same usage packet is never double-counted by the guard.
-
 import type { UsageRecordedPacket } from "./packets.js";
 import { costOf, DEFAULT_PRICE_CATALOG, type PriceCatalog } from "./pricing.js";
 
@@ -16,11 +11,6 @@ export interface SpendCapCheck {
   readonly spentUsd: number;
 }
 
-/**
- * Accumulates priced `usage.recorded` into session spend and reports whether a
- * configured USD cap has been breached. Does not call providers; the session
- * layer decides refuse/fallback from `check()`.
- */
 export class SpendCapGuard {
   private readonly maxUsd: number;
   private readonly catalog: PriceCatalog;
@@ -35,7 +25,6 @@ export class SpendCapGuard {
     this.catalog = cfg.catalog ?? DEFAULT_PRICE_CATALOG;
   }
 
-  /** Observe one usage packet. Unpriced usage does not change spentUsd. */
   record(usage: UsageRecordedPacket): void {
     const result = costOf(usage, this.catalog);
     if (result.usd === null) return;
@@ -45,7 +34,6 @@ export class SpendCapGuard {
     }
   }
 
-  /** Read-only policy view — never mutates spend. */
   check(): SpendCapCheck {
     return { exceeded: this.exceeded, spentUsd: this.spentUsd };
   }

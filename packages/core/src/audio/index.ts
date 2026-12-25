@@ -19,3 +19,4 @@ export {
   StreamingPcm16Resampler,
 } from "./resample.js";
 export { createLoudnessState, normalizeLoudness, type LoudnessConfig, type LoudnessState } from "./loudness.js";
+export { pcm16ToWav, wavHeader } from "./wav.js";

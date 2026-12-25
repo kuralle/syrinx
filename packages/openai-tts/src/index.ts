@@ -1,14 +1,12 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — OpenAI-Compatible HTTP Streaming TTS Plugin
-//
-// Generic plugin for any OpenAI-compatible POST /audio/speech endpoint with
-// stream:true returning raw mono s16le PCM. Configurable base_url, api_key,
-// model, voice, response_format, source_sample_rate_hz, sample_rate, tempo,
-// and extra_body. Supports WSOLA time-stretch for tempo control.
-
 import type { PipelineBus } from "@kuralle-syrinx/core";
 import {
+  categorizeTtsError,
+  concatBytes,
+  toError,
+  isRecoverable,
+  optionalStringConfig,
+  readPlainObject,
+  readPositiveInteger,
   Route,
   StreamingPcm16Resampler,
   type PluginConfig,
@@ -16,9 +14,6 @@ import {
   type TextToSpeechEndPacket,
   type TtsErrorPacket,
   type VoicePlugin,
-  categorizeTtsError,
-  isRecoverable,
-  optionalStringConfig,
 } from "@kuralle-syrinx/core";
 
 import { WsolaTimeStretch } from "./wsola.js";
@@ -47,19 +42,6 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
   private extraBody: Record<string, unknown> | undefined;
   private disposers: Array<() => void> = [];
   private inflight = new Set<AbortController>();
-  /**
-   * Serialises synthesis without holding the bus.
-   *
-   * `synth()` reads the whole HTTP response to completion and emits `tts.audio`
-   * from inside that loop. Awaiting it directly in the `tts.text` handler parks the
-   * Main drain loop (pipeline-bus.ts: non-concurrent handlers are awaited in order),
-   * so the audio this very handler is producing queues behind the handler itself —
-   * first audio only reaches the transport once synthesis has fully finished.
-   *
-   * Registering `{ concurrent: true }` alone would fix the parking and break
-   * ordering: two sentences would synthesise in parallel and interleave their audio.
-   * So the handler returns immediately and work is chained here instead.
-   */
   private synthQueue: Promise<void> = Promise.resolve();
 
   async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
@@ -87,7 +69,6 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
         "tts.text",
         (pkt: unknown) => {
           const textPkt = pkt as { text: string; contextId: string };
-          // Chain, do not await: keeps sentence order while freeing the drain loop.
           this.synthQueue = this.synthQueue.then(
             () => this.synth(textPkt.text, textPkt.contextId),
             () => this.synth(textPkt.text, textPkt.contextId),
@@ -121,7 +102,6 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
         signal: controller.signal,
       });
     } catch {
-      // best-effort
     } finally {
       clearTimeout(timeout);
     }
@@ -139,6 +119,7 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
 
     const controller = new AbortController();
     this.inflight.add(controller);
+    let resampler: StreamingPcm16Resampler | null = null;
 
     const speechUrl = `${this.baseUrl}/audio/speech`;
     const headers: Record<string, string> = {
@@ -190,7 +171,7 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
       }
 
       const reader = responseBody.getReader();
-      const resampler = new StreamingPcm16Resampler(this.sourceSampleRateHz, this.sampleRate);
+      resampler = new StreamingPcm16Resampler(this.sourceSampleRateHz, this.sampleRate);
       const stretch =
         Math.abs(this.tempo - 1) >= 1e-6
           ? new WsolaTimeStretch(this.tempo, this.sampleRate)
@@ -229,8 +210,9 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
       this.emitEnd(contextId);
     } catch (err) {
       if (isAbortError(err) || controller.signal.aborted) return;
-      this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
+      this.emitError(contextId, toError(err));
     } finally {
+      resampler?.close();
       this.inflight.delete(controller);
     }
   }
@@ -298,12 +280,6 @@ function stripTrailingSlash(url: string): string {
   return url.endsWith("/") ? url.slice(0, -1) : url;
 }
 
-function readPositiveInteger(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  const integer = Math.floor(value);
-  return integer > 0 ? integer : fallback;
-}
-
 function readClampedTempo(value: unknown, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   if (value < TEMPO_MIN) return TEMPO_MIN;
@@ -311,21 +287,6 @@ function readClampedTempo(value: unknown, fallback: number): number {
   return value;
 }
 
-function readPlainObject(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return undefined;
-}
-
-function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
-  const out = new Uint8Array(a.byteLength + b.byteLength);
-  out.set(a, 0);
-  out.set(b, a.byteLength);
-  return out;
-}
-
-/** Copy into an owned ArrayBuffer so Int16Array is always 2-byte aligned. */
 function bytesToInt16LE(bytes: Uint8Array): Int16Array {
   const ab = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(ab).set(bytes);

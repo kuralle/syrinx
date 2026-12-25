@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { InteractionDecision, InteractionObservation, PluginConfig } from "@kuralle-syrinx/core";
 
 export interface VapPredictor {
@@ -75,7 +73,6 @@ export function decideFromProbs(
   return [{ kind: "keep_listening" }];
 }
 
-/** Conservative transcript evidence used by the C6 VAP+STT arm. */
 export function semanticTranscriptFusion(
   probs: VapProbs,
   transcript: VapTranscriptObservation,
@@ -111,7 +108,6 @@ export class RollingFeatureBuffer {
     }
   }
 
-  /** Returns an immutable chronological copy suitable for async inference. */
   snapshot(): Float32Array {
     const snapshot = new Float32Array(this.length);
     const start = (this.writeIndex - this.length + this.maxSamples) % this.maxSamples;

@@ -51,8 +51,15 @@ describe("turn localization", () => {
 });
 
 describe("reconstructTurnTimeline", () => {
-  function ev(sessionId: string, speechId: string, boundary: TurnBoundaryEventPacket["boundary"], monotonicMs: number, cancelled = false): TurnBoundaryEventPacket {
-    return { kind: "obs.turn_boundary", contextId: speechId, timestampMs: 0, boundary, sessionId, speechId, monotonicMs, cancelled };
+  function ev(
+    sessionId: string,
+    speechId: string,
+    boundary: TurnBoundaryEventPacket["boundary"],
+    monotonicMs: number,
+    cancelled = false,
+  ): TurnBoundaryEventPacket {
+    const context = { contextId: speechId, sessionId, speechId };
+    return { kind: "obs.turn_boundary", timestampMs: 0, ...context, boundary, monotonicMs, cancelled };
   }
 
   it("orders one session's boundaries by monotonic time with inter-boundary deltas", () => {

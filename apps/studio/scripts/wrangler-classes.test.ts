@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,8 +23,6 @@ describe("stripJsonComments", () => {
   });
 
   it("keeps a // that is inside a string", () => {
-    // wrangler configs open with "$schema": "node_modules/wrangler/config-schema.json"
-    // and every real config would break if this were stripped.
     const text = '{ "$schema": "https://example.test//schema.json" }';
     expect(JSON.parse(stripJsonComments(text))).toEqual({
       $schema: "https://example.test//schema.json",
@@ -57,7 +53,6 @@ describe("durableObjectClassesIn", () => {
   });
 
   it("returns nothing for a worker that declares no Durable Object", () => {
-    // The studio's own config is assets-only — it must never appear as a route.
     const config = '{ "name": "syrinx-studio", "assets": { "directory": "./dist" } }';
     expect(durableObjectClassesIn(config, "apps/studio/wrangler.jsonc")).toEqual([]);
   });
@@ -80,8 +75,6 @@ describe("durableObjectClassesIn", () => {
 
 describe("readDeclaredDurableObjects", () => {
   it("finds the classes this workspace actually declares", () => {
-    // The point of the whole module: the names come from the repo's own configs,
-    // never from a literal in the studio. If a config is renamed, this moves with it.
     const found = readDeclaredDurableObjects(REPO_ROOT);
     expect(found.length).toBeGreaterThan(0);
     expect(found.map((c) => c.className)).toContain("VoiceConversation");

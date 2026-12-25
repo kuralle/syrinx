@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 export { createSttEngine, type SttEngine, type SttEngineDeps } from "./engine.js";
 export {
   startStreamingSttSession,

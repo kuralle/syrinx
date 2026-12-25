@@ -30,6 +30,10 @@ export class PacedPlayoutQueue {
     private readonly onFramePlayed: (contextId: string | undefined, durationMs: number) => void = () => undefined,
   ) {}
 
+  get idle(): boolean {
+    return this.frames.length === 0 && this.timer === null && !this.pumping;
+  }
+
   enqueue(frames: readonly PacedPlayoutFrame[]): boolean {
     if (this.closed || frames.length === 0) return !this.closed;
     const additionalDurationMs = frames.length * this.frameDurationMs;
@@ -52,7 +56,7 @@ export class PacedPlayoutQueue {
 
   enqueueControl(send: () => void | boolean, opts?: { uninterruptible?: boolean }): void {
     if (this.closed) return;
-    if (this.frames.length === 0 && this.timer === null && !this.pumping) {
+    if (this.idle) {
       send();
       return;
     }

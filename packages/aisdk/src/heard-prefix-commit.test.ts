@@ -1,291 +1,129 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
-import {
-  PipelineBusImpl,
-  Route,
-  type EndOfSpeechPacket,
-  type InMemoryIuLedger,
-  type IncrementalUnitId,
-  type InterruptLlmPacket,
-  type TextToSpeechPlayoutProgressPacket,
-  type TextToSpeechTextPacket,
-  type TextToSpeechWordTimestampsPacket,
-  type TtsWordTimestamp,
-} from "@kuralle-syrinx/core";
-import type { FinishReason, TextStreamPart, ToolSet } from "ai";
-import { fromStreamFactory } from "./from-ai-sdk.js";
-import { ReasoningBridge } from "./index.js";
+import { Route, type IncrementalUnitId, type InMemoryIuLedger, type ReasonerMessage } from "@kuralle-syrinx/core";
+import { pushPacket } from "@kuralle-syrinx/core/testing";
+import { aborted, finish, openBridge, pause, reply, textDelta } from "./__tests__/test-helpers.js";
+import type { ReasoningBridge } from "./index.js";
 
-const ZERO_USAGE = {
-  inputTokens: 0,
-  inputTokenDetails: { noCacheTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
-  outputTokens: 0,
-  outputTokenDetails: { textTokens: 0, reasoningTokens: 0 },
-  totalTokens: 0,
-};
+const iuLedger = (bridge: ReasoningBridge) => (bridge as unknown as { iuLedger: InMemoryIuLedger }).iuLedger;
+const assistantId = (contextId: string): IncrementalUnitId => ({ contextId, iuId: `${contextId}#assistant`, epoch: 1 });
 
-type BridgeLedgerAccess = {
-  iuLedger: InMemoryIuLedger;
-};
+const FOUR_WORDS = [
+  { word: "Hello", startMs: 0, endMs: 200 },
+  { word: "world", startMs: 220, endMs: 400 },
+  { word: "foo", startMs: 420, endMs: 600 },
+  { word: "bar.", startMs: 620, endMs: 800 },
+];
 
-function bridgeLedger(plugin: ReasoningBridge): BridgeLedgerAccess {
-  return plugin as unknown as BridgeLedgerAccess;
+interface PlaybackCase {
+  readonly name: string;
+  readonly generated: string;
+  readonly midGeneration?: true;
+  readonly sentToTts?: string;
+  readonly words?: typeof FOUR_WORDS;
+  readonly playedOutMs?: number;
+  readonly heard: string;
 }
 
-function assistantId(contextId: string, epoch = 1): IncrementalUnitId {
-  return { contextId, iuId: `${contextId}#assistant`, epoch };
-}
-
-function userTurnId(contextId: string, epoch = 1): IncrementalUnitId {
-  return { contextId, iuId: contextId, epoch };
-}
+const CASES: PlaybackCase[] = [
+  {
+    name: "word timestamps + playout position cut at the word boundary",
+    generated: "Hello world foo bar.",
+    words: FOUR_WORDS,
+    playedOutMs: 450,
+    heard: "Hello world",
+  },
+  {
+    name: "text sent to TTS when no word timestamps are available",
+    generated: "Sentence one. Sentence two.",
+    sentToTts: "Sentence one.",
+    heard: "Sentence one.",
+  },
+  {
+    name: "text sent to TTS when playout position is unavailable (headless/browser path)",
+    generated: "Hello world foo.",
+    sentToTts: "Hello world foo.",
+    words: FOUR_WORDS.slice(0, 3),
+    heard: "Hello world foo.",
+  },
+  {
+    name: "text sent to TTS when interrupted mid-generation, without losing streamed packets",
+    generated: "Hello",
+    midGeneration: true,
+    sentToTts: "Hello",
+    heard: "Hello",
+  },
+];
 
 describe("ReasoningBridge heard-prefix commit (S2-01)", () => {
-  it("commits assistant IU with word-boundary prefix on barge-in during playback", async () => {
-    const packets: Array<{ packet: unknown }> = [];
-    const plugin = new ReasoningBridge(
-      fromStreamFactory(async function* () {
-        yield textDelta("Hello world foo bar.");
-        yield finish("stop");
-      }),
-    );
-    const bus = new PipelineBusImpl({ onPacket: (_route, packet) => packets.push({ packet }) });
-    const drain = bus.start();
-    await plugin.initialize(bus, baseConfig());
-    const ledger = bridgeLedger(plugin);
-    const ctx = "turn-word";
-
-    bus.push(Route.Main, turnComplete(ctx, "first question"));
-    await waitFor(() => hasPacket(packets, "llm.done", ctx));
-
-    bus.push(Route.Main, wordTimestamps(ctx, [
-      { word: "Hello", startMs: 0, endMs: 200 },
-      { word: "world", startMs: 220, endMs: 400 },
-      { word: "foo", startMs: 420, endMs: 600 },
-      { word: "bar.", startMs: 620, endMs: 800 },
-    ]));
-    bus.push(Route.Main, playoutProgress(ctx, 450));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    bus.push(Route.Critical, interruptLlm(ctx));
-    await waitFor(() => hasMetric(packets, "llm.history_truncated_to_spoken"));
-
-    const spoken = "Hello world";
-    const iu = ledger.iuLedger.get(assistantId(ctx))!;
-    expect(iu.state).toBe("committed");
-    expect(iu.committedPrefix?.chars).toBe(spoken.length);
-    expect(iu.committedPrefix?.ms).toBe(450);
-    expect(iu.committedPrefix?.chars).toBeLessThan("Hello world foo bar.".length);
-
-    bus.stop();
-    await drain;
-    await plugin.close();
-  });
-
-  it("commits assistant IU with spokenByContext prefix when word timestamps are absent", async () => {
-    const packets: Array<{ packet: unknown }> = [];
-    const plugin = new ReasoningBridge(
-      fromStreamFactory(async function* () {
-        yield textDelta("Sentence one. Sentence two.");
-        yield finish("stop");
-      }),
-    );
-    const bus = new PipelineBusImpl({ onPacket: (_route, packet) => packets.push({ packet }) });
-    const drain = bus.start();
-    await plugin.initialize(bus, baseConfig());
-    const ledger = bridgeLedger(plugin);
-    const ctx = "turn-fallback";
-
-    bus.push(Route.Main, turnComplete(ctx, "first question"));
-    await waitFor(() => hasPacket(packets, "llm.done", ctx));
-
-    bus.push(Route.Main, ttsText(ctx, "Sentence one."));
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    bus.push(Route.Critical, interruptLlm(ctx));
-    await waitFor(() => hasMetric(packets, "llm.history_truncated_to_spoken"));
-
-    const spoken = "Sentence one.";
-    const iu = ledger.iuLedger.get(assistantId(ctx))!;
-    expect(iu.state).toBe("committed");
-    expect(iu.committedPrefix?.chars).toBe(spoken.length);
-
-    bus.stop();
-    await drain;
-    await plugin.close();
-  });
-
-  it("commits heard prefix on mid-stream interrupt without losing streamed packets", async () => {
-    const packets: Array<{ route: Route; packet: unknown }> = [];
-    const plugin = new ReasoningBridge(
-      fromStreamFactory(async function* ({ signal }) {
-        yield textDelta("Hello");
-        await new Promise<void>((resolve) => {
-          if (signal.aborted) {
-            resolve();
-            return;
-          }
-          signal.addEventListener("abort", () => resolve(), { once: true });
-        });
-      }),
-    );
-    const bus = new PipelineBusImpl({ onPacket: (route, packet) => packets.push({ route, packet }) });
-    const drain = bus.start();
-    await plugin.initialize(bus, baseConfig());
-    const ledger = bridgeLedger(plugin);
-    const ctx = "turn-mid";
-
-    bus.push(Route.Main, turnComplete(ctx, "first question"));
-    await waitFor(() =>
-      packets.some(
-        ({ packet }) =>
-          (packet as { kind?: string }).kind === "llm.delta" &&
-          (packet as { text?: string }).text === "Hello",
-      ),
-    );
-
-    bus.push(Route.Main, ttsText(ctx, "Hello"));
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    bus.push(Route.Critical, interruptLlm(ctx));
-    await waitFor(() => hasMetric(packets, "llm.history_truncated_to_spoken"));
-
-    const iu = ledger.iuLedger.get(assistantId(ctx))!;
-    expect(iu.state).toBe("committed");
-    expect(iu.committedPrefix?.chars).toBe("Hello".length);
-
-    expect(packets).toContainEqual({
-      route: Route.Main,
-      packet: expect.objectContaining({ kind: "llm.delta", contextId: ctx, text: "Hello" }),
+  it.each(CASES)("barge-in commits the IU and history to the heard prefix: $name", async (playback) => {
+    const { generated, midGeneration, sentToTts, words, playedOutMs, heard } = playback;
+    const requests: Array<readonly unknown[]> = [];
+    const t = await openBridge(async function* ({ signal, messages }) {
+      requests.push(messages);
+      const first = requests.length === 1;
+      yield textDelta(first ? generated : "ok.");
+      if (first && midGeneration) {
+        await aborted(signal);
+        return;
+      }
+      yield finish("stop");
     });
-    expect(packets.some(({ packet }) => (packet as { kind?: string }).kind === "llm.done")).toBe(false);
 
-    bus.stop();
-    await drain;
-    await plugin.close();
+    t.complete("turn-1", "first question");
+    await t.seen(midGeneration ? "llm.delta" : "llm.done", "turn-1");
+    if (sentToTts !== undefined) pushPacket(t.bus, "tts.text", "turn-1", { text: sentToTts });
+    if (words) pushPacket(t.bus, "tts.word_timestamps", "turn-1", { words });
+    if (playedOutMs !== undefined) {
+      pushPacket(t.bus, "tts.playout_progress", "turn-1", { playedOutMs, complete: false });
+    }
+    await pause(20);
+    t.interrupt("turn-1");
+    await t.seenMetric("llm.history_truncated_to_spoken");
+
+    const iu = iuLedger(t.bridge).get(assistantId("turn-1"))!;
+    expect(iu.state).toBe("committed");
+    expect(iu.committedPrefix).toEqual({ chars: heard.length, ms: playedOutMs });
+    expect(t.packets).toContainEqual({
+      route: Route.Main,
+      packet: expect.objectContaining({ kind: "llm.delta", contextId: "turn-1", text: generated }),
+    });
+    expect(t.of("llm.done")).toHaveLength(midGeneration ? 0 : 1);
+
+    t.complete("turn-2", "second question");
+    await t.seen("llm.done", "turn-2");
+    await t.close();
+
+    expect(requests[1]).toEqual([
+      { role: "user", content: "first question" },
+      { role: "assistant", content: heard },
+      { role: "user", content: "second question" },
+    ] satisfies ReasonerMessage[]);
   });
 
   it("commits assistant IU fully on clean completion without a truncated prefix", async () => {
-    const packets: Array<{ packet: unknown }> = [];
-    const plugin = new ReasoningBridge(
-      fromStreamFactory(async function* () {
-        yield textDelta("Clean answer.");
-        yield finish("stop");
-      }),
-    );
-    const bus = new PipelineBusImpl({ onPacket: (_route, packet) => packets.push({ packet }) });
-    const drain = bus.start();
-    await plugin.initialize(bus, baseConfig());
-    const ledger = bridgeLedger(plugin);
-    const ctx = "turn-clean";
+    const t = await openBridge(reply("Clean answer."));
+    t.complete("turn-clean", "question");
+    await t.seen("llm.done", "turn-clean");
 
-    bus.push(Route.Main, turnComplete(ctx, "question"));
-    await waitFor(() => hasPacket(packets, "llm.done", ctx));
-
-    const iu = ledger.iuLedger.get(assistantId(ctx))!;
+    const iu = iuLedger(t.bridge).get(assistantId("turn-clean"))!;
     expect(iu.state).toBe("committed");
     expect(iu.committedPrefix).toBeUndefined();
-
-    bus.stop();
-    await drain;
-    await plugin.close();
+    await t.close();
   });
 
   it("keeps distinct assistant and user-turn IUs in the ledger for one contextId", async () => {
-    const plugin = new ReasoningBridge(
-      fromStreamFactory(async function* () {
-        yield textDelta("Answer.");
-        yield finish("stop");
-      }),
-      { speculative: true },
-    );
-    const bus = new PipelineBusImpl({ onPacket: () => {} });
-    const drain = bus.start();
-    await plugin.initialize(bus, baseConfig());
-    const ledger = bridgeLedger(plugin);
-    const ctx = "turn-dual";
+    const contextId = "turn-dual";
+    const t = await openBridge(reply("Answer."), { speculative: true });
+    t.interim(contextId, "hello");
+    await pause(30);
 
-    bus.push(Route.Main, eosInterim(ctx, "hello"));
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    const userIu = ledger.iuLedger.get(userTurnId(ctx));
-    const assistantIu = ledger.iuLedger.get(assistantId(ctx));
+    const userIu = iuLedger(t.bridge).get({ contextId, iuId: contextId, epoch: 1 });
+    const assistantIu = iuLedger(t.bridge).get(assistantId(contextId));
     expect(userIu?.kind).toBe("user_turn");
     expect(assistantIu?.kind).toBe("assistant_response");
-    expect(userIu?.id.iuId).toBe(ctx);
-    expect(assistantIu?.id.iuId).toBe(`${ctx}#assistant`);
+    expect(userIu?.id.iuId).toBe(contextId);
+    expect(assistantIu?.id.iuId).toBe(`${contextId}#assistant`);
     expect(userIu?.id.epoch).toBe(assistantIu?.id.epoch);
-
-    bus.stop();
-    await drain;
-    await plugin.close();
+    await t.close();
   });
 });
-
-function baseConfig(): Record<string, unknown> {
-  return {
-    api_key: "test-key",
-    model: "gpt-test",
-    system_prompt: "test",
-    retry_max_attempts: 1,
-    timeout_ms: 1000,
-  };
-}
-
-function turnComplete(contextId: string, text: string): EndOfSpeechPacket {
-  return { kind: "eos.turn_complete", contextId, timestampMs: Date.now(), text, transcripts: [] };
-}
-
-function eosInterim(contextId: string, text: string): { kind: "eos.interim"; contextId: string; timestampMs: number; text: string } {
-  return { kind: "eos.interim", contextId, timestampMs: Date.now(), text };
-}
-
-function ttsText(contextId: string, text: string): TextToSpeechTextPacket {
-  return { kind: "tts.text", contextId, timestampMs: Date.now(), text };
-}
-
-function wordTimestamps(contextId: string, words: TtsWordTimestamp[]): TextToSpeechWordTimestampsPacket {
-  return { kind: "tts.word_timestamps", contextId, timestampMs: Date.now(), words };
-}
-
-function playoutProgress(contextId: string, playedOutMs: number): TextToSpeechPlayoutProgressPacket {
-  return { kind: "tts.playout_progress", contextId, timestampMs: Date.now(), playedOutMs, complete: false };
-}
-
-function interruptLlm(contextId: string): InterruptLlmPacket {
-  return { kind: "interrupt.llm", contextId, timestampMs: Date.now() };
-}
-
-function textDelta(text: string): TextStreamPart<ToolSet> {
-  return { type: "text-delta", id: "0", text, providerMetadata: undefined } as TextStreamPart<ToolSet>;
-}
-
-function finish(finishReason: FinishReason): TextStreamPart<ToolSet> {
-  return {
-    type: "finish",
-    finishReason,
-    totalUsage: ZERO_USAGE,
-    usage: ZERO_USAGE,
-    providerMetadata: undefined,
-    response: {},
-  } as unknown as TextStreamPart<ToolSet>;
-}
-
-function hasPacket(packets: Array<{ packet: unknown }>, kind: string, contextId: string): boolean {
-  return packets.some(
-    ({ packet }) =>
-      (packet as { kind?: string }).kind === kind &&
-      (packet as { contextId?: string }).contextId === contextId,
-  );
-}
-
-function hasMetric(packets: Array<{ packet: unknown }>, name: string): boolean {
-  return packets.some(({ packet }) => (packet as { name?: string }).name === name);
-}
-
-async function waitFor(predicate: () => boolean): Promise<void> {
-  const started = Date.now();
-  while (!predicate()) {
-    if (Date.now() - started > 2000) throw new Error("Timed out waiting for condition");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}

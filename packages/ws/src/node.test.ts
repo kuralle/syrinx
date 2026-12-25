@@ -1,35 +1,23 @@
-// SPDX-License-Identifier: MIT
-//
-// Regression: disposing a Node `ws` socket that is still CONNECTING must not crash
-// the process. `ws.close()` on a connecting socket emits an asynchronous 'error'
-// event ("WebSocket was closed before the connection was established"); dispose()
-// removeAllListeners()'d the error sink, so without re-attaching one the event
-// becomes an uncaught exception. This happens whenever a caller hangs up during a
-// slow provider connect (surfaced live via the Cartesia TTS plugin teardown).
-
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
-import { createNodeWsSocket } from "./node.js";
+import WebSocket from "ws";
+import { createNodeInboundSocket, createNodeWsSocket } from "./node.js";
+import { createServer, delay } from "./test-helpers.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("createNodeWsSocket dispose while connecting", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("does not raise an unhandled 'error' when disposed mid-handshake", async () => {
-    // A socket to a non-routable address stays in CONNECTING. If dispose() leaked an
-    // unhandled 'error', the vitest process would record an uncaughtException and fail
-    // this file — reaching the assertion is the proof.
     const uncaught: unknown[] = [];
     const onUncaught = (err: unknown): void => {
       uncaught.push(err);
     };
     process.on("uncaughtException", onUncaught);
     try {
-      // createNodeWsSocket is synchronous; await narrows the SocketFactory union.
       const socket = await createNodeWsSocket("ws://10.255.255.1:9999", {});
-      socket.dispose(); // synchronous, while readyState === CONNECTING
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      socket.dispose();
+      await delay(150);
     } finally {
       process.off("uncaughtException", onUncaught);
     }
@@ -37,32 +25,51 @@ describe("createNodeWsSocket dispose while connecting", () => {
   });
 
   it("clears the verify timeout when disposed during verify", async () => {
+    const { url } = await createServer();
+    const socket = await createNodeWsSocket(url, {});
+    await new Promise<void>((resolve) => socket.onOpen(resolve));
+
     vi.useFakeTimers();
-    const server = await new Promise<WebSocketServer>((resolve) => {
-      let next: WebSocketServer;
-      next = new WebSocketServer({ port: 0 }, () => resolve(next));
-    });
-    server.on("connection", (ws) => {
-      ws.on("ping", () => undefined);
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-
-    const socket = await createNodeWsSocket(`ws://127.0.0.1:${String(address.port)}/`, {});
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Timed out waiting for websocket open")), 2000);
-      socket.onOpen(() => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
-
     const verifyPromise = socket.verify(5000);
     socket.dispose();
     await vi.advanceTimersByTimeAsync(6000);
     await expect(verifyPromise).resolves.toBe(false);
+  });
+});
 
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    vi.useRealTimers();
+describe("createNodeInboundSocket close", () => {
+  it("terminates the peer after 250 ms when it never completes the closing handshake", async () => {
+    let acceptPeer: (ws: WebSocket) => void = () => {};
+    const accepted = new Promise<WebSocket>((resolve) => {
+      acceptPeer = resolve;
+    });
+    const { url } = await createServer((ws) => acceptPeer(ws));
+    const peer = new WebSocket(url);
+    const peerClosed = new Promise<number>((resolve) => peer.on("close", resolve));
+    await new Promise((resolve) => peer.on("open", resolve));
+    peer.pause();
+
+    const socket = createNodeInboundSocket(await accepted);
+    const closeCodes: number[] = [];
+    const closed = new Promise<void>((resolve) => {
+      socket.onClose((code) => {
+        closeCodes.push(code);
+        resolve();
+      });
+    });
+
+    const realSetTimeout = setTimeout;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    socket.close(1001, "going away");
+    vi.advanceTimersByTime(249);
+    await new Promise((resolve) => realSetTimeout(resolve, 30));
+    expect(closeCodes).toEqual([]);
+
+    vi.advanceTimersByTime(1);
+    await closed;
+    expect(closeCodes).toEqual([1006]);
+
+    peer.resume();
+    await expect(peerClosed).resolves.toBe(1001);
   });
 });

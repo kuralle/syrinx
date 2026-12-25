@@ -1,8 +1,5 @@
-// SPDX-License-Identifier: MIT
-
 import type { TurnBoundaryEventPacket } from "./packets.js";
 
-/** Monotonic clock immune to system-clock adjustments; ms since an arbitrary origin. */
 export function monotonicNowMs(): number {
   return performance.timeOrigin + performance.now();
 }
@@ -22,21 +19,14 @@ export function localizeTurn(signals: TurnLocalizationSignals): TurnLocalization
   return "none";
 }
 
-/** One step of a reconstructed turn timeline, with elapsed ms since the prior boundary. */
 export interface TurnTimelineStep {
   readonly boundary: TurnBoundaryEventPacket["boundary"];
   readonly speechId: string;
   readonly monotonicMs: number;
-  /** ms since the previous boundary in this reconstruction (0 for the first). */
   readonly sincePrevMs: number;
   readonly cancelled: boolean;
 }
 
-/**
- * Incident reconstruction (VE-07.5): given the `obs.turn_boundary` events for one
- * session id, return the ordered turn timeline with inter-boundary deltas so a
- * developer can replay what happened from a single session id.
- */
 export function reconstructTurnTimeline(
   events: readonly TurnBoundaryEventPacket[],
   sessionId: string,
@@ -69,20 +59,12 @@ export interface SpanHandle {
   end(tags?: MetricTags): void;
 }
 
-/** Export seam — implementations (Prometheus/OTel) live in optional packages, NOT here. */
 export interface MetricsExporter {
   observeHistogram(name: string, valueMs: number, tags: MetricTags): void;
-  /**
-   * A monotonic count (tokens, characters, audio-seconds). Counters, not histograms:
-   * usage sums to a bill, latency distributes to a percentile — different instruments.
-   * Optional so an existing exporter that predates it still satisfies the interface;
-   * producers call it as `exporter.observeCounter?.(...)`.
-   */
   observeCounter?(name: string, value: number, tags: MetricTags): void;
   startSpan(name: string, tags: MetricTags): SpanHandle;
 }
 
-/** Default no-op exporter (core never depends on a backend). */
 export const noopMetricsExporter: MetricsExporter = {
   observeHistogram() {},
   observeCounter() {},
@@ -91,7 +73,6 @@ export const noopMetricsExporter: MetricsExporter = {
   },
 };
 
-/** In-memory exporter for tests + incident reconstruction. */
 export class InMemoryMetricsExporter implements MetricsExporter {
   readonly histograms: Array<{ name: string; valueMs: number; tags: MetricTags }> = [];
   readonly counters: Array<{ name: string; value: number; tags: MetricTags }> = [];

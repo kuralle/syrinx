@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Derived transcript views over the session IU ledger.
-
 import type { IncrementalUnitId, IuState } from "./incremental-unit.js";
 import type { IuLedger } from "./iu-ledger.js";
 

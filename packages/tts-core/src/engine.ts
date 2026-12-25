@@ -1,9 +1,11 @@
 import {
-  Route,
   assertAudioPayload,
   audioBytesPerSample,
   categorizeTtsError,
+  concatBytes,
   isRecoverable,
+  Route,
+  toError,
   type AudioFormat,
   type TextToSpeechAudioPacket,
   type TextToSpeechEndPacket,
@@ -48,7 +50,7 @@ export interface TtsEngineDeps {
 export interface TtsEngine {
   onText(text: string, contextId: string): Promise<void>;
   onDone(contextId: string): Promise<void>;
-  onInterrupt(): Promise<void>;
+  onInterrupt(): void;
   onMessage(data: SocketData, isBinary: boolean): void;
   onConnectionLost(error: Error): void;
   close(): Promise<void>;
@@ -84,7 +86,7 @@ class TtsEngineImpl implements TtsEngine {
       return;
     }
     for (const frame of frames) {
-      if (!(await this.trySend(frame, contextId))) {
+      if (!(await this.trySend(frame, contextId, key))) {
         this.untrack(key);
         return;
       }
@@ -97,6 +99,7 @@ class TtsEngineImpl implements TtsEngine {
     for (const frame of this.deps.protocol.encodeFinish(contextId, activeKeys)) {
       await this.trySend(frame, contextId);
     }
+    if (this.cancelledContexts.has(contextId)) return;
     this.pendingEnd.add(contextId);
     if (this.deps.finishTimeoutMs > 0 && this.hasActiveKeys(contextId)) {
       this.scheduleFinishTimeout(contextId);
@@ -104,9 +107,9 @@ class TtsEngineImpl implements TtsEngine {
     this.tryEmitEnd(contextId);
   }
 
-  async onInterrupt(): Promise<void> {
+  onInterrupt(): void {
     const contexts = new Set<string>([...this.contextKeys.keys(), ...this.pendingEnd]);
-    for (const contextId of contexts) await this.cancelContext(contextId);
+    for (const contextId of contexts) this.cancelContext(contextId);
   }
 
   onMessage(data: SocketData, isBinary: boolean): void {
@@ -114,7 +117,7 @@ class TtsEngineImpl implements TtsEngine {
     try {
       events = this.deps.protocol.decode(data, isBinary);
     } catch (err) {
-      this.failAll(err instanceof Error ? err : new Error(String(err)));
+      this.failAll(toError(err));
       return;
     }
     for (const event of events) this.dispatch(event);
@@ -187,7 +190,7 @@ class TtsEngineImpl implements TtsEngine {
       try {
         assertAudioPayload(this.deps.format, audio);
       } catch (err) {
-        this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
+        this.emitError(contextId, toError(err));
         return;
       }
       const packet: TextToSpeechAudioPacket = {
@@ -285,13 +288,17 @@ class TtsEngineImpl implements TtsEngine {
     return (this.contextKeys.get(contextId)?.size ?? 0) > 0;
   }
 
-  private async cancelContext(contextId: string): Promise<void> {
+  private cancelContext(contextId: string): void {
     boundedAdd(this.cancelledContexts, contextId, MAX_CANCELLED_CONTEXTS);
     this.pendingEnd.delete(contextId);
     this.clearFinishTimeout(contextId);
     for (const key of [...(this.contextKeys.get(contextId) ?? [])]) {
       for (const frame of this.deps.protocol.encodeCancel(key, contextId)) {
-        await this.trySend(frame, contextId);
+        try {
+          this.deps.transport.send(frame);
+        } catch (err) {
+          this.emitError(contextId, toError(err));
+        }
       }
     }
   }
@@ -329,7 +336,10 @@ class TtsEngineImpl implements TtsEngine {
       if (!this.pendingEnd.has(contextId) && !this.hasActiveKeys(contextId)) return;
       this.emitMetric(contextId, `${this.deps.metricPrefix}.finish_timeout`, String(this.deps.finishTimeoutMs));
       this.pendingEnd.delete(contextId);
-      for (const key of [...(this.contextKeys.get(contextId) ?? [])]) this.untrack(key);
+      for (const key of [...(this.contextKeys.get(contextId) ?? [])]) {
+        for (const event of this.deps.protocol.finishTimedOut?.(key) ?? []) this.dispatch(event);
+        this.untrack(key);
+      }
       this.cancelledContexts.delete(contextId);
       this.emitEnd(contextId);
     });
@@ -343,13 +353,16 @@ class TtsEngineImpl implements TtsEngine {
     this.finishTimers.delete(contextId);
   }
 
-  private async trySend(frame: SocketData, contextId: string): Promise<boolean> {
+  private async trySend(frame: SocketData, contextId: string, key?: AttributionKey): Promise<boolean> {
+    const abandoned = (): boolean =>
+      this.cancelledContexts.has(contextId) || (key !== undefined && !this.keyToContext.has(key));
     try {
       await this.deps.transport.ensureReady();
+      if (abandoned()) return false;
       this.deps.transport.send(frame);
       return true;
     } catch (err) {
-      this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
+      if (!abandoned()) this.emitError(contextId, toError(err));
       return false;
     }
   }
@@ -385,11 +398,4 @@ class TtsEngineImpl implements TtsEngine {
       value,
     });
   }
-}
-
-function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
-  const out = new Uint8Array(a.byteLength + b.byteLength);
-  out.set(a, 0);
-  out.set(b, a.byteLength);
-  return out;
 }

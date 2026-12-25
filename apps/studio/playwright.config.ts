@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// E2E lives apart from the vitest suite on purpose: it needs a real Chromium and a
-// live backend, so it must never run inside `pnpm -r test` and make the gate depend
-// on provider keys.
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({

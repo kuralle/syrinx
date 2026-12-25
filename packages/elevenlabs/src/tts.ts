@@ -1,10 +1,12 @@
 import {
-  Route,
   assertAudioPayload,
   audioBytesPerSample,
+  decodeProviderBase64,
   optionalStringConfig,
+  readNonNegativeInteger,
   readProviderRetryConfig,
   requireStringConfig,
+  Route,
   type AudioCapabilities,
   type AudioFormat,
   type PipelineBus,
@@ -98,7 +100,7 @@ export class ElevenLabsWireProtocol implements WireProtocol {
         events.push({ type: "error", key: null, error: new Error("ElevenLabs TTS audio frame missing context_id") });
       } else {
         try {
-          const bytes = new Uint8Array(decodeStrictBase64(audioB64, "ElevenLabs TTS provider audio"));
+          const bytes = decodeProviderBase64(audioB64, "ElevenLabs TTS provider audio");
           assertAudioPayload(this.cfg.audioFormat, bytes);
           events.push({ type: "audio", key, pcm: bytes });
           this.alignerFor(key).noteAudio(this.durationMs(bytes));
@@ -240,22 +242,4 @@ function elevenLabsProviderError(msg: Record<string, unknown>): Error {
         ? msg["message"]
         : "ElevenLabs TTS provider error";
   return new Error(err);
-}
-
-function decodeStrictBase64(value: string, name: string): Buffer {
-  const normalized = value.replace(/\s+/g, "");
-  if (normalized.length === 0 || normalized.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) {
-    throw new Error(`${name} must be valid base64`);
-  }
-  const decoded = Buffer.from(normalized, "base64");
-  if (decoded.toString("base64") !== normalized) {
-    throw new Error(`${name} must be valid base64`);
-  }
-  return decoded;
-}
-
-function readNonNegativeInteger(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  const integer = Math.floor(value);
-  return integer >= 0 ? integer : fallback;
 }

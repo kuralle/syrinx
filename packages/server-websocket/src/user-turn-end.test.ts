@@ -1,13 +1,7 @@
 import { expect, it } from "vitest";
-import {
-  PipelineBusImpl,
-  Route,
-  asExchangeId,
-  asTurnId,
-  userTurnCommitted,
-  type VoicePacket,
-} from "@kuralle-syrinx/core";
+import { PipelineBusImpl, Route, asExchangeId, asTurnId, userTurnCommitted } from "@kuralle-syrinx/core";
 import { onUserTurnEnd } from "./user-turn-end.js";
+import { pushPacket } from "@kuralle-syrinx/core/testing";
 
 it("reports each user turn once whether endpointing, the front model, or both ended it", async () => {
   const bus = new PipelineBusImpl();
@@ -18,7 +12,7 @@ it("reports each user turn once whether endpointing, the front model, or both en
     bus.push(Route.Main, userTurnCommitted(contextId, 1, asTurnId(exchange), asExchangeId(exchange), text));
 
   const endpoint = (contextId: string, text: string) =>
-    bus.push(Route.Main, { kind: "eos.turn_complete", contextId, timestampMs: 1, text, transcripts: [] } as VoicePacket);
+    pushPacket(bus, "eos.turn_complete", contextId, { text, transcripts: [] }, 1);
 
   endpoint("typed", "typed text");
   commit("typed", "x1", "typed text");

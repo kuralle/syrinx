@@ -1,3 +1,4 @@
+import { toError } from "./config-values.js";
 import type { PipelineBus } from "./pipeline-bus.js";
 import { Route } from "./pipeline-bus.js";
 import type {
@@ -103,10 +104,6 @@ async function tearDown(bus: PipelineBus, initialized: readonly InitStep[]): Pro
       });
     }
   }
-}
-
-function toError(reason: unknown): Error {
-  return reason instanceof Error ? reason : new Error(String(reason));
 }
 
 export async function runFinalizeChain(

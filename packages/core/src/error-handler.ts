@@ -1,30 +1,5 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Error Handler
-//
-// Categorizes errors from external service providers and determines
-// whether they are recoverable (retry with backoff) or fatal (terminate session).
-//
-// Each component (STT, TTS, LLM) has its own categorization logic.
-// The session manager uses these to decide retry vs. terminate.
-
 import { ErrorCategory, type VoiceErrorPacket } from "./packets.js";
 
-// =============================================================================
-// Error Categorization
-// =============================================================================
-
-/**
- * Categorize an error from the STT provider.
- *
- * Heuristic:
- *   - HTTP 429 → RateLimit (recoverable)
- *   - Network errors (ECONNRESET, ETIMEDOUT, ENOTFOUND) → NetworkTimeout (recoverable)
- *   - HTTP 401/403 → Authentication (fatal)
- *   - HTTP 400/422 → InvalidInput (fatal)
- *   - HTTP 402 → ResourceExhausted (fatal)
- *   - Everything else → InternalFault (fatal)
- */
 export function categorizeSttError(err: unknown): ErrorCategory {
   const msg = extractMessage(err).toLowerCase();
   const code = extractHttpStatus(err);
@@ -34,7 +9,6 @@ export function categorizeSttError(err: unknown): ErrorCategory {
     msg.includes("rate limit") ||
     msg.includes("rate_limit") ||
     msg.includes("too many requests") ||
-    // Provider concurrency limits (e.g. Cartesia) — recoverable, retry with backoff.
     msg.includes("concurrency limit") ||
     msg.includes("concurrency_limit") ||
     msg.includes("concurrent limit") ||
@@ -76,21 +50,10 @@ export function categorizeSttError(err: unknown): ErrorCategory {
   return ErrorCategory.InternalFault;
 }
 
-/**
- * Categorize an error from the TTS provider.
- * Same heuristic as STT — TTS providers have similar error patterns.
- */
 export function categorizeTtsError(err: unknown): ErrorCategory {
-  return categorizeSttError(err); // Same logic applies
+  return categorizeSttError(err);
 }
 
-/**
- * Categorize an error from the LLM provider.
- *
- * Additional LLM-specific heuristics:
- *   - "context length exceeded" → InvalidInput (fatal)
- *   - "content filter" / "safety" → InvalidInput (fatal)
- */
 export function categorizeLlmError(err: unknown): ErrorCategory {
   const msg = extractMessage(err).toLowerCase();
 
@@ -104,30 +67,12 @@ export function categorizeLlmError(err: unknown): ErrorCategory {
     return ErrorCategory.NetworkTimeout;
   }
 
-  return categorizeSttError(err); // Base logic for HTTP errors
+  return categorizeSttError(err);
 }
 
-// =============================================================================
-// Recoverability
-// =============================================================================
-
-/**
- * Returns true if the error category is recoverable (retry with backoff).
- */
 export function isRecoverable(category: ErrorCategory): boolean {
   return category === ErrorCategory.RateLimit || category === ErrorCategory.NetworkTimeout;
 }
-
-/**
- * Returns true if the error packet represents a fatal error.
- */
-export function isFatalError(pkt: VoiceErrorPacket): boolean {
-  return !pkt.isRecoverable;
-}
-
-// =============================================================================
-// Helpers
-// =============================================================================
 
 function extractMessage(err: unknown): string {
   if (err instanceof Error) return err.message;

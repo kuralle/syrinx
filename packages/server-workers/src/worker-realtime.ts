@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Cloudflare Workers realtime (bi-model) voice host, built on `withVoice(Agent)`
-// (issue #10 / W1). Same host machinery as the cascaded worker — the only
-// difference is the pipeline (realtime front + kuralle back) and the reasoner.
-
 import { Agent } from "agents";
 import { withVoice } from "@kuralle-syrinx/cf-agents";
 import {

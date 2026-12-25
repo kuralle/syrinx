@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { VadAudioPacket } from "./packets.js";
 import type { SttInterimPacket, SttResultPacket, TurnEndOwner, TurnEndReason } from "./packets.js";
 import { Route } from "./pipeline-bus.js";
@@ -41,11 +39,8 @@ export class InteractionCoordinator {
       isTtsActive?: () => boolean;
       hasCueAsset?: (cueId: string) => boolean;
       onBackchannelEmitted?: (contextId: string) => void;
-      /** Session's configured endpointing owner — labels every eos this coordinator emits. */
       endpointingOwner?: TurnEndOwner;
-      /** True when the STT force-finalize watchdog already fired for this context. */
       wasForceFinalized?: (contextId: string) => boolean;
-      /** Fired after each interaction decision is applied (backchannel exclusion, etc.). */
       onDecisionApplied?: (decision: InteractionDecision, obs: InteractionObservation) => void;
     },
   ) {
@@ -166,9 +161,6 @@ export class InteractionCoordinator {
     const pending = this.pendingTakeTurns.get(contextId);
     if (!pending) return;
 
-    // Anchor the finalize timer at the policy's commitment even before any text
-    // exists — the callback reads live transcript/interim state at fire time and
-    // is the sole gate on whether the turn actually completes.
     const delayMs = pending.waitMs ?? confidenceToWaitMs(pending.confidence);
     const timerKey = takeTurnTimerKey(contextId);
     this.scheduler.cancel(timerKey);
@@ -177,9 +169,6 @@ export class InteractionCoordinator {
       if (!live) return;
 
       const finalText = joinTranscript(live.transcripts, live.latestInterim);
-      // The policy committed to this turn. Prefer real STT finals; if none ever
-      // arrived, fall back to the latest interim so a committed turn is never
-      // silently dropped. Only bail when there is genuinely nothing to commit.
       if (!finalText) return;
 
       this.pendingTakeTurns.delete(contextId);
@@ -187,9 +176,6 @@ export class InteractionCoordinator {
         live.transcripts.length > 0
           ? live.transcripts
           : [{ kind: "stt.result", contextId, timestampMs: Date.now(), text: finalText, confidence: 0 }];
-      // The policy committed to this turn, so the endpointing decision is genuinely
-      // known here — label who decided and why. A force-finalize watchdog firing
-      // underneath us is a different diagnosis from a natural endpoint.
       const configuredOwner = this.deps.endpointingOwner;
       const forced = this.deps.wasForceFinalized?.(contextId) === true;
       const reason: TurnEndReason = forced ? "force_finalized" : "end_of_speech";

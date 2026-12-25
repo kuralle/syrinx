@@ -1,12 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// `syrinx turn --in <fixture.wav|fixture.json> --agent <module>#<export>` —
-// resolves the caller's own agent (the CLI brings no providers) and drives it
-// through the shared, provider-agnostic turn driver, mirroring
-// examples/02-hello-voice-headless/scripts/replay-fixture.ts's fixture-replay
-// contract but as a first-class CLI verb with --json output and typed exit
-// codes instead of a throwaway script's console.log/process.exit.
-
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
@@ -35,9 +26,6 @@ export interface TurnCommandResult {
 }
 
 export async function runTurnCommand(opts: RunTurnCommandOptions): Promise<TurnCommandResult> {
-  // Validate the input itself before resolving the agent: a malformed/unreplayable
-  // fixture is a usage problem an agent should see regardless of whether the
-  // --agent module even resolves.
   const inputPath = resolve(opts.inputPath);
   const isFixtureSidecar = extname(inputPath).toLowerCase() === ".json";
   const fixture = isFixtureSidecar ? loadFixture(inputPath) : undefined;

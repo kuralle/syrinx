@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Synthetic PCM fixtures for primary-speaker gate tests.
-
 import { pcm16BytesToSamples, pcm16SamplesToBytes } from "./audio/pcm.js";
 
 export function synthesizeTonePcm16(options: {

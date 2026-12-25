@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { SocketFactory } from "@kuralle-syrinx/ws";
 import {
   base64ToBytes,
@@ -25,18 +23,12 @@ export interface GrokRealtimeOptions {
   readonly instructions?: string;
   readonly inputRateHz?: number;
   readonly outputRateHz?: number;
-  /** Input audio format. Defaults to `{ type: "audio/pcm", rate: inputRateHz }`. */
   readonly inputAudioFormat?: Record<string, unknown>;
-  /** Output audio format. Defaults to `{ type: "audio/pcm", rate: outputRateHz }`. */
   readonly outputAudioFormat?: Record<string, unknown>;
   readonly temperature?: number;
   readonly modalities?: readonly string[];
   readonly inputTranscription?: Record<string, unknown> | boolean;
   readonly toolChoice?: string | Record<string, unknown>;
-  /**
-   * Merged last into `session.update.session` for provider-specific fields the
-   * adapter does not enumerate. Overrides same-key defaults when both set.
-   */
   readonly sessionConfig?: Record<string, unknown>;
 }
 

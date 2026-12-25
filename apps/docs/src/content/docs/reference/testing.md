@@ -88,15 +88,11 @@ Because it calls real providers, this level costs money and is not hermetic. Run
 
 A single turn cannot tell you whether the agent interrupts people, answers with a filler and never returns, or takes over while the caller is mid-sentence. For that you need a second party.
 
-The repo's examiner drives one continuous session against your agent: an LLM plays a caller with a semantic goal, speaks its turns through TTS, waits for the agent's real response rather than a fixed timeout, and records both sides to a stereo WAV.
+Build that second party from the pieces above: an LLM plays a caller with a semantic goal and speaks its turns through TTS, and your harness waits for the agent's real response rather than a fixed timeout. Record both sides, then score the transcript.
 
-```bash
-pnpm -C examples/02-hello-voice-headless smoke:fullduplex-examiner
-```
+Score turn-taking fluency, instruction-following, whether each reply addressed the goal, and takeover rate. Raw latency lies here: an agent that answers in 75 ms by cutting the caller off looks fastest and is worst.
 
-Set `SYRINX_FDE_JUDGE=1` to score the transcript afterwards with an LLM judge — turn-taking fluency, instruction-following, whether each reply addressed the goal, and takeover rate. That last set of metrics exists because raw latency lied: an agent that answers in 75 ms by cutting the caller off looks fastest and is worst. Separating "spoke quickly" from "answered the question" is the whole point of the judge.
-
-`SYRINX_FDE_DRY=1` runs the harness with deterministic stubs and no providers, which is enough to keep the harness itself under test in CI.
+To stress the media path without providers, `runMediaPlaneEvaluation` in `@kuralle-syrinx/core` replays a scripted call under seeded packet loss and jitter.
 
 ## What to do when a level disagrees with the one below it
 

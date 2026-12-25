@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   createAudioWorkletCapture,
+  openMicrophone,
   SyrinxBrowserClient,
   type AudioCaptureHandle,
   type SyrinxBrowserClientEvent,
@@ -184,14 +185,7 @@ export function useSyrinxSession(wsUrl: string): SyrinxSessionControls {
 
   const startMic = useCallback(async (client: SyrinxBrowserClient, targetRate: number): Promise<void> => {
     const request = (micRequestRef.current += 1);
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
+    const stream = await openMicrophone({ audioMode: "speech" });
     const captureContext = new AudioContext();
     const release = (): void => {
       stream.getTracks().forEach((track) => track.stop());

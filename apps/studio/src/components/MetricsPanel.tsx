@@ -10,15 +10,9 @@ export function MetricsPanel({
   textTurnIds,
 }: {
   record: SessionRecord;
-  /** Turns the user typed. Counted like any other; used only to caption what they skipped. */
   textTurnIds?: ReadonlySet<string>;
 }): React.JSX.Element {
   const textTurnCount = record.turns.filter((t) => textTurnIds?.has(t.turnId)).length;
-  // Typed turns are aggregated like any other. A typed turn genuinely runs the
-  // reasoner and the voice — only transcription and endpointing are skipped — and
-  // the server omits a mark it never measured instead of sending a zero. So each
-  // stage's `n` already counts exactly the turns that reached it; dropping typed
-  // turns would discard real measurements, not protect the numbers.
   const m = buildSessionMetrics(record.turns);
 
   return (
@@ -32,8 +26,6 @@ export function MetricsPanel({
       </CardHeader>
       <CardContent className="space-y-3">
         {m.unavailable ? (
-          // Say why rather than render a table of zeroes, which would read as
-          // "everything is instant".
           <p className="text-sm text-muted-foreground" data-testid="metrics-unavailable">
             {m.turnCount === 0
               ? "No turns yet."

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { Session, LiveServerMessage } from "@google/genai";
 
 import { bytesToBase64, base64ToBytes } from "./base64.js";
@@ -51,10 +49,6 @@ export async function createGeminiTranslateSession(
     },
   });
 
-  // Gemini Live Translate needs ~100ms input chunks. Feeding the engine's native 20ms frames
-  // intermittently makes the model echo the SOURCE language instead of translating (~20-33%,
-  // verified deterministically via Deepgram detect_language). Coalesce to 100ms here so callers
-  // can keep sending 20ms frames. 100ms @ 16kHz PCM16 = 1600 samples = 3200 bytes (sample-aligned).
   const INPUT_CHUNK_BYTES = 3200;
   let buf = new Uint8Array(0);
   const flushChunk = (chunk: Uint8Array): void => {

@@ -16,7 +16,6 @@ describe("AgentStateBadge", () => {
   });
 
   it("flags a state held past its stall threshold", () => {
-    // endpointing stalls after 5s — a stuck endpointer is a real, common failure.
     render(<AgentStateBadge snapshot={{ state: "endpointing", sinceMs: performance.now() - 30_000 }} />);
     expect(screen.getByTestId("agent-state-badge")).toHaveAttribute("data-stalled", "true");
   });

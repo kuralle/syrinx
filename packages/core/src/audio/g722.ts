@@ -1,20 +1,6 @@
-// SPDX-License-Identifier: MIT
-//
-// ITU-T G.722 64 kbit/s sub-band ADPCM (16 kHz PCM16 ↔ G.722).
-// Pure TypedArray — Workers-safe (no Buffer / node: / process).
-//
-// HONESTY: spec-implemented (ITU-T G.722 algorithm tables + QMF + dual-band
-// ADPCM), round-trip-tested on speech-like signals. NOT ITU-vector-certified
-// (authoritative ITU G.722 test vectors were not embedded). Unverified against
-// a live carrier trunk negotiation.
-
-/** 16 kHz wideband PCM sample rate for G.722. */
 export const G722_SAMPLE_RATE_HZ = 16_000;
 
-/** 64 kbit/s = 1 byte per pair of 16 kHz samples. */
 export const G722_BITRATE = 64_000;
-
-// ── ITU-T G.722 tables ──────────────────────────────────────────────────────
 
 const QMF_FWD = Object.freeze([
   3, -11, 12, 32, -210, 951, 3876, -805, 362, -156, 53, -11,
@@ -49,8 +35,6 @@ const WL = Object.freeze([-60, -30, 58, 172, 334, 538, 1198, 3042]);
 const RL42 = Object.freeze([0, 7, 6, 5, 4, 3, 2, 1, 7, 6, 5, 4, 3, 2, 1, 0]);
 const WH = Object.freeze([0, -214, 798]);
 const RH2 = Object.freeze([2, 1, 2, 1]);
-
-// ── helpers ─────────────────────────────────────────────────────────────────
 
 function saturate16(amp: number): number {
   if (amp > 32767) return 32767;
@@ -109,7 +93,6 @@ function block4(band: BandState, dx: number): void {
   const r = satAdd16(band.s, dx);
   const p = satAdd16(band.sz, dx);
 
-  // UPPOL2
   let wd1 = saturate16(band.a[0] << 2);
   let wd32 = (p ^ band.p[0]) & 0x8000 ? wd1 : -wd1;
   if (wd32 > 32767) wd32 = 32767;
@@ -121,14 +104,12 @@ function block4(band: BandState, dx: number): void {
   if (Math.abs(wd3) > 12288) wd3 = wd3 < 0 ? -12288 : 12288;
   const ap1 = wd3;
 
-  // UPPOL1
   wd1 = (p ^ band.p[0]) & 0x8000 ? -192 : 192;
   let wd2 = ((band.a[0] * 32640) >> 15) | 0;
   let ap0 = satAdd16(wd1, wd2);
   wd3 = satSub16(15360, ap1);
   if (Math.abs(ap0) > wd3) ap0 = ap0 < 0 ? -wd3 : wd3;
 
-  // FILTEP
   wd1 = satAdd16(r, r);
   wd1 = ((ap0 * wd1) >> 15) | 0;
   wd2 = satAdd16(band.r, band.r);
@@ -140,7 +121,6 @@ function block4(band: BandState, dx: number): void {
   band.p[1] = band.p[0];
   band.p[0] = p;
 
-  // UPZERO / DELAYA / FILTEZ
   wd1 = dx === 0 ? 0 : 128;
   band.d[0] = dx;
   let sz = 0;
@@ -156,15 +136,12 @@ function block4(band: BandState, dx: number): void {
   band.s = satAdd16(sp, band.sz);
 }
 
-// ── public state + API ──────────────────────────────────────────────────────
-
 export interface G722EncoderState {
   readonly _kind: "g722-encoder";
   ptr: number;
   x: Int16Array;
   y: Int16Array;
   band: [BandState, BandState];
-  /** leftover sample when input length is odd */
   pending: number | null;
 }
 
@@ -197,7 +174,6 @@ export function createG722DecoderState(): G722DecoderState {
   };
 }
 
-/** Encode 16 kHz PCM16 → G.722 64 kbit/s bytes. Mutates `state`. Odd trailing sample is held for next call. */
 export function encodeG722(state: G722EncoderState, pcm16: Int16Array): Uint8Array {
   let offset = 0;
   let samples = pcm16;
@@ -226,7 +202,6 @@ export function encodeG722(state: G722EncoderState, pcm16: Int16Array): Uint8Arr
     const xlow = ((sumeven + sumodd) >> 14) | 0;
     const xhigh = ((sumeven - sumodd) >> 14) | 0;
 
-    // Low band
     const el = satSub16(xlow, state.band[0].s);
     let wd = el >= 0 ? el : ~el;
     let i = 1;
@@ -248,7 +223,6 @@ export function encodeG722(state: G722EncoderState, pcm16: Int16Array): Uint8Arr
     state.band[0].det = (wd3 << 2) | 0;
     block4(state.band[0], dlow);
 
-    // High band
     const eh = satSub16(xhigh, state.band[1].s);
     wd = eh >= 0 ? eh : ~eh;
     wd1 = (564 * state.band[1].det) >> 12;
@@ -271,7 +245,6 @@ export function encodeG722(state: G722EncoderState, pcm16: Int16Array): Uint8Arr
   return outIdx === out.length ? out : out.subarray(0, outIdx);
 }
 
-/** Decode G.722 64 kbit/s bytes → 16 kHz PCM16. Mutates `state`. */
 export function decodeG722(state: G722DecoderState, g722: Uint8Array): Int16Array {
   const out = new Int16Array(g722.byteLength * 2);
   let outIdx = 0;
@@ -283,11 +256,9 @@ export function decodeG722(state: G722DecoderState, g722: Uint8Array): Int16Arra
     let wd2 = QM6[wd1]!;
     wd1 >>= 2;
 
-    // Low band INVQBL / RECONS / LIMIT
     wd2 = ((state.band[0].det * wd2) >> 15) | 0;
     const rlow = saturate15(state.band[0].s + wd2);
 
-    // Low band INVQAL + LOGSCL + SCALEL
     wd2 = QM4[wd1]!;
     const dlow = ((state.band[0].det * wd2) >> 15) | 0;
     wd2 = RL42[wd1]!;
@@ -301,7 +272,6 @@ export function decodeG722(state: G722DecoderState, g722: Uint8Array): Int16Arra
     state.band[0].det = (s3 << 2) | 0;
     block4(state.band[0], dlow);
 
-    // High band
     wd2 = QM2[ihigh]!;
     const dhigh = ((state.band[1].det * wd2) >> 15) | 0;
     const rhigh = saturate15(dhigh + state.band[1].s);
@@ -316,12 +286,10 @@ export function decodeG722(state: G722DecoderState, g722: Uint8Array): Int16Arra
     state.band[1].det = (s3 << 2) | 0;
     block4(state.band[1], dhigh);
 
-    // QMF synthesis
     state.x[state.ptr] = (rlow + rhigh) | 0;
     state.y[state.ptr] = (rlow - rhigh) | 0;
     state.ptr += 1;
     if (state.ptr >= 12) state.ptr = 0;
-    // QMF introduces ~22-sample group delay; polarity follows the ITU analysis/synthesis pair.
     out[outIdx++] = (circularDot(state.y, QMF_REV, 12, state.ptr) >> 11) | 0;
     out[outIdx++] = (circularDot(state.x, QMF_FWD, 12, state.ptr) >> 11) | 0;
   }

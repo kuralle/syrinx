@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Full-duplex provider socket for OpenAI Realtime (and siblings). Wraps
-// WebSocketConnection with JSON send/receive — the cascade STT/TTS sockets
-// stay separate; this is the bi-model live loop transport.
-
 import { VOICE_PROVIDER_RETRY_CONFIG, type RetryConfig } from "@kuralle-syrinx/core";
 
 import { WebSocketConnection, type SocketFactory } from "./index.js";

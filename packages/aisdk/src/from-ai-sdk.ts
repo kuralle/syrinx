@@ -1,10 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — AI SDK → Reasoner adapters
-//
-// Normalizes ai@6 TextStreamPart streams into the Reasoner/ReasoningPart seam.
-// See RFC §4.3 and Sprint 0 PLAN §6.
-
 import {
   streamText,
   type FinishReason,
@@ -26,7 +19,6 @@ import {
 } from "@kuralle-syrinx/core";
 import type { AISDKStreamFactory } from "./index.js";
 
-/** Internal probe text — warms the backend without surfacing voice output. */
 const PREWARM_PROBE = "\u200b";
 
 interface AffinityState {
@@ -220,10 +212,6 @@ async function* mapTextStreamParts(
         return;
       }
       case "abort": {
-        // An abort is a benign cancellation (barge-in aborted the reasoner), NOT an error.
-        // Carry the web/Node standard `name === "AbortError"` so downstream `isAbortError`
-        // guards (realtime-bridge runDelegate, ReasoningBridge) swallow it instead of
-        // surfacing a fatal `bridge.error/internal_fault`.
         const cause = new Error(part.reason ?? "AI SDK stream aborted");
         cause.name = "AbortError";
         yield toErrorPart(cause);
@@ -246,8 +234,6 @@ async function* mapTextStreamParts(
             type: "finish",
             reason: mapFinishReason(part.finishReason),
             text: accumulatedText,
-            // The AI SDK finish part carries totalUsage; forward it so the bridge can
-            // record cost. Omit entirely when the provider reported nothing.
             ...(part.totalUsage
               ? { usage: { ...identity, ...toReasonerUsage(part.totalUsage) } }
               : {}),
@@ -278,12 +264,6 @@ async function* mapTextStreamParts(
   }
 }
 
-/**
- * Extract provider/model for cost attribution. The AI SDK model is either a bare id
- * string (`"openai/gpt-4.1-mini"`) or a model object exposing `.provider` / `.modelId`.
- * Without this, usage counters are tagged with empty provider/model and spend cannot be
- * attributed to a model — the whole point of the low-cardinality tags.
- */
 export function modelIdentity(model: StreamTextConfig["model"]): { provider?: string; model?: string } {
   if (typeof model === "string") return { model };
   const m = model as { provider?: unknown; modelId?: unknown };
@@ -293,7 +273,6 @@ export function modelIdentity(model: StreamTextConfig["model"]): { provider?: st
   };
 }
 
-/** Copy only the token fields the SDK actually populated (all are `number | undefined`). */
 function toReasonerUsage(u: LanguageModelUsage): ReasonerUsage {
   return {
     ...(u.inputTokens !== undefined ? { inputTokens: u.inputTokens } : {}),

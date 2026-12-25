@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { SocketFactory } from "@kuralle-syrinx/ws";
 
 import { base64ToBytes, bytesToBase64 } from "./base64.js";
@@ -16,15 +14,9 @@ export interface OpenAIRealtimeOptions {
   readonly voice?: string;
   readonly socketFactory: SocketFactory;
   readonly url?: () => string;
-  /** Server turn-detection config. Defaults to semantic_vad; pass `server_vad` or `null` to override. */
   readonly turnDetection?: Record<string, unknown> | null;
-  /**
-   * Function tools the front model may call (e.g. a delegate tool routed to a Reasoner). Domain-neutral
-   * — the caller supplies these. Empty by default (standalone s2s, no delegation).
-   */
   readonly tools?: readonly RealtimeToolDef[];
   readonly debug?: boolean;
-  /** gpt-realtime-2 requires response.create after function_call_output; set false for providers that do not. */
   readonly requiresResponseCreateAfterToolOutput?: boolean;
   readonly instructions?: string;
   readonly modalities?: readonly string[];
@@ -33,24 +25,11 @@ export interface OpenAIRealtimeOptions {
   readonly toolChoice?: string | Record<string, unknown>;
   readonly inputRateHz?: number;
   readonly outputRateHz?: number;
-  /** Input audio format object. Defaults to `{ type: "audio/pcm", rate: inputRateHz }`. */
   readonly inputAudioFormat?: Record<string, unknown>;
-  /** Output audio format object. Defaults to `{ type: "audio/pcm", rate: outputRateHz }`. */
   readonly outputAudioFormat?: Record<string, unknown>;
-  /** OpenAI Realtime `audio.input.noise_reduction` (e.g. `{ type: "near_field" }`). */
   readonly noiseReduction?: Record<string, unknown> | null;
-  /** OpenAI Realtime `max_output_tokens` session field. */
   readonly maxOutputTokens?: number | "inf";
-  /**
-   * Merged last into `session.update.session` for any provider field the adapter does not enumerate
-   * (speed, tracing, prompt, include, …). Overrides same-key defaults when both set.
-   */
   readonly sessionConfig?: Record<string, unknown>;
-  /**
-   * G4 resume-by-replay: returns the prior conversation to replay as
-   * `conversation.item.create` items on every (re)connect — OpenAI Realtime has no
-   * native session resume. Replay never triggers a response (no double-answer).
-   */
   readonly resumeHistory?: () => readonly RealtimeResumeMessage[];
 }
 

@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Argument parsing and dispatch. Never interactive beyond what --yes/TTY
-// rules allow: no spinners, no colour. Results go to stdout, diagnostics to
-// stderr.
-
 import { parseArgs } from "node:util";
 
 import { CliError, EXIT_CODES, type ExitCode } from "./exit-codes.js";

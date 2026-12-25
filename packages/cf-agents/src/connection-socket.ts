@@ -1,12 +1,5 @@
-// SPDX-License-Identifier: MIT
-
 import type { ManagedSocket, SocketData } from "@kuralle-syrinx/ws";
 
-/**
- * The subset of the `agents` SDK `Connection` (itself a WebSocket) that the
- * voice bridge drives. Kept structural so the package never has to import the
- * full `Connection` type at runtime — the mixin passes the real Connection in.
- */
 export interface VoiceConnection {
   readonly id: string;
   readonly readyState: number;
@@ -14,10 +7,6 @@ export interface VoiceConnection {
   close(code?: number, reason?: string): void;
 }
 
-/**
- * Pumps the Agent's per-connection lifecycle callbacks into the `ManagedSocket`.
- * The mixin feeds this from its patched `onMessage` / `onClose` hooks.
- */
 export interface ConnectionSocketController {
   message(data: string | ArrayBuffer): void;
   close(code: number, reason: string): void;
@@ -26,21 +15,6 @@ export interface ConnectionSocketController {
 
 const WEBSOCKET_OPEN = 1;
 
-/**
- * Wrap an `agents` `Connection` as a Syrinx `ManagedSocket`.
- *
- * The Agent base delivers inbound frames through its `onMessage(connection, …)`
- * hook — which keeps working across Durable Object hibernation, unlike attaching
- * raw `addEventListener` handlers to the socket (the trap that forces
- * `static options = { hibernate: false }` in the OpenAI/Twilio examples). So this
- * socket is *externally pumped*: the mixin forwards lifecycle events to the
- * returned controller, and the controller fans them out to the handlers
- * `runVoiceEdgeWebSocketConnection` registers.
- *
- * Mirrors the DO-owned controlled socket in `@kuralle-syrinx/ws/workers`, but the
- * Agent has already accepted the connection, so there is no `WebSocketPair` to
- * create or `accept()` to call here.
- */
 export function connectionManagedSocket(connection: VoiceConnection): {
   readonly socket: ManagedSocket;
   readonly controller: ConnectionSocketController;
@@ -50,12 +24,6 @@ export function connectionManagedSocket(connection: VoiceConnection): {
   const errorHandlers = new Set<(err: Error) => void>();
   let closed = false;
 
-  // Fire the close handlers exactly once, whether the close was initiated by the
-  // client (pumped via controller.close from the Agent's onClose hook) or by the
-  // edge runner / mixin calling socket.dispose(). The edge runner registers its
-  // teardown (recorder finalize, session-lease release) as a close handler, so it
-  // must run on a dispose() too — not only when the platform happens to deliver a
-  // server-initiated onClose. Iterate a copy so a handler may deregister safely.
   const fireClose = (code: number, reason: string): void => {
     if (closed) return;
     closed = true;
@@ -75,11 +43,9 @@ export function connectionManagedSocket(connection: VoiceConnection): {
         try {
           connection.close();
         } catch {
-          /* already closing */
         }
       },
       onOpen: (handler) => {
-        // The connection is already open by the time the mixin wraps it.
         if (connection.readyState === WEBSOCKET_OPEN) queueMicrotask(handler);
       },
       onMessage: (handler) => {

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { EXIT_CODE_TABLE } from "./exit-codes.js";
 
 const EXIT_CODE_LINES = EXIT_CODE_TABLE.map((row) => `  ${String(row.code)}  ${row.name.padEnd(9)} ${row.meaning}`).join("\n");

@@ -1,13 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// `syrinx text "<message>"` — a typed turn against an already-built
-// VoiceAgentSession (the same `--agent`-supplied session `driveTurn` runs
-// audio through). Pushes the real shipped path — `user.text_received` — the
-// same packet examples/02-hello-voice-headless/scripts/run-realtime-gemini-sendtext-smoke.ts
-// drives, so a typed turn exercises exactly the pipeline a spoken one would,
-// minus STT. This module never constructs a reasoner/provider itself; the
-// session (and everything it can do) is entirely the caller's.
-
 import { randomUUID } from "node:crypto";
 
 import { Route, type VoiceAgentSession, type VoiceAgentSessionEvents } from "@kuralle-syrinx/core";
@@ -18,7 +8,6 @@ import type { SessionFactory } from "./turn-runner.js";
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 export interface DriveTextOptions {
-  /** An already-registered VoiceAgentSession, or a factory producing one. Built by the caller — this module never constructs a reasoner. */
   readonly session: VoiceAgentSession | SessionFactory;
   readonly message: string;
   readonly timeoutMs?: number;
@@ -35,7 +24,6 @@ async function resolveSession(session: VoiceAgentSession | SessionFactory): Prom
   return typeof session === "function" ? session() : session;
 }
 
-/** Send one typed turn to an already-built session and report the reply. */
 export async function driveText(opts: DriveTextOptions): Promise<TextTurnResult> {
   const session = await resolveSession(opts.session);
   const contextId = randomUUID();
@@ -74,13 +62,6 @@ export async function driveText(opts: DriveTextOptions): Promise<TextTurnResult>
     });
   });
 
-  // `session.start()` below can throw before `await finished` is ever reached — an
-  // init failure raises BOTH. In that case the `error` handler still rejects this
-  // promise, and with nothing awaiting it Node reports an unhandled rejection and
-  // prints a stack trace AFTER the command has already written its clean `--json`
-  // object. Attaching a no-op handler marks it handled; `await finished` below still
-  // observes the rejection, because `.catch()` returns a new promise and does not
-  // consume this one.
   void finished.catch(() => {});
 
   try {

@@ -1,12 +1,8 @@
-// SPDX-License-Identifier: MIT
-//
-// Grok (xAI) STT Plugin. The streaming lifecycle lives in @kuralle-syrinx/stt-core. This
-// file is the Grok wire protocol: connect URL + query knobs, audio.done finalize, and
-// decode of transcript.created / transcript.partial (is_final / duration / speech_final).
-
 import {
+  applyQueryParams,
   assertAudioFormat,
   optionalStringConfig,
+  readPlainObject,
   readProviderRetryConfig,
   requireStringConfig,
   type AudioFormat,
@@ -91,7 +87,6 @@ class GrokSttWireProtocol implements SttWireProtocol {
     const speechFinal = msg["speech_final"] === true;
     const confidence =
       typeof msg["end_of_turn_confidence"] === "number" ? msg["end_of_turn_confidence"] : 0;
-    // contextId is stamped by the session from the audio/turn context.
     const contextId = "";
 
     if (!isFinal) {
@@ -183,27 +178,5 @@ export class GrokSTTPlugin implements VoicePlugin {
   async close(): Promise<void> {
     await this.session?.dispose();
     this.session = null;
-  }
-}
-
-function readPlainObject(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return undefined;
-}
-
-function applyQueryParams(params: URLSearchParams, extra: Record<string, unknown> | undefined): void {
-  if (!extra) return;
-  for (const [key, value] of Object.entries(extra)) {
-    if (value === undefined || value === null) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item === undefined || item === null) continue;
-        params.append(key, String(item));
-      }
-      continue;
-    }
-    params.set(key, String(value));
   }
 }

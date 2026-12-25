@@ -1,15 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// TranscriptPanel — renders the conversation from `SessionRecord.turns`, not from a
-// parallel fold of the messages. The record is the single source of "what happened";
-// this panel is a view of it. Everything it shows — interim text, confidence, the
-// barge-in marker with its elapsed time, and all four tool-cue phases — is already on
-// the TurnRecord. If something is missing, it belongs in session-record.ts, not here.
-//
-// Design rule (syrinx-studio design doc): never packet names in the UI. The reader does
-// not know what `tool_call_delayed` or a `barge_in` reason is, so this file translates
-// every phase and reason into plain language.
-
 import { useEffect, useRef } from "react";
 import {
   AlertTriangle,
@@ -27,17 +15,10 @@ import { cn } from "@/lib/utils";
 
 interface TranscriptPanelProps {
   readonly record: SessionRecord;
-  /** Save this turn as a replayable fixture. Omitted in contexts with no capture. */
   readonly onSaveFixture?: (turn: TurnRecord) => void;
-  /** Why this turn cannot be saved, or undefined when it can. */
   readonly canSaveFixture?: (turn: TurnRecord) => string | undefined;
 }
 
-/**
- * Per-turn save. The disabled state always carries its reason — a greyed-out
- * button with no explanation is its own bug, and "why can't I save this one?"
- * is the first question a developer asks.
- */
 function SaveFixtureButton({
   turn,
   onSave,
@@ -74,9 +55,6 @@ function SaveFixtureButton({
   );
 }
 
-// The record's `phase` arrives from the `tool_call_*` cues. A backend that only sends
-// `agent_tool_call` / `agent_tool_result` never sets a phase — derive one there so the
-// indicator still arms and clears instead of hanging on "working" forever.
 type ToolPhase = "started" | "delayed" | "complete" | "failed";
 
 function toolPhase(tool: ToolCall): ToolPhase {
@@ -84,9 +62,6 @@ function toolPhase(tool: ToolCall): ToolPhase {
   return tool.result === undefined ? "started" : "complete";
 }
 
-// The only interruption reason the server emits today is `barge_in`. Translate the ones
-// we know; for anything new, fall back to underscores-as-spaces rather than showing raw
-// snake_case. Known reasons stay plain language; unknown ones stay honest, not fabricated.
 function interruptionReason(reason?: string): string {
   if (!reason) return "you started speaking";
   if (reason === "barge_in") return "you started speaking";
@@ -97,7 +72,6 @@ interface PhaseStyle {
   readonly label: string;
   readonly variant: "default" | "warning" | "success" | "destructive";
   readonly Icon: typeof Loader2;
-  /** Active cues keep moving (a spinner); settled cues are static. */
   readonly spin: boolean;
 }
 
@@ -169,9 +143,6 @@ function safeJson(value: unknown): string {
 
 function InterruptionMarker({ turn }: { readonly turn: TurnRecord }): React.JSX.Element | null {
   if (!turn.interrupted) return null;
-  // atMs is ms-since-record-start; startedAtMs is when this turn's first message landed.
-  // The difference is how far into the turn the agent got before yielding — the number
-  // that decides whether barge-in felt responsive.
   const elapsedMs = Math.max(0, turn.interrupted.atMs - turn.startedAtMs);
   return (
     <div
@@ -268,8 +239,6 @@ export function TranscriptPanel({ record, onSaveFixture, canSaveFixture }: Trans
     const node = scrollRef.current;
     if (!node) return;
     node.scrollTop = node.scrollHeight;
-    // Re-scroll whenever the turn count, any turn's text, or the cue/interruption
-    // state changes — i.e. whenever the panel's height could grow.
   }, [turns]);
 
   return (

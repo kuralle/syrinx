@@ -1,12 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Init Stage Ordering
-//
-// Pure mapping from plugin name → init stage, and the deterministic order in
-// which stages initialize (and, reversed, finalize). Extracted from
-// VoiceAgentSession so the orchestrator owns chain assembly, not the ordering
-// policy.
-
 import { InitStage } from "./packets.js";
 
 export function pluginStage(name: string): InitStage {

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 export interface ClientTransportHandlers {
   readonly onOpen?: () => void;
   readonly onClose?: (code: number, reason: string) => void;

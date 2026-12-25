@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  Route,
   VoiceAgentSession,
   type AudioEncoding,
   type SpeechToTextAudioPacket,
@@ -12,13 +11,21 @@ import {
   decodeMuLawToPcm16,
   pcm16SamplesToBytes,
 } from "@kuralle-syrinx/core/audio";
-import type { ManagedSocket, SocketData } from "@kuralle-syrinx/ws";
 import { runTelnyxEdgeWebSocketConnection } from "./edge-telnyx.js";
 import { runTwilioEdgeWebSocketConnection } from "./edge-twilio.js";
 import { InMemorySessionStore } from "./session-store.js";
 import { createTelnyxMediaStreamServer } from "./telnyx.js";
-import { openSocket, setupTransportTestCleanup, startLoopbackTransportServer, waitForCondition } from "./test-helpers.js";
+import {
+  FakeSocket,
+  openSocket,
+  setupTransportTestCleanup,
+  startLoopbackTransportServer,
+  telnyxStart,
+  twilioStart,
+  waitForCondition,
+} from "./test-helpers.js";
 import { createTwilioMediaStreamServer } from "./twilio.js";
+import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
 
 setupTransportTestCleanup();
 afterEach(() => {
@@ -61,10 +68,7 @@ function g711Session(
   vad?: VoicePlugin,
 ): { session: VoiceAgentSession; heard: SpeechToTextAudioPacket[] } {
   const session = new VoiceAgentSession({ plugins: {}, ...config });
-  const heard: SpeechToTextAudioPacket[] = [];
-  session.bus.on("stt.audio", (pkt) => {
-    heard.push(pkt as SpeechToTextAudioPacket);
-  });
+  const heard = collectPackets(session.bus, "stt.audio");
   session.registerPlugin("stt", provider(law, 8_000, "supportedInputFormats"));
   session.registerPlugin("tts", provider(law, 8_000, "supportedOutputFormats"));
   if (vad) session.registerPlugin("vad", vad);
@@ -72,23 +76,7 @@ function g711Session(
 }
 
 function start(carrier: "twilio" | "telnyx", law: Law): string {
-  return JSON.stringify(
-    carrier === "twilio"
-      ? {
-          event: "start",
-          streamSid: "MZ1",
-          start: { streamSid: "MZ1", callSid: "CA1", mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000, channels: 1 } },
-        }
-      : {
-          event: "start",
-          stream_id: "s1",
-          start: {
-            stream_id: "s1",
-            call_control_id: "cc1",
-            media_format: { encoding: law === "mulaw" ? "PCMU" : "PCMA", sample_rate: 8000, channels: 1 },
-          },
-        },
-  );
+  return JSON.stringify(carrier === "twilio" ? twilioStart() : telnyxStart(law === "mulaw" ? "PCMU" : "PCMA"));
 }
 
 function mediaMessage(audio: Uint8Array): string {
@@ -128,41 +116,12 @@ async function nodeCall(
   };
 }
 
-class EdgeSocket implements ManagedSocket {
-  isOpen = true;
-  readonly messages: WireMessage[] = [];
-  #receive: (data: SocketData, isBinary: boolean) => void = () => undefined;
-  #closed: (code: number, reason: string) => void = () => undefined;
-  send(data: SocketData): void {
-    this.messages.push(JSON.parse(String(data)) as WireMessage);
-  }
-  keepAlivePing(): void {}
-  async verify(): Promise<boolean> {
-    return this.isOpen;
-  }
-  dispose(): void {
-    this.isOpen = false;
-    this.#closed(1000, "disposed");
-  }
-  onOpen(): void {}
-  onMessage(handler: (data: SocketData, isBinary: boolean) => void): void {
-    this.#receive = handler;
-  }
-  onClose(handler: (code: number, reason: string) => void): void {
-    this.#closed = handler;
-  }
-  onError(): void {}
-  receive(message: string): void {
-    this.#receive(message, false);
-  }
-}
-
 async function edgeCall(
   carrier: "twilio" | "telnyx",
   session: VoiceAgentSession,
   { law = "mulaw", backgroundAudio }: CallOptions = {},
 ): Promise<Call> {
-  const socket = new EdgeSocket();
+  const socket = new FakeSocket();
   const run = carrier === "twilio" ? runTwilioEdgeWebSocketConnection : runTelnyxEdgeWebSocketConnection;
   await run(socket, new Request(`https://edge.test/${carrier}?sessionId=call-1`), {
     sessionStore: new InMemorySessionStore(),
@@ -170,26 +129,19 @@ async function edgeCall(
     keepAliveIntervalMs: 0,
     ...(backgroundAudio ? { backgroundAudio, backgroundIdleFrameMs: 60_000 } : {}),
   });
-  socket.receive(start(carrier, law));
+  socket.emit(start(carrier, law));
   return {
-    sendMedia: (audio) => socket.receive(mediaMessage(audio)),
-    sentMedia: () => payloads(socket.messages),
+    sendMedia: (audio) => socket.emit(mediaMessage(audio)),
+    sentMedia: () => payloads(socket.json()),
     async hangUp() {
-      socket.receive(JSON.stringify({ event: "stop" }));
+      socket.emit({ event: "stop" });
       await session.close();
     },
   };
 }
 
 function speak(session: VoiceAgentSession, audio: Uint8Array, encoding: AudioEncoding, sampleRateHz: number): void {
-  session.bus.push(Route.Media, {
-    kind: "tts.audio",
-    contextId: "reply",
-    timestampMs: Date.now(),
-    audio,
-    encoding,
-    sampleRateHz,
-  });
+  pushPacket(session.bus, "tts.audio", "reply", { audio, encoding, sampleRateHz });
 }
 
 function countResampling(): () => number {
@@ -278,10 +230,7 @@ describe("mediaPassthrough: false", () => {
 describe("a G.711 voice on a transport that did not negotiate passthrough", () => {
   it("reaches the transport as PCM16", async () => {
     const { session } = g711Session("mulaw");
-    const audible: Array<{ audio: Uint8Array; encoding?: AudioEncoding; sampleRateHz: number }> = [];
-    session.bus.on("tts.audio", (pkt) => {
-      audible.push(pkt as unknown as (typeof audible)[number]);
-    });
+    const audible = collectPackets(session.bus, "tts.audio");
     await session.start();
     speak(session, AGENT_BYTES, "mulaw", 8_000);
     expect(audible[0]).toMatchObject({ encoding: "pcm_s16le", sampleRateHz: 8_000 });

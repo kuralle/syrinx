@@ -1,17 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// What the server said this session is. Read-only.
-//
-// The problem it fixes: a sample-rate or codec mismatch is a common cause of
-// silent audio and there was nowhere to see either value, even though the server
-// states both in its opening message.
-//
-// It is also the runtime-drift canary. Node and Workers are one engine with two
-// runtimes and neither is privileged, so a field one sends and the other does not
-// is a bug rather than a tier — which only holds if absence is reported as absence.
-// Nothing here substitutes a zero, a `false` or a dash for a value the server never
-// sent, and nothing here is editable: it reports, it does not negotiate.
-
 import type { SessionRecord } from "@kuralle-syrinx/browser-client/record";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -47,7 +33,6 @@ export function SessionInfoPanel({ record }: { record: SessionRecord }): React.J
               >
                 <dt className="w-44 shrink-0 text-muted-foreground">{row.label}</dt>
                 {row.value === undefined ? (
-                  // Absent is absent. A placeholder here would read as a measurement.
                   <dd className="italic text-muted-foreground">not stated by this server</dd>
                 ) : (
                   <dd className="font-mono break-all">{row.value}</dd>

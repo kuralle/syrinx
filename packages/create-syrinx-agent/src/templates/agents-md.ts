@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Builds AGENTS.md — must state plainly what a coding agent CANNOT verify
-// headlessly (LDT-21 requirement). An AGENTS.md implying headless
-// verification is complete is worse than shipping none.
-
 import type { ResolvedOptions } from "../options.js";
 
 export function buildAgentsMd(opts: ResolvedOptions): string {

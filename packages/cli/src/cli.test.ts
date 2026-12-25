@@ -1,153 +1,100 @@
-// SPDX-License-Identifier: MIT
-
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { describe, expect, it } from "vitest";
-
-import { main, type CliIO } from "./cli.js";
+import { GOOD_AGENT } from "./__fixtures__/test-helpers.js";
+import { main } from "./cli.js";
 import { EXIT_CODES } from "./exit-codes.js";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const FIXTURES = join(HERE, "__fixtures__");
-
-function captureIO(): { io: CliIO; stdout: string[]; stderr: string[] } {
+async function run(...argv: string[]) {
   const stdout: string[] = [];
   const stderr: string[] = [];
-  return { io: { stdout: (l) => stdout.push(l), stderr: (l) => stderr.push(l) }, stdout, stderr };
+  const code = await main(argv, { stdout: (line) => stdout.push(line), stderr: (line) => stderr.push(line) });
+  return { code, stdout, stderr: stderr.join("\n") };
+}
+
+async function runJson(...argv: string[]) {
+  const { stdout, ...rest } = await run(...argv, "--json");
+  expect(stdout).toHaveLength(1);
+  return { ...rest, output: JSON.parse(stdout[0]!) as Record<string, unknown> };
 }
 
 describe("main — global flags", () => {
-  it("--help prints usage to stdout and exits SUCCESS", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["--help"], io);
+  it.each([
+    ["--help", ["--help"]],
+    ["no arguments", []],
+  ])("%s prints usage to stdout and exits SUCCESS", async (_name, argv) => {
+    const { code, stdout } = await run(...argv);
     expect(code).toBe(EXIT_CODES.SUCCESS);
     expect(stdout.join("\n")).toContain("USAGE");
     expect(stdout.join("\n")).toContain("EXIT CODES");
   });
 
-  it("no arguments prints usage (same as --help)", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main([], io);
-    expect(code).toBe(EXIT_CODES.SUCCESS);
-    expect(stdout.join("\n")).toContain("USAGE");
-  });
-
   it("--version prints just the version and exits SUCCESS", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["--version"], io);
+    const { code, stdout } = await run("--version");
     expect(code).toBe(EXIT_CODES.SUCCESS);
-    expect(stdout).toHaveLength(1);
-    expect(stdout[0]).toMatch(/^\d+\.\d+\.\d+/);
+    expect(stdout).toEqual([expect.stringMatching(/^\d+\.\d+\.\d+/)]);
   });
 });
 
 describe("main — usage errors", () => {
-  it("an unknown command exits USAGE and, with --json, stays parseable on stdout", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["frobnicate", "--json"], io);
+  it.each([
+    ["an unknown command", ["frobnicate"], ""],
+    ["turn without --in", ["turn", "--agent", "whatever#x"], ""],
+    [
+      "turn without --agent (the CLI brings no provider of its own)",
+      ["turn", "--in", "/tmp/whatever.wav"],
+      "--agent",
+    ],
+    [
+      "turn --agent pointing at a nonexistent module, naming what could not be resolved",
+      ["turn", "--in", "/tmp/whatever.wav", "--agent", "./does/not/exist.ts#nope"],
+      "does/not/exist.ts",
+    ],
+    ["text without a message", ["text", "--agent", "whatever#x"], ""],
+    ["text without --agent", ["text", "hi"], "--agent"],
+  ])("%s exits USAGE and, with --json, stays parseable on stdout with no stack trace", async (_name, argv, named) => {
+    const { code, output, stderr } = await runJson(...argv);
     expect(code).toBe(EXIT_CODES.USAGE);
-    expect(stdout).toHaveLength(1);
-    const parsed = JSON.parse(stdout[0]!) as { ok: boolean; error: { code: string } };
-    expect(parsed.ok).toBe(false);
-    expect(parsed.error.code).toBe("USAGE");
+    expect(output).toMatchObject({ ok: false, error: { code: "USAGE", message: expect.stringContaining(named) } });
+    expect(stderr).not.toContain("at ");
   });
 
   it("without --json, an unknown command prints nothing to stdout and the error to stderr", async () => {
-    const { io, stdout, stderr } = captureIO();
-    const code = await main(["frobnicate"], io);
+    const { code, stdout, stderr } = await run("frobnicate");
     expect(code).toBe(EXIT_CODES.USAGE);
     expect(stdout).toHaveLength(0);
-    expect(stderr.join("\n")).toContain("frobnicate");
+    expect(stderr).toContain("frobnicate");
   });
 
-  it("console/chat/listen are explicitly rejected — this CLI is not a console", async () => {
-    for (const verb of ["console", "chat", "listen"]) {
-      const { io } = captureIO();
-      const code = await main([verb], io);
-      expect(code).toBe(EXIT_CODES.USAGE);
-    }
-  });
-
-  it("turn without --in exits USAGE", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["turn", "--agent", "whatever#x", "--json"], io);
-    expect(code).toBe(EXIT_CODES.USAGE);
-    const parsed = JSON.parse(stdout[0]!) as { error: { code: string } };
-    expect(parsed.error.code).toBe("USAGE");
-  });
-
-  it("turn without --agent exits USAGE — the CLI brings no provider of its own", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["turn", "--in", "/tmp/whatever.wav", "--json"], io);
-    expect(code).toBe(EXIT_CODES.USAGE);
-    const parsed = JSON.parse(stdout[0]!) as { error: { code: string; message: string } };
-    expect(parsed.error.code).toBe("USAGE");
-    expect(parsed.error.message).toContain("--agent");
-  });
-
-  it("turn --agent pointing at a nonexistent module fails USAGE with a message naming what could not be resolved — no stack trace, no silent fallback", async () => {
-    const { io, stdout, stderr } = captureIO();
-    const code = await main(["turn", "--in", "/tmp/whatever.wav", "--agent", "./does/not/exist.ts#nope", "--json"], io);
-    expect(code).toBe(EXIT_CODES.USAGE);
-    expect(stdout).toHaveLength(1);
-    const parsed = JSON.parse(stdout[0]!) as { ok: boolean; error: { code: string; message: string } };
-    expect(parsed.ok).toBe(false);
-    expect(parsed.error.code).toBe("USAGE");
-    expect(parsed.error.message).toContain("does/not/exist.ts");
-    expect(stderr.join("\n")).not.toContain("at "); // no stack trace leaked for a documented failure class
-  });
-
-  it("text without a message exits USAGE", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["text", "--agent", "whatever#x", "--json"], io);
-    expect(code).toBe(EXIT_CODES.USAGE);
-    const parsed = JSON.parse(stdout[0]!) as { error: { code: string } };
-    expect(parsed.error.code).toBe("USAGE");
-  });
-
-  it("text without --agent exits USAGE", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["text", "hi", "--json"], io);
-    expect(code).toBe(EXIT_CODES.USAGE);
-    const parsed = JSON.parse(stdout[0]!) as { error: { code: string; message: string } };
-    expect(parsed.error.code).toBe("USAGE");
-    expect(parsed.error.message).toContain("--agent");
-  });
-
-  it("an unrecognised flag exits USAGE rather than throwing past the CLI", async () => {
-    const { io } = captureIO();
-    const code = await main(["doctor", "--not-a-real-flag"], io);
-    expect(code).toBe(EXIT_CODES.USAGE);
+  it.each([
+    ["console is rejected — this CLI is not a console", ["console"]],
+    ["chat is rejected — this CLI is not a console", ["chat"]],
+    ["listen is rejected — this CLI is not a console", ["listen"]],
+    ["an unrecognised flag does not throw past the CLI", ["doctor", "--not-a-real-flag"]],
+  ])("%s: exits USAGE", async (_name, argv) => {
+    expect((await run(...argv)).code).toBe(EXIT_CODES.USAGE);
   });
 });
 
 describe("main — end to end through --agent, no live provider", () => {
   it("text --agent <fixture> resolves the caller's own module and drives a real turn", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["text", "hi", "--agent", `${join(FIXTURES, "good-text-agent.mjs")}#createSession`, "--json"], io);
+    const { code, output } = await runJson("text", "hi", "--agent", GOOD_AGENT);
     expect(code).toBe(EXIT_CODES.SUCCESS);
-    const parsed = JSON.parse(stdout[0]!) as { ok: boolean; reply: string; agent: string };
-    expect(parsed.ok).toBe(true);
-    expect(parsed.reply).toBe("Hello from the fake agent.");
-    expect(parsed.agent).toContain("createSession");
+    expect(output).toMatchObject({
+      ok: true,
+      reply: "Hello from the fake agent.",
+      agent: expect.stringContaining("createSession"),
+    });
   });
 });
 
 describe("main — doctor", () => {
   it("doctor --json emits one parseable object and always exits SUCCESS", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["doctor", "--json"], io);
+    const { code, output } = await runJson("doctor");
     expect(code).toBe(EXIT_CODES.SUCCESS);
-    expect(stdout).toHaveLength(1);
-    const parsed = JSON.parse(stdout[0]!) as { ok: boolean; verb: string };
-    expect(parsed.ok).toBe(true);
-    expect(parsed.verb).toBe("doctor");
+    expect(output).toMatchObject({ ok: true, verb: "doctor" });
   });
 
   it("doctor without --json prints a human summary, not JSON", async () => {
-    const { io, stdout } = captureIO();
-    const code = await main(["doctor"], io);
+    const { code, stdout } = await run("doctor");
     expect(code).toBe(EXIT_CODES.SUCCESS);
     expect(() => JSON.parse(stdout[0]!)).toThrow();
   });

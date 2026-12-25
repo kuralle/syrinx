@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Incremental-Unit ledger (IU substrate, RFC incremental-unit-substrate)
-
 import type { IncrementalUnit, IncrementalUnitId, IuState } from "./incremental-unit.js";
 
 export interface IuLedger {

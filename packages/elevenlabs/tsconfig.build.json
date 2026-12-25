@@ -8,6 +8,7 @@
     "dist",
     "**/*.test.ts",
     "**/*.test.tsx",
+    "**/test-helpers.ts",
     "**/__tests__/**"
   ]
 }

@@ -5,6 +5,7 @@ import {
   type ToolSet,
 } from "ai";
 import {
+  readPositiveInteger,
   Route,
   type VoicePlugin,
   type PluginConfig,
@@ -189,9 +190,9 @@ export class ReasoningBridge implements VoicePlugin {
       });
       this.sessionOwnsSegmentation = false;
     }
-    this.timeoutMs = readPositiveIntegerConfig(config["timeout_ms"], 30_000);
-    this.prewarmTimeoutMs = readPositiveIntegerConfig(config["prewarm_timeout_ms"], 10_000);
-    this.maxHistoryTurns = readPositiveIntegerConfig(config["max_history_turns"], 12);
+    this.timeoutMs = readPositiveInteger(config["timeout_ms"], 30_000);
+    this.prewarmTimeoutMs = readPositiveInteger(config["prewarm_timeout_ms"], 10_000);
+    this.maxHistoryTurns = readPositiveInteger(config["max_history_turns"], 12);
     this.retryConfig = readRetryConfig(config);
 
     if (this.opts.sessionStore && this.opts.sessionId) {
@@ -1063,12 +1064,6 @@ export class ReasoningBridge implements VoicePlugin {
   }
 }
 
-
-function readPositiveIntegerConfig(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  const integer = Math.floor(value);
-  return integer > 0 ? integer : fallback;
-}
 
 async function withPrewarmTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;

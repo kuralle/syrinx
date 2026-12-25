@@ -1,9 +1,11 @@
 import {
-  Route,
+  applyQueryParams,
   audioBytesPerSample,
   optionalStringConfig,
+  readPlainObject,
   readProviderRetryConfig,
   requireStringConfig,
+  Route,
   type AudioCapabilities,
   type AudioEncoding,
   type PipelineBus,
@@ -805,26 +807,4 @@ function firstString(...values: unknown[]): string {
     if (typeof value === "string" && value.length > 0) return value;
   }
   return "";
-}
-
-function readPlainObject(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return undefined;
-}
-
-function applyQueryParams(params: URLSearchParams, extra: Record<string, unknown> | undefined): void {
-  if (!extra) return;
-  for (const [key, value] of Object.entries(extra)) {
-    if (value === undefined || value === null) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item === undefined || item === null) continue;
-        params.append(key, String(item));
-      }
-      continue;
-    }
-    params.set(key, String(value));
-  }
 }

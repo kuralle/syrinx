@@ -1,12 +1,7 @@
-// SPDX-License-Identifier: MIT
-
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
-import { CliError, EXIT_CODES } from "./exit-codes.js";
+import { writeFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import { expectCliError, useTempDir } from "./__fixtures__/test-helpers.js";
+import { EXIT_CODES } from "./exit-codes.js";
 import { assertTranscript, loadFixture, normalizeTranscript } from "./fixture.js";
 
 describe("normalizeTranscript / assertTranscript", () => {
@@ -16,85 +11,46 @@ describe("normalizeTranscript / assertTranscript", () => {
   });
 
   it("flags a real drift", () => {
-    const a = assertTranscript("book a flight to paris", "book a flight to london");
-    expect(a.match).toBe(false);
-    expect(a.expectedTranscript).toBe("book a flight to paris");
-    expect(a.actualTranscript).toBe("book a flight to london");
+    expect(assertTranscript("book a flight to paris", "book a flight to london")).toMatchObject({
+      match: false,
+      expectedTranscript: "book a flight to paris",
+      actualTranscript: "book a flight to london",
+    });
   });
 });
 
 describe("loadFixture", () => {
-  let root: string;
-  beforeEach(async () => {
-    root = await mkdtemp(join(tmpdir(), "syrinx-cli-fixture-"));
-  });
-  afterEach(async () => {
-    await rm(root, { recursive: true, maxRetries: 3, force: true }).catch(() => {});
-  });
+  const temp = useTempDir();
+  const SIDECAR = {
+    format: "syrinx.fixture.v1",
+    audioFile: "turn.wav",
+    audio: { sampleRateHz: 16000, channels: 1, encoding: "pcm_s16le" },
+  };
 
   it("loads a well-formed sidecar and prefers a sibling captured.wav", async () => {
-    const sidecarPath = join(root, "turn.json");
-    await writeFile(
-      sidecarPath,
-      JSON.stringify({
-        format: "syrinx.fixture.v1",
-        audioFile: "turn.wav",
-        audio: { sampleRateHz: 16000, channels: 1, encoding: "pcm_s16le" },
-        expectedTranscript: "hi there",
-      }),
-    );
-    await writeFile(join(root, "captured.wav"), Buffer.from([1, 2, 3]));
+    await writeFile(temp("turn.json"), JSON.stringify({ ...SIDECAR, expectedTranscript: "hi there" }));
+    await writeFile(temp("captured.wav"), Buffer.from([1, 2, 3]));
 
-    const loaded = loadFixture(sidecarPath);
+    const loaded = loadFixture(temp("turn.json"));
     expect(loaded.sidecar.expectedTranscript).toBe("hi there");
-    expect(loaded.wavPath).toBe(join(root, "captured.wav"));
+    expect(loaded.wavPath).toBe(temp("captured.wav"));
   });
 
   it("falls back to audioFile when no sibling captured.wav exists", async () => {
-    const sidecarPath = join(root, "turn.json");
-    await writeFile(
-      sidecarPath,
-      JSON.stringify({
-        format: "syrinx.fixture.v1",
-        audioFile: "turn.wav",
-        audio: { sampleRateHz: 16000, channels: 1, encoding: "pcm_s16le" },
-      }),
-    );
-    const loaded = loadFixture(sidecarPath);
-    expect(loaded.wavPath).toBe(join(root, "turn.wav"));
+    await writeFile(temp("turn.json"), JSON.stringify(SIDECAR));
+    expect(loadFixture(temp("turn.json")).wavPath).toBe(temp("turn.wav"));
   });
 
-  it("refuses an unrecognised format", async () => {
-    const sidecarPath = join(root, "turn.json");
-    await writeFile(
-      sidecarPath,
-      JSON.stringify({ format: "other.v1", audioFile: "turn.wav", audio: { sampleRateHz: 16000, channels: 1, encoding: "pcm_s16le" } }),
-    );
-    try {
-      loadFixture(sidecarPath);
-      expect.unreachable();
-    } catch (err) {
-      expect(err).toBeInstanceOf(CliError);
-      expect((err as CliError).exitCode).toBe(EXIT_CODES.USAGE);
-    }
-  });
-
-  it("refuses a capture config it cannot honestly replay (stereo / non-16kHz)", async () => {
-    const sidecarPath = join(root, "turn.json");
-    await writeFile(
-      sidecarPath,
-      JSON.stringify({ format: "syrinx.fixture.v1", audioFile: "turn.wav", audio: { sampleRateHz: 16000, channels: 2, encoding: "pcm_s16le" } }),
-    );
-    expect(() => loadFixture(sidecarPath)).toThrow(CliError);
-  });
-
-  it("refuses malformed JSON", async () => {
-    const sidecarPath = join(root, "turn.json");
-    await writeFile(sidecarPath, "{not json");
-    expect(() => loadFixture(sidecarPath)).toThrow(CliError);
-  });
-
-  it("refuses a missing file", () => {
-    expect(() => loadFixture(join(root, "nope.json"))).toThrow(CliError);
+  it.each([
+    ["an unrecognised format", JSON.stringify({ ...SIDECAR, format: "other.v1" })],
+    [
+      "a capture config it cannot honestly replay (stereo / non-16kHz)",
+      JSON.stringify({ ...SIDECAR, audio: { ...SIDECAR.audio, channels: 2 } }),
+    ],
+    ["malformed JSON", "{not json"],
+    ["a missing file", undefined],
+  ])("refuses %s", async (_name, contents) => {
+    if (contents !== undefined) await writeFile(temp("turn.json"), contents);
+    await expectCliError(() => loadFixture(temp("turn.json")), EXIT_CODES.USAGE);
   });
 });

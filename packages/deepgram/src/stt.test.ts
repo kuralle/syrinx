@@ -1,113 +1,83 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
-import {
-  PipelineBusImpl,
-  Route,
-  type ConversationMetricPacket,
-  type SttErrorPacket,
-  type SttInterimPacket,
-  type SttPartialPacket,
-  type SttResultPacket,
-  type UsageRecordedPacket,
-} from "@kuralle-syrinx/core";
+import { describe, expect, it } from "vitest";
+import type { WebSocket } from "ws";
+import { PipelineBusImpl, type ConversationMetricPacket, type SttErrorPacket } from "@kuralle-syrinx/core";
+import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
 
+import { createProviderServer, delay, startBus, waitFor, waitUntil, type ProviderScript } from "./test-helpers.js";
 import { DeepgramSTTPlugin } from "./stt.js";
 
-let servers: WebSocketServer[] = [];
+const EXTERNAL_ENDPOINTING = { emit_eos_on_final: false, finalize_on_speech_final: false };
+const FINALIZE_TIMEOUT = "Deepgram STT Finalize timed out before speech_final/from_finalize confirmation";
 
-afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          for (const client of server.clients) client.terminate();
-          server.close(() => resolve());
-        }),
-    ),
-  );
-});
-
-async function createLocalServer(
-  onConnection: (socket: WebSocket) => void,
-  onUrl: (url: string) => void = () => undefined,
-): Promise<string> {
-  const server = await new Promise<WebSocketServer>((resolve) => {
-    let nextServer: WebSocketServer;
-    nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => {
-      resolve(nextServer);
-    });
+function transcript(text: string, confidence: number, flags: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    is_final: true,
+    speech_final: false,
+    channel: { alternatives: [{ transcript: text, confidence }] },
+    ...flags,
   });
-  servers.push(server);
-  server.on("connection", (socket, request) => {
-    onUrl(request.url ?? "");
-    onConnection(socket);
+}
+
+function onFinalize(respond: (socket: WebSocket) => void): ProviderScript["control"] {
+  return (socket, message) => {
+    if (message["type"] === "Finalize") respond(socket);
+  };
+}
+
+function metricNames(metrics: ConversationMetricPacket[]): string[] {
+  return metrics.map((metric) => metric.name);
+}
+
+function finalizeTimeouts(errors: SttErrorPacket[]): SttErrorPacket[] {
+  return errors.filter((error) => error.cause.message.includes("Finalize timed out"));
+}
+
+async function startStt(script: ProviderScript = {}, config: Record<string, unknown> = {}) {
+  const server = await createProviderServer("/listen", script);
+  const plugin = new DeepgramSTTPlugin();
+  const { bus, stop } = startBus(plugin);
+  const packets = {
+    interims: collectPackets(bus, "stt.interim"),
+    partials: collectPackets(bus, "stt.partial"),
+    finals: collectPackets(bus, "stt.result"),
+    errors: collectPackets(bus, "stt.error"),
+    usage: collectPackets(bus, "usage.recorded"),
+    metrics: collectPackets(bus, "metric.conversation"),
+    turnCompletes: collectPackets(bus, "eos.turn_complete"),
+    speechStarts: collectPackets(bus, "vad.speech_started"),
+  };
+  await plugin.initialize(bus, {
+    api_key: "test",
+    endpoint_url: server.endpointUrl,
+    sample_rate: 16000,
+    ...config,
   });
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-  return `ws://127.0.0.1:${address.port}/listen`;
-}
-
-function startBus(bus: PipelineBusImpl): Promise<void> {
-  return bus.start();
-}
-
-async function waitFor<T>(items: T[], count = 1): Promise<void> {
-  for (let i = 0; i < 50; i += 1) {
-    if (items.length >= count) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
-
-async function waitForValue<T>(items: T[], value: T): Promise<void> {
-  for (let i = 0; i < 50; i += 1) {
-    if (items.includes(value)) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  const sendAudio = (contextId: string, audio = new Uint8Array(640)): void => {
+    pushPacket(bus, "stt.audio", contextId, { audio });
+  };
+  return { ...packets, server, bus, plugin, stop, sendAudio };
 }
 
 describe("DeepgramSTTPlugin", () => {
   it.each(["mulaw", "alaw"] as const)("declares and streams %s caller audio untouched", async (encoding) => {
-    const heard: Uint8Array[] = [];
-    const urls: string[] = [];
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (!isBinary) return;
-        heard.push(new Uint8Array(data as Buffer));
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: true,
-          channel: { alternatives: [{ transcript: "hi", confidence: 0.9 }] },
-        }));
-      });
-    }, (url) => urls.push(url));
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const usage: UsageRecordedPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-    bus.on("metric.conversation", (pkt) => {
-      metrics.push(pkt as ConversationMetricPacket);
-    });
-    await plugin.initialize(bus, { api_key: "test", endpoint_url: endpointUrl, encoding, sample_rate: 8000 });
+    const { bus, plugin, server, usage, metrics } = await startStt(
+      { audio: (socket) => socket.send(transcript("hi", 0.9, { speech_final: true })) },
+      { encoding, sample_rate: 8000 },
+    );
     expect(plugin.audioCapabilities).toEqual({
       supportedInputFormats: [{ encoding, sampleRateHz: 8000, channels: 1 }],
     });
     const audio = Uint8Array.from({ length: 159 }, (_, i) => i);
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-1", timestampMs: Date.now(), audio, encoding });
+    pushPacket(bus, "stt.audio", "turn-1", { audio, encoding });
     await waitFor(usage);
-    expect(urls[0]).toContain(`encoding=${encoding}&sample_rate=8000`);
-    expect(heard).toEqual([audio]);
+
+    expect(server.urls[0]).toContain(`encoding=${encoding}&sample_rate=8000`);
+    expect(server.audio).toEqual([audio]);
     expect(usage[0]?.audioSeconds).toBeCloseTo(159 / 8000, 6);
     const durations = metrics
       .filter((metric) => metric.value.includes('"durationMs"'))
       .map((metric) => (JSON.parse(metric.value) as { durationMs: number }).durationMs);
     expect(durations).toContain(20);
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("refuses an encoding it cannot receive", async () => {
@@ -117,47 +87,18 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("emits stt.partial with word timings alongside unchanged stt.interim", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (!isBinary) return;
+    const words = [
+      { word: "hello", start: 0.12, end: 0.48, confidence: 0.95 },
+      { word: "there", start: 0.5, end: 0.82, confidence: 0.88 },
+    ];
+    const { interims, partials, sendAudio } = await startStt({
+      audio: (socket) =>
         socket.send(JSON.stringify({
           is_final: false,
-          channel: {
-            alternatives: [{
-              transcript: "hello there",
-              confidence: 0.91,
-              words: [
-                { word: "hello", start: 0.12, end: 0.48, confidence: 0.95 },
-                { word: "there", start: 0.5, end: 0.82, confidence: 0.88 },
-              ],
-            }],
-          },
-        }));
-      });
+          channel: { alternatives: [{ transcript: "hello there", confidence: 0.91, words }] },
+        })),
     });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const interims: SttInterimPacket[] = [];
-    const partials: SttPartialPacket[] = [];
-    bus.on("stt.interim", (pkt) => {
-      interims.push(pkt as SttInterimPacket);
-    });
-    bus.on("stt.partial", (pkt) => {
-      partials.push(pkt as SttPartialPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
+    sendAudio("turn-1");
     await waitFor(partials);
 
     expect(interims).toEqual([
@@ -174,693 +115,230 @@ describe("DeepgramSTTPlugin", () => {
         ],
       }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("uses provider KeepAlive while idle and CloseStream on shutdown", async () => {
-    const controlMessages: string[] = [];
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) return;
-        const msg = JSON.parse(data.toString()) as { type?: string };
-        if (msg.type) controlMessages.push(msg.type);
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
+    const { server, stop } = await startStt({}, { keep_alive_interval_ms: 10 });
+    const types = (): unknown[] => server.control.map((message) => message["type"]);
+    await waitFor(server.control);
+    await stop();
+    await waitUntil(() => types().includes("CloseStream"), 50);
 
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      keep_alive_interval_ms: 10,
-    });
-    await waitFor(controlMessages);
-    await plugin.close();
-    await waitForValue(controlMessages, "CloseStream");
-    bus.stop();
-    await started;
-
-    expect(controlMessages).toContain("KeepAlive");
-    expect(controlMessages.at(-1)).toBe("CloseStream");
+    expect(types()).toContain("KeepAlive");
+    expect(types().at(-1)).toBe("CloseStream");
   });
 
   it("emits provider-final segments immediately while still allowing explicit finalization", async () => {
-    let finalizeMessages = 0;
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: true,
-            channel: { alternatives: [{ transcript: "premature", confidence: 0.8 }] },
-          }));
-          return;
-        }
-        const msg = JSON.parse(data.toString()) as { type?: string };
-        if (msg.type !== "Finalize") return;
-        finalizeMessages += 1;
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: false,
-          channel: { alternatives: [{ transcript: "partial", confidence: 0.7 }] },
-        }));
-        setTimeout(() => {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: false,
-            from_finalize: true,
-            channel: { alternatives: [{ transcript: "confirmed", confidence: 0.95 }] },
-          }));
-        }, 5);
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    bus.on("stt.result", (pkt) => {
-      finals.push(pkt as SttResultPacket);
-    });
-    bus.on("metric.conversation", (pkt) => {
-      metrics.push(pkt as ConversationMetricPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 0,
-      emit_eos_on_final: false,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
+    const { server, plugin, finals, metrics, sendAudio } = await startStt(
+      {
+        audio: (socket) => socket.send(transcript("premature", 0.8, { speech_final: true })),
+        control: onFinalize((socket) => {
+          socket.send(transcript("partial", 0.7));
+          setTimeout(() => socket.send(transcript("confirmed", 0.95, { from_finalize: true })), 5);
+        }),
+      },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 0 },
+    );
+    sendAudio("turn-1");
+    await delay(30);
+    const premature = expect.objectContaining({
+      kind: "stt.result",
       contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
+      text: "premature",
+      confidence: 0.8,
     });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(finals).toEqual([
-      expect.objectContaining({
-        kind: "stt.result",
-        contextId: "turn-1",
-        text: "premature",
-        confidence: 0.8,
-      }),
-    ]);
+    expect(finals).toEqual([premature]);
 
     plugin.forceFinalize("turn-1");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await delay(30);
     expect(finals).toEqual([
-      expect.objectContaining({ contextId: "turn-1", text: "premature", confidence: 0.8 }),
+      premature,
       expect.objectContaining({ contextId: "turn-1", text: "partial", confidence: 0.7 }),
       expect.objectContaining({ contextId: "turn-1", text: "confirmed", confidence: 0.95 }),
     ]);
-    expect(finalizeMessages).toBe(1);
-    expect(metrics).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        name: "stt_provider_finalize_requested",
-        contextId: "turn-1",
-        value: expect.stringContaining("\"bytes\":640"),
-      }),
-    ]));
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(server.control.filter((message) => message["type"] === "Finalize")).toHaveLength(1);
+    expect(metrics).toContainEqual(expect.objectContaining({
+      name: "stt_provider_finalize_requested",
+      contextId: "turn-1",
+      value: expect.stringContaining("\"bytes\":640"),
+    }));
   });
 
   it("completes a wedged turn via UtteranceEnd when speech_final never fires (noisy-line backstop)", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: false,
-            channel: { alternatives: [{ transcript: "book a room", confidence: 0.9 }] },
-          }));
+    const { turnCompletes, sendAudio } = await startStt(
+      {
+        audio: (socket) => {
+          socket.send(transcript("book a room", 0.9));
           setTimeout(() => socket.send(JSON.stringify({ type: "UtteranceEnd", last_word_end: 1.2 })), 5);
-          return;
-        }
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const turnCompletes: Array<{ text: string; contextId: string }> = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      const p = pkt as unknown as { text: string; contextId: string };
-      turnCompletes.push({ text: p.text, contextId: p.contextId });
-    });
+        },
+      },
+      { utterance_end_ms: 1000 },
+    );
+    sendAudio("turn-1");
+    await delay(40);
 
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      utterance_end_ms: 1000,
-    });
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-1", timestampMs: Date.now(), audio: new Uint8Array(640) });
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    expect(turnCompletes).toEqual([{ text: "book a room", contextId: "turn-1" }]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(turnCompletes).toEqual([expect.objectContaining({ text: "book a room", contextId: "turn-1" })]);
   });
 
-  it("emits usage.recorded with stage stt and audioSeconds when a turn completes", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (!isBinary) return;
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: true,
-          channel: { alternatives: [{ transcript: "hello", confidence: 0.95 }] },
-        }));
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const usage: UsageRecordedPacket[] = [];
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-
-    const audio = new Uint8Array(640);
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      model: "nova-3",
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-usage",
-      timestampMs: Date.now(),
-      audio,
-    });
+  it.each([
+    ["when a turn completes", "turn-usage", { speech_final: true }, {}],
+    ["even under smart-turn endpointing (no speech_final)", "turn-smartturn", {}, EXTERNAL_ENDPOINTING],
+  ])("emits usage.recorded with stage stt and audioSeconds %s", async (_name, contextId, flags, config) => {
+    const { usage, sendAudio } = await startStt(
+      { audio: (socket) => socket.send(transcript("account number please", 0.95, flags)) },
+      { model: "nova-3", ...config },
+    );
+    sendAudio(contextId);
     await waitFor(usage);
 
     expect(usage).toEqual([
       expect.objectContaining({
         kind: "usage.recorded",
-        contextId: "turn-usage",
+        contextId,
         stage: "stt",
         provider: "deepgram",
         model: "nova-3",
         audioSeconds: 0.02,
       }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
-  });
-
-  it("emits usage.recorded even under smart-turn endpointing (emit_eos_on_final=false, no speech_final)", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (!isBinary) return;
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: false,
-          channel: { alternatives: [{ transcript: "account number please", confidence: 0.95 }] },
-        }));
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const usage: UsageRecordedPacket[] = [];
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-
-    const audio = new Uint8Array(640);
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      model: "nova-3",
-      emit_eos_on_final: false,
-      finalize_on_speech_final: false,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-smartturn",
-      timestampMs: Date.now(),
-      audio,
-    });
-    await waitFor(usage);
-
-    expect(usage).toEqual([
-      expect.objectContaining({
-        kind: "usage.recorded",
-        contextId: "turn-smartturn",
-        stage: "stt",
-        provider: "deepgram",
-        model: "nova-3",
-        audioSeconds: 0.02,
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("bills each is_final segment's audio delta once (multi-segment turn sums, no double-count)", async () => {
-    let sent = 0;
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (!isBinary) return;
-        sent += 1;
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: false,
-          channel: { alternatives: [{ transcript: sent === 1 ? "one" : "one two", confidence: 0.9 }] },
-        }));
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const usage: UsageRecordedPacket[] = [];
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      model: "nova-3",
-      emit_eos_on_final: false,
-    });
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-multi", timestampMs: Date.now(), audio: new Uint8Array(320) });
+    const texts = ["one", "one two"];
+    const { usage, sendAudio } = await startStt(
+      { audio: (socket) => socket.send(transcript(texts.shift() ?? "", 0.9)) },
+      { model: "nova-3", emit_eos_on_final: false },
+    );
+    sendAudio("turn-multi", new Uint8Array(320));
     await waitFor(usage);
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-multi", timestampMs: Date.now(), audio: new Uint8Array(320) });
+    sendAudio("turn-multi", new Uint8Array(320));
     await waitFor(usage, 2);
 
     const total = usage.reduce((sum, u) => sum + (u.audioSeconds ?? 0), 0);
     expect(total).toBeCloseTo(0.02, 6);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("emits trailing provider-final segments after Pipecat requests finalize", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: false,
-            channel: { alternatives: [{ transcript: "first phrase", confidence: 0.8 }] },
-          }));
-          return;
-        }
-        const msg = JSON.parse(data.toString()) as { type?: string };
-        if (msg.type !== "Finalize") return;
-        setTimeout(() => {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: true,
-            channel: { alternatives: [{ transcript: "trailing phrase", confidence: 0.9 }] },
-          }));
-        }, 10);
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    bus.on("stt.result", (pkt) => {
-      finals.push(pkt as SttResultPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 100,
-      emit_eos_on_final: false,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-2",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
-    await waitFor(finals, 1);
-    expect(finals).toEqual([
-      expect.objectContaining({
-        contextId: "turn-2",
-        text: "first phrase",
-        confidence: 0.8,
-      }),
-    ]);
+    const { plugin, finals, sendAudio } = await startStt(
+      {
+        audio: (socket) => socket.send(transcript("first phrase", 0.8)),
+        control: onFinalize((socket) => {
+          setTimeout(() => socket.send(transcript("trailing phrase", 0.9, { speech_final: true })), 10);
+        }),
+      },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 100 },
+    );
+    const first = expect.objectContaining({ contextId: "turn-2", text: "first phrase", confidence: 0.8 });
+    sendAudio("turn-2");
+    await waitFor(finals);
+    expect(finals).toEqual([first]);
 
     plugin.forceFinalize("turn-2");
     await waitFor(finals, 2);
     expect(finals).toEqual([
-      expect.objectContaining({
-        contextId: "turn-2",
-        text: "first phrase",
-        confidence: 0.8,
-      }),
-      expect.objectContaining({
-        contextId: "turn-2",
-        text: "trailing phrase",
-        confidence: 0.9,
-      }),
+      first,
+      expect.objectContaining({ contextId: "turn-2", text: "trailing phrase", confidence: 0.9 }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
-  it("turns malformed provider messages into STT errors instead of dropping them", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (_data, isBinary) => {
-        if (isBinary) socket.send("{not-json");
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const errors: SttErrorPacket[] = [];
-    bus.on("stt.error", (pkt) => {
-      errors.push(pkt as SttErrorPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-malformed",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
-
+  it.each([
+    [
+      "turns malformed provider messages into STT errors instead of dropping them",
+      "{not-json",
+      { isRecoverable: false },
+      "Deepgram STT provider sent malformed JSON",
+    ],
+    [
+      "surfaces Deepgram provider error frames as STT errors",
+      JSON.stringify({
+        type: "Error",
+        code: "FAILED_TO_START_LISTENING",
+        description: "Failed to open the listen connection.",
+        request_id: "req-1",
+      }),
+      {},
+      "FAILED_TO_START_LISTENING",
+    ],
+  ])("%s", async (_name, frame, fields, message) => {
+    const { errors, sendAudio } = await startStt({ audio: (socket) => socket.send(frame) });
+    sendAudio("turn-error");
     await waitFor(errors);
+
     expect(errors).toEqual([
       expect.objectContaining({
+        ...fields,
         kind: "stt.error",
-        contextId: "turn-malformed",
+        contextId: "turn-error",
         component: "stt",
-        isRecoverable: false,
-        cause: expect.objectContaining({
-          message: expect.stringContaining("Deepgram STT provider sent malformed JSON"),
-        }),
+        cause: expect.objectContaining({ message: expect.stringContaining(message) }),
       }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
-  });
-
-  it("surfaces Deepgram provider error frames as STT errors", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (_data, isBinary) => {
-        if (!isBinary) return;
-        socket.send(JSON.stringify({
-          type: "Error",
-          code: "FAILED_TO_START_LISTENING",
-          description: "Failed to open the listen connection.",
-          request_id: "req-1",
-        }));
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const errors: SttErrorPacket[] = [];
-    bus.on("stt.error", (pkt) => {
-      errors.push(pkt as SttErrorPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-provider-error",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
-
-    await waitFor(errors);
-    expect(errors).toEqual([
-      expect.objectContaining({
-        kind: "stt.error",
-        contextId: "turn-provider-error",
-        component: "stt",
-        cause: expect.objectContaining({
-          message: expect.stringContaining("FAILED_TO_START_LISTENING"),
-        }),
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("surfaces unexpected Deepgram websocket close frames as STT errors", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (_data, isBinary) => {
-        if (isBinary) socket.close(1011, "NET-0000");
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const errors: SttErrorPacket[] = [];
-    bus.on("stt.error", (pkt) => {
-      errors.push(pkt as SttErrorPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-close",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
-
+    const { errors, sendAudio } = await startStt({ audio: (socket) => socket.close(1011, "NET-0000") });
+    sendAudio("turn-close");
     await waitFor(errors);
-    expect(errors).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        kind: "stt.error",
-        contextId: "turn-close",
-        component: "stt",
-        isRecoverable: true,
-        cause: expect.objectContaining({
-          message: expect.stringContaining("code=1011 reason=NET-0000"),
-        }),
-      }),
-    ]));
 
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(errors).toContainEqual(expect.objectContaining({
+      kind: "stt.error",
+      contextId: "turn-close",
+      component: "stt",
+      isRecoverable: true,
+      cause: expect.objectContaining({ message: expect.stringContaining("code=1011 reason=NET-0000") }),
+    }));
   });
 
   it("discards unconfirmed provider transcript state across recoverable websocket reconnect", async () => {
-    const connections: WebSocket[] = [];
-    const endpointUrl = await createLocalServer((socket) => {
-      connections.push(socket);
-      if (connections.length === 1) {
-        socket.on("message", (_data, isBinary) => {
-          if (!isBinary) return;
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: false,
-            channel: { alternatives: [{ transcript: "stale pre reconnect", confidence: 0.8 }] },
-          }));
-          socket.close(1011, "NET-0000");
-        });
-        return;
-      }
-      socket.on("message", (_data, isBinary) => {
-        if (!isBinary) return;
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: true,
-          channel: { alternatives: [{ transcript: "fresh after reconnect", confidence: 0.9 }] },
-        }));
-      });
+    const { server, finals, metrics, sendAudio } = await startStt({
+      audio: (socket, connection) => {
+        if (connection > 1) {
+          socket.send(transcript("fresh after reconnect", 0.9, { speech_final: true }));
+          return;
+        }
+        socket.send(transcript("stale pre reconnect", 0.8));
+        socket.close(1011, "NET-0000");
+      },
     });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    bus.on("stt.result", (pkt) => {
-      finals.push(pkt as SttResultPacket);
-    });
-    bus.on("metric.conversation", (pkt) => {
-      metrics.push(pkt as ConversationMetricPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-before-reconnect",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
-    await waitFor(connections, 2);
-
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-after-reconnect",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
+    sendAudio("turn-before-reconnect");
+    await waitFor(server.sockets, 2);
+    sendAudio("turn-after-reconnect");
     await waitFor(finals, 2);
 
     expect(finals).toEqual([
-      expect.objectContaining({
-        contextId: "turn-before-reconnect",
-        text: "stale pre reconnect",
-      }),
-      expect.objectContaining({
-        contextId: "turn-after-reconnect",
-        text: "fresh after reconnect",
-      }),
+      expect.objectContaining({ contextId: "turn-before-reconnect", text: "stale pre reconnect" }),
+      expect.objectContaining({ contextId: "turn-after-reconnect", text: "fresh after reconnect" }),
     ]);
-    expect(metrics).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        name: "stt_provider_reconnect_discarded_state",
-        contextId: "turn-before-reconnect",
-      }),
-    ]));
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(metrics).toContainEqual(expect.objectContaining({
+      name: "stt_provider_reconnect_discarded_state",
+      contextId: "turn-before-reconnect",
+    }));
   });
 
   it("does not bill usage when no audio was successfully sent before finalize", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", () => {
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const usage: UsageRecordedPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-    bus.on("metric.conversation", (pkt) => {
-      metrics.push(pkt as ConversationMetricPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      provider_finalize_timeout_ms: 0,
-      emit_eos_on_final: false,
-    });
-    bus.push(Route.Main, {
-      kind: "turn.change",
-      contextId: "turn-unsent",
-      timestampMs: Date.now(),
-    });
+    const { bus, plugin, usage, metrics } = await startStt(
+      {},
+      { provider_finalize_timeout_ms: 0, emit_eos_on_final: false },
+    );
+    pushPacket(bus, "turn.change", "turn-unsent");
     plugin.forceFinalize("turn-unsent");
     await waitFor(metrics);
 
     expect(usage).toHaveLength(0);
-    expect(metrics).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        name: "stt_provider_finalize_requested",
-        contextId: "turn-unsent",
-        value: expect.stringContaining("\"bytes\":0"),
-      }),
-    ]));
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(metrics).toContainEqual(expect.objectContaining({
+      name: "stt_provider_finalize_requested",
+      contextId: "turn-unsent",
+      value: expect.stringContaining("\"bytes\":0"),
+    }));
   });
 
   it("times out interim-only provider text when Finalize is not confirmed", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          socket.send(JSON.stringify({
-            is_final: false,
-            speech_final: false,
-            channel: { alternatives: [{ transcript: "unconfirmed segment", confidence: 0.8 }] },
-          }));
-          return;
-        }
-        const msg = JSON.parse(data.toString()) as { type?: string };
-        if (msg.type !== "Finalize") return;
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const errors: SttErrorPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    bus.on("stt.result", (pkt) => {
-      finals.push(pkt as SttResultPacket);
-    });
-    bus.on("stt.error", (pkt) => {
-      errors.push(pkt as SttErrorPacket);
-    });
-    bus.on("metric.conversation", (pkt) => {
-      metrics.push(pkt as ConversationMetricPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 10,
-      emit_eos_on_final: false,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-unconfirmed",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
+    const { plugin, finals, errors, metrics, sendAudio } = await startStt(
+      { audio: (socket) => socket.send(transcript("unconfirmed segment", 0.8, { is_final: false })) },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 10 },
+    );
+    sendAudio("turn-unconfirmed");
+    await delay(20);
     plugin.forceFinalize("turn-unconfirmed");
     await waitFor(errors);
 
@@ -870,58 +348,25 @@ describe("DeepgramSTTPlugin", () => {
         kind: "stt.error",
         contextId: "turn-unconfirmed",
         isRecoverable: true,
-        cause: expect.objectContaining({
-          message: "Deepgram STT Finalize timed out before speech_final/from_finalize confirmation",
-        }),
+        cause: expect.objectContaining({ message: FINALIZE_TIMEOUT }),
       }),
     ]);
-    expect(metrics).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        name: "stt_provider_finalize_timeout",
-        contextId: "turn-unconfirmed",
-        value: expect.stringContaining("\"bytes\":640"),
-      }),
-    ]));
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(metrics).toContainEqual(expect.objectContaining({
+      name: "stt_provider_finalize_timeout",
+      contextId: "turn-unconfirmed",
+      value: expect.stringContaining("\"bytes\":640"),
+    }));
   });
 
   it("emits provider is_final text without waiting for speech_final or explicit Finalize confirmation", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (_data, isBinary) => {
-        if (!isBinary) return;
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: false,
-          channel: { alternatives: [{ transcript: "released provider text", confidence: 0.87 }] },
-        }));
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const errors: SttErrorPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    bus.on("stt.result", (pkt) => { finals.push(pkt as SttResultPacket); });
-    bus.on("stt.error", (pkt) => { errors.push(pkt as SttErrorPacket); });
-    bus.on("metric.conversation", (pkt) => { metrics.push(pkt as ConversationMetricPacket); });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      emit_eos_on_final: false,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 10,
-    });
-
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-is-final", timestampMs: Date.now(), audio: new Uint8Array(640) });
+    const { plugin, finals, errors, metrics, sendAudio } = await startStt(
+      { audio: (socket) => socket.send(transcript("released provider text", 0.87)) },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 10 },
+    );
+    sendAudio("turn-is-final");
     await waitFor(finals);
     plugin.forceFinalize("turn-is-final");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await delay(30);
 
     expect(finals).toEqual([
       expect.objectContaining({
@@ -938,542 +383,214 @@ describe("DeepgramSTTPlugin", () => {
       }),
     ]);
     expect(errors).toHaveLength(0);
-    expect(metrics).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "stt_provider_finalize_timeout" }),
-    ]));
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(metricNames(metrics)).not.toContain("stt_provider_finalize_timeout");
   });
 
   it("correlates a pending Finalize response to the requested context across turn.change", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) return;
-        const msg = JSON.parse(data.toString()) as { type?: string };
-        if (msg.type !== "Finalize") return;
-        setTimeout(() => {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: false,
-            from_finalize: true,
-            channel: { alternatives: [{ transcript: "old turn flushed", confidence: 0.91 }] },
-          }));
-        }, 5);
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const errors: SttErrorPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    const usage: UsageRecordedPacket[] = [];
-    bus.on("stt.result", (pkt) => { finals.push(pkt as SttResultPacket); });
-    bus.on("stt.error", (pkt) => { errors.push(pkt as SttErrorPacket); });
-    bus.on("metric.conversation", (pkt) => { metrics.push(pkt as ConversationMetricPacket); });
-    bus.on("usage.recorded", (pkt) => { usage.push(pkt as UsageRecordedPacket); });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      emit_eos_on_final: false,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 25,
-    });
-
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-old", timestampMs: Date.now(), audio: new Uint8Array(640) });
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    const { bus, plugin, finals, errors, metrics, usage, sendAudio } = await startStt(
+      {
+        control: onFinalize((socket) => {
+          setTimeout(() => socket.send(transcript("old turn flushed", 0.91, { from_finalize: true })), 5);
+        }),
+      },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 25 },
+    );
+    sendAudio("turn-old");
+    await delay(5);
     plugin.forceFinalize("turn-old");
-    bus.push(Route.Main, {
-      kind: "turn.change",
-      previousContextId: "turn-old",
-      contextId: "turn-new",
-      reason: "websocket_audio_turn",
-      timestampMs: Date.now(),
-    });
-
+    pushPacket(bus, "turn.change", "turn-new", { previousContextId: "turn-old", reason: "websocket_audio_turn" });
     await waitFor(finals);
-    await new Promise((resolve) => setTimeout(resolve, 35));
+    await delay(35);
 
     expect(finals).toEqual([
       expect.objectContaining({
         kind: "stt.result",
         contextId: "turn-old",
         text: "old turn flushed",
-        provider: expect.objectContaining({
-          fromFinalize: true,
-          finalizeRequested: true,
-        }),
+        provider: expect.objectContaining({ fromFinalize: true, finalizeRequested: true }),
       }),
     ]);
     expect(errors).toHaveLength(0);
-    expect(metrics).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "stt_provider_finalize_timeout", contextId: "turn-old" }),
-    ]));
+    expect(metricNames(metrics)).not.toContain("stt_provider_finalize_timeout");
     expect(usage).toEqual([
       expect.objectContaining({ stage: "stt", contextId: "turn-old", audioSeconds: 0.02 }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("keeps Finalize response correlation after already released final text crosses turn.change", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: false,
-            channel: { alternatives: [{ transcript: "old released text", confidence: 0.88 }] },
-          }));
-          return;
-        }
-        const msg = JSON.parse(data.toString()) as { type?: string };
-        if (msg.type !== "Finalize") return;
-        setTimeout(() => {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: false,
-            from_finalize: true,
-            channel: { alternatives: [{ transcript: "old finalize tail", confidence: 0.93 }] },
-          }));
-        }, 5);
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const errors: SttErrorPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    bus.on("stt.result", (pkt) => { finals.push(pkt as SttResultPacket); });
-    bus.on("stt.error", (pkt) => { errors.push(pkt as SttErrorPacket); });
-    bus.on("metric.conversation", (pkt) => { metrics.push(pkt as ConversationMetricPacket); });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      emit_eos_on_final: false,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 25,
-    });
-
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-old-released", timestampMs: Date.now(), audio: new Uint8Array(640) });
+    const { bus, plugin, finals, errors, metrics, sendAudio } = await startStt(
+      {
+        audio: (socket) => socket.send(transcript("old released text", 0.88)),
+        control: onFinalize((socket) => {
+          setTimeout(() => socket.send(transcript("old finalize tail", 0.93, { from_finalize: true })), 5);
+        }),
+      },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 25 },
+    );
+    sendAudio("turn-old");
     await waitFor(finals);
-    plugin.forceFinalize("turn-old-released");
-    bus.push(Route.Main, {
-      kind: "turn.change",
-      previousContextId: "turn-old-released",
-      contextId: "turn-new-after-release",
-      reason: "websocket_audio_turn",
-      timestampMs: Date.now(),
-    });
-
+    plugin.forceFinalize("turn-old");
+    pushPacket(bus, "turn.change", "turn-new", { previousContextId: "turn-old", reason: "websocket_audio_turn" });
     await waitFor(finals, 2);
-    await new Promise((resolve) => setTimeout(resolve, 35));
+    await delay(35);
 
     expect(finals).toEqual([
-      expect.objectContaining({ contextId: "turn-old-released", text: "old released text" }),
+      expect.objectContaining({ contextId: "turn-old", text: "old released text" }),
       expect.objectContaining({
-        contextId: "turn-old-released",
+        contextId: "turn-old",
         text: "old finalize tail",
-        provider: expect.objectContaining({
-          fromFinalize: true,
-          finalizeRequested: true,
-        }),
+        provider: expect.objectContaining({ fromFinalize: true, finalizeRequested: true }),
       }),
     ]);
     expect(errors).toHaveLength(0);
-    expect(metrics).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "stt_provider_finalize_timeout" }),
-    ]));
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(metricNames(metrics)).not.toContain("stt_provider_finalize_timeout");
   });
 
   it("keeps the live connection after a single unconfirmed Finalize timeout", async () => {
-    const connections: WebSocket[] = [];
-    let lastAudioContext = "";
-    const endpointUrl = await createLocalServer((socket) => {
-      connections.push(socket);
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          const forFreshTurn = lastAudioContext === "turn-fresh";
-          socket.send(JSON.stringify({
-            is_final: forFreshTurn,
-            speech_final: forFreshTurn,
-            channel: { alternatives: [{ transcript: forFreshTurn ? "fresh confirmed text" : "stale interim", confidence: 0.9 }] },
-          }));
-          return;
-        }
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const errors: SttErrorPacket[] = [];
-    bus.on("stt.result", (pkt) => { finals.push(pkt as SttResultPacket); });
-    bus.on("stt.error", (pkt) => { errors.push(pkt as SttErrorPacket); });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      provider_finalize_timeout_ms: 10,
-    });
-
-    lastAudioContext = "turn-stale";
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-stale", timestampMs: Date.now(), audio: new Uint8Array(640) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    let confirm = false;
+    const { server, plugin, finals, errors, sendAudio } = await startStt(
+      {
+        audio: (socket) => {
+          const text = confirm ? "fresh confirmed text" : "stale interim";
+          socket.send(transcript(text, 0.9, { is_final: confirm, speech_final: confirm }));
+        },
+      },
+      { provider_finalize_timeout_ms: 10 },
+    );
+    sendAudio("turn-stale");
+    await delay(20);
     plugin.forceFinalize("turn-stale");
     await waitFor(errors);
 
     expect(errors).toHaveLength(1);
-    expect(connections).toHaveLength(1);
-    expect(connections[0]?.readyState).toBe(connections[0]?.OPEN);
+    expect(server.sockets).toHaveLength(1);
+    expect(server.sockets[0]?.readyState).toBe(server.sockets[0]?.OPEN);
 
-    lastAudioContext = "turn-fresh";
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-fresh", timestampMs: Date.now(), audio: new Uint8Array(640) });
+    confirm = true;
+    sendAudio("turn-fresh");
     await waitFor(finals);
 
-    expect(connections).toHaveLength(1);
+    expect(server.sockets).toHaveLength(1);
     expect(finals).toEqual([
       expect.objectContaining({ contextId: "turn-fresh", text: "fresh confirmed text" }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("reconnects only after consecutive unconfirmed Finalize timeouts", async () => {
-    const connections: WebSocket[] = [];
-    const endpointUrl = await createLocalServer((socket) => {
-      connections.push(socket);
-      const connIndex = connections.length;
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          if (connIndex >= 2) {
-            socket.send(JSON.stringify({
-              is_final: true,
-              speech_final: true,
-              channel: { alternatives: [{ transcript: "fresh confirmed text", confidence: 0.9 }] },
-            }));
-          } else {
-            socket.send(JSON.stringify({
-              is_final: false,
-              speech_final: false,
-              channel: { alternatives: [{ transcript: "wedged interim", confidence: 0.8 }] },
-            }));
-          }
-          return;
-        }
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const errors: SttErrorPacket[] = [];
-    bus.on("stt.result", (pkt) => { finals.push(pkt as SttResultPacket); });
-    bus.on("stt.error", (pkt) => { errors.push(pkt as SttErrorPacket); });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      provider_finalize_timeout_ms: 10,
-      finalize_reset_threshold: 2,
-    });
-
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-1", timestampMs: Date.now(), audio: new Uint8Array(640) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const { server, plugin, finals, errors, sendAudio } = await startStt(
+      {
+        audio: (socket, connection) => {
+          const confirm = connection > 1;
+          const text = confirm ? "fresh confirmed text" : "wedged interim";
+          socket.send(transcript(text, 0.9, { is_final: confirm, speech_final: confirm }));
+        },
+      },
+      { provider_finalize_timeout_ms: 10, finalize_reset_threshold: 2 },
+    );
+    sendAudio("turn-1");
+    await delay(20);
     plugin.forceFinalize("turn-1");
-    await waitFor(errors, 1);
-    expect(connections).toHaveLength(1);
+    await waitFor(errors);
+    expect(server.sockets).toHaveLength(1);
 
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-2", timestampMs: Date.now(), audio: new Uint8Array(640) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    sendAudio("turn-2");
+    await delay(20);
     plugin.forceFinalize("turn-2");
     await waitFor(errors, 2);
-    await waitFor(connections, 2);
+    await waitFor(server.sockets, 2);
+    expect(server.sockets[0]?.readyState).toBe(server.sockets[0]?.CLOSED);
 
-    expect(connections[0]?.readyState).toBe(connections[0]?.CLOSED);
-
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-fresh", timestampMs: Date.now(), audio: new Uint8Array(640) });
+    sendAudio("turn-fresh");
     await waitFor(finals);
     expect(finals).toEqual([
       expect.objectContaining({ contextId: "turn-fresh", text: "fresh confirmed text" }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("clears the consecutive-timeout counter across a real socket reconnect", async () => {
-    const connections: WebSocket[] = [];
-    const endpointUrl = await createLocalServer((socket) => {
-      connections.push(socket);
-      socket.on("message", (_data, isBinary) => {
-        if (!isBinary) return;
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: false,
-          channel: { alternatives: [{ transcript: "unconfirmed", confidence: 0.8 }] },
-        }));
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const timeoutErrors: SttErrorPacket[] = [];
-    bus.on("stt.error", (pkt) => {
-      const p = pkt as SttErrorPacket;
-      if (String((p.cause as Error | undefined)?.message ?? "").includes("Finalize timed out")) {
-        timeoutErrors.push(p);
-      }
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      provider_finalize_timeout_ms: 10,
-      finalize_reset_threshold: 2,
-    });
-
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-before-reconnect", timestampMs: Date.now(), audio: new Uint8Array(640) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const { server, plugin, errors, sendAudio } = await startStt(
+      { audio: (socket) => socket.send(transcript("unconfirmed", 0.8)) },
+      { provider_finalize_timeout_ms: 10, finalize_reset_threshold: 2 },
+    );
+    sendAudio("turn-before-reconnect");
+    await delay(20);
     plugin.forceFinalize("turn-before-reconnect");
-    await waitFor(timeoutErrors, 1);
-    expect(connections).toHaveLength(1);
+    await waitUntil(() => finalizeTimeouts(errors).length >= 1, 50);
+    expect(server.sockets).toHaveLength(1);
 
-    connections[0]!.close(1011, "NET-0000");
-    await waitFor(connections, 2);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    server.sockets[0]!.close(1011, "NET-0000");
+    await waitFor(server.sockets, 2);
+    await delay(50);
 
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-after-reconnect", timestampMs: Date.now(), audio: new Uint8Array(640) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    sendAudio("turn-after-reconnect");
+    await delay(20);
     plugin.forceFinalize("turn-after-reconnect");
-    await waitFor(timeoutErrors, 2);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await waitUntil(() => finalizeTimeouts(errors).length >= 2, 50);
+    await delay(60);
 
-    expect(connections).toHaveLength(2);
-    expect(connections[1]?.readyState).toBe(connections[1]?.OPEN);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(server.sockets).toHaveLength(2);
+    expect(server.sockets[1]?.readyState).toBe(server.sockets[1]?.OPEN);
   });
 
   it("completes a timed-out turn from buffered text when finalize_timeout_fallback is on", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (_data, isBinary) => {
-        if (!isBinary) return;
-        socket.send(JSON.stringify({
-          is_final: true,
-          speech_final: false,
-          channel: { alternatives: [{ transcript: "buffered text", confidence: 0.82 }] },
-        }));
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const errors: SttErrorPacket[] = [];
-    bus.on("stt.result", (pkt) => { finals.push(pkt as SttResultPacket); });
-    bus.on("stt.error", (pkt) => { errors.push(pkt as SttErrorPacket); });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      emit_eos_on_final: false,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 10,
-      finalize_timeout_fallback: true,
-    });
-
-    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-timeout-fallback", timestampMs: Date.now(), audio: new Uint8Array(640) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const { plugin, finals, errors, sendAudio } = await startStt(
+      { audio: (socket) => socket.send(transcript("buffered text", 0.82)) },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 10, finalize_timeout_fallback: true },
+    );
+    sendAudio("turn-timeout-fallback");
+    await delay(20);
     plugin.forceFinalize("turn-timeout-fallback");
     await waitFor(finals);
 
     expect(finals).toEqual([
       expect.objectContaining({ kind: "stt.result", contextId: "turn-timeout-fallback", text: "buffered text" }),
     ]);
-    expect(
-      errors.filter((e) => String((e.cause as Error | undefined)?.message ?? "").includes("Finalize timed out")),
-    ).toHaveLength(0);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(finalizeTimeouts(errors)).toHaveLength(0);
   });
 
   it("ignores the next late provider final after timeout-fallback promotion (ignoreNext dedupe)", async () => {
-    let finalizeSeen = false;
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) {
-          socket.send(JSON.stringify({
-            is_final: false,
-            speech_final: false,
-            channel: { alternatives: [{ transcript: "interim only buffer", confidence: 0.8 }] },
-          }));
-          return;
-        }
-        const msg = JSON.parse(data.toString()) as { type?: string };
-        if (msg.type !== "Finalize") return;
-        finalizeSeen = true;
-        setTimeout(() => {
-          socket.send(JSON.stringify({
-            is_final: true,
-            speech_final: false,
-            from_finalize: true,
-            channel: { alternatives: [{ transcript: "late provider final", confidence: 0.99 }] },
-          }));
-        }, 50);
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    bus.on("stt.result", (pkt) => {
-      finals.push(pkt as SttResultPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      emit_eos_on_final: true,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 15,
-      finalize_timeout_fallback: true,
-    });
-
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-ignore-next",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const { server, plugin, finals, sendAudio } = await startStt(
+      {
+        audio: (socket) => socket.send(transcript("interim only buffer", 0.8, { is_final: false })),
+        control: onFinalize((socket) => {
+          setTimeout(() => socket.send(transcript("late provider final", 0.99, { from_finalize: true })), 50);
+        }),
+      },
+      { finalize_on_speech_final: false, provider_finalize_timeout_ms: 15, finalize_timeout_fallback: true },
+    );
+    sendAudio("turn-ignore-next");
+    await delay(20);
     plugin.forceFinalize("turn-ignore-next");
     await waitFor(finals);
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await delay(80);
 
-    expect(finalizeSeen).toBe(true);
+    expect(server.control).toContainEqual({ type: "Finalize" });
     expect(finals).toEqual([
-      expect.objectContaining({
-        kind: "stt.result",
-        contextId: "turn-ignore-next",
-        text: "interim only buffer",
-      }),
+      expect.objectContaining({ kind: "stt.result", contextId: "turn-ignore-next", text: "interim only buffer" }),
     ]);
-    expect(finals.some((f) => f.text === "late provider final")).toBe(false);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("discards a silence-only timed-out turn when finalize_timeout_fallback has no buffered text", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", () => {
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const finals: SttResultPacket[] = [];
-    const errors: SttErrorPacket[] = [];
-    const metrics: ConversationMetricPacket[] = [];
-    bus.on("stt.result", (pkt) => {
-      finals.push(pkt as SttResultPacket);
-    });
-    bus.on("stt.error", (pkt) => {
-      errors.push(pkt as SttErrorPacket);
-    });
-    bus.on("metric.conversation", (pkt) => {
-      metrics.push(pkt as ConversationMetricPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      emit_eos_on_final: false,
-      finalize_on_speech_final: false,
-      provider_finalize_timeout_ms: 10,
-      finalize_timeout_fallback: true,
-    });
-
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-empty-discard",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(640),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    const { plugin, finals, errors, metrics, sendAudio } = await startStt(
+      {},
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 10, finalize_timeout_fallback: true },
+    );
+    sendAudio("turn-empty-discard");
+    await delay(15);
     plugin.forceFinalize("turn-empty-discard");
     await waitFor(metrics, 2);
 
     expect(finals).toHaveLength(0);
-    expect(
-      errors.filter((e) => String((e.cause as Error | undefined)?.message ?? "").includes("Finalize timed out")),
-    ).toHaveLength(0);
-    expect(metrics).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        name: "stt_provider_finalize_timeout_empty_discard",
-        contextId: "turn-empty-discard",
-      }),
-    ]));
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(finalizeTimeouts(errors)).toHaveLength(0);
+    expect(metrics).toContainEqual(expect.objectContaining({
+      name: "stt_provider_finalize_timeout_empty_discard",
+      contextId: "turn-empty-discard",
+    }));
   });
 
   it("emits stt.error for odd-length PCM16 without throwing into the bus pump", async () => {
-    const receivedAudio: Buffer[] = [];
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.on("message", (data, isBinary) => {
-        if (isBinary) receivedAudio.push(data as Buffer);
-      });
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    const errors: SttErrorPacket[] = [];
-    bus.on("stt.error", (pkt) => {
-      errors.push(pkt as SttErrorPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-bad-pcm",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3]),
-    });
+    const { server, errors, sendAudio } = await startStt();
+    sendAudio("turn-bad-pcm", new Uint8Array([1, 2, 3]));
     await waitFor(errors);
 
     expect(errors).toEqual([
@@ -1481,314 +598,98 @@ describe("DeepgramSTTPlugin", () => {
         kind: "stt.error",
         contextId: "turn-bad-pcm",
         component: "stt",
-        cause: expect.objectContaining({
-          message: expect.stringMatching(/even number of bytes/i),
-        }),
+        cause: expect.objectContaining({ message: expect.stringMatching(/even number of bytes/i) }),
       }),
     ]);
-    expect(receivedAudio).toEqual([]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(server.audio).toEqual([]);
   });
 });
 
 describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
+  const speechStarted: ProviderScript = {
+    connect: (socket) => socket.send(JSON.stringify({ type: "SpeechStarted", channel: [0, 1], timestamp: 0.42 })),
+  };
+
   it("emits vad.speech_started for the current context when the provider sends SpeechStarted", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.send(JSON.stringify({ type: "SpeechStarted", channel: [0, 1], timestamp: 0.42 }));
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const speechStarts: Array<{ contextId: string; confidence: number }> = [];
-    bus.on("vad.speech_started", (pkt) => {
-      speechStarts.push(pkt as unknown as { contextId: string; confidence: number });
-    });
-
-    const plugin = new DeepgramSTTPlugin();
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      vad_events: true,
-    });
-    bus.push(Route.Main, { kind: "turn.change", contextId: "turn-1", timestampMs: Date.now() });
+    const { bus, speechStarts } = await startStt(speechStarted, { vad_events: true });
+    pushPacket(bus, "turn.change", "turn-1");
     await waitFor(speechStarts);
-    await plugin.close();
-    bus.stop();
-    await started;
 
-    expect(speechStarts.length).toBeGreaterThanOrEqual(1);
     expect(speechStarts[0]!.confidence).toBe(1);
   });
 
   it("does not emit vad.speech_started by default (opt-in for VAD-less deployments)", async () => {
-    const endpointUrl = await createLocalServer((socket) => {
-      socket.send(JSON.stringify({ type: "SpeechStarted", channel: [0, 1], timestamp: 0.42 }));
-    });
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const speechStarts: unknown[] = [];
-    bus.on("vad.speech_started", (pkt) => {
-      speechStarts.push(pkt);
-    });
-
-    const plugin = new DeepgramSTTPlugin();
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    await plugin.close();
-    bus.stop();
-    await started;
+    const { speechStarts, stop } = await startStt(speechStarted);
+    await delay(150);
+    await stop();
 
     expect(speechStarts).toHaveLength(0);
   });
+});
 
-  it("passes keyterm config as repeatable query params (nova-3 keyterm prompting)", async () => {
-    const connectionUrls: string[] = [];
-    const server = await new Promise<WebSocketServer>((resolve) => {
-      let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
-    });
-    servers.push(server);
-    server.on("connection", (_socket, req) => {
-      connectionUrls.push(req.url ?? "");
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-    const endpointUrl = `ws://127.0.0.1:${address.port}/listen`;
+describe("DeepgramSTTPlugin listen URL", () => {
+  it.each<[string, Record<string, unknown>, string[], string[]]>([
+    [
+      "passes keyterm config as repeatable query params (nova-3 keyterm prompting)",
+      { keyterm: ["Syrinx", "Kuralle Suite"] },
+      ["keyterm=Syrinx", "keyterm=Kuralle+Suite"],
+      [],
+    ],
+    [
+      "defaults encoding/channels/no_delay and omits keyterm when not configured",
+      {},
+      ["encoding=linear16", "channels=1", "no_delay=true"],
+      ["keyterm="],
+    ],
+    [
+      "lets encoding/channels/no_delay be overridden",
+      { sample_rate: 8000, encoding: "mulaw", channels: 2, no_delay: false },
+      ["encoding=mulaw", "channels=2", "no_delay=false"],
+      [],
+    ],
+    [
+      "merges query_params",
+      { query_params: { punctuate: true, diarize: "true", numerals: false, tag: ["voice", "prod"] } },
+      ["punctuate=true", "diarize=true", "numerals=false", "tag=voice", "tag=prod"],
+      [],
+    ],
+  ])("%s", async (_name, config, present, absent) => {
+    const { server } = await startStt({}, config);
+    await waitFor(server.urls);
 
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      keyterm: ["Syrinx", "Kuralle Suite"],
-    });
-    await waitFor(connectionUrls);
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    const url = connectionUrls[0]!;
-    expect(url).toContain("keyterm=Syrinx");
-    expect(url).toContain("keyterm=Kuralle+Suite");
-  });
-
-  it("omits keyterm from the URL when not configured", async () => {
-    const connectionUrls: string[] = [];
-    const server = await new Promise<WebSocketServer>((resolve) => {
-      let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
-    });
-    servers.push(server);
-    server.on("connection", (_socket, req) => {
-      connectionUrls.push(req.url ?? "");
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-    const endpointUrl = `ws://127.0.0.1:${address.port}/listen`;
-
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    await waitFor(connectionUrls);
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    expect(connectionUrls[0]!).not.toContain("keyterm=");
+    for (const param of present) expect(server.urls[0]).toContain(param);
+    for (const param of absent) expect(server.urls[0]).not.toContain(param);
   });
 
   it("reconfigure replaces keyterms + endpointing + hard language and reconnects with the new URL", async () => {
-    const connectionUrls: string[] = [];
-    const server = await new Promise<WebSocketServer>((resolve) => {
-      let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
-    });
-    servers.push(server);
-    server.on("connection", (_socket, req) => {
-      connectionUrls.push(req.url ?? "");
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-    const endpointUrl = `ws://127.0.0.1:${address.port}/listen`;
-
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      language: "en-US",
-      keyterm: ["Syrinx"],
-      endpointing: 300,
-    });
-    await waitFor(connectionUrls, 1);
-    expect(connectionUrls[0]!).toContain("keyterm=Syrinx");
-    expect(connectionUrls[0]!).toContain("endpointing=300");
-    expect(connectionUrls[0]!).toContain("language=en-US");
+    const { server, plugin } = await startStt({}, { language: "en-US", keyterm: ["Syrinx"], endpointing: 300 });
+    await waitFor(server.urls);
+    expect(server.urls[0]).toContain("keyterm=Syrinx");
+    expect(server.urls[0]).toContain("endpointing=300");
+    expect(server.urls[0]).toContain("language=en-US");
 
     expect(plugin.sttReconfigure).toBe(plugin);
     plugin.reconfigure({ keyterms: ["account number"], endpointingMs: 120, language: "es-ES" });
-    await waitFor(connectionUrls, 2);
+    await waitFor(server.urls, 2);
 
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    const reconnected = connectionUrls[1]!;
-    expect(reconnected).toContain("keyterm=account+number");
-    expect(reconnected).toContain("endpointing=120");
-    expect(reconnected).toContain("language=es-ES");
-    expect(reconnected).not.toContain("keyterm=Syrinx");
-    expect(reconnected).not.toContain("language=en-US");
+    expect(server.urls[1]).toContain("keyterm=account+number");
+    expect(server.urls[1]).toContain("endpointing=120");
+    expect(server.urls[1]).toContain("language=es-ES");
+    expect(server.urls[1]).not.toContain("keyterm=Syrinx");
+    expect(server.urls[1]).not.toContain("language=en-US");
   });
 
   it("reconfigure ignores Flux-only fields and does not reconnect or corrupt the Nova URL", async () => {
-    const connectionUrls: string[] = [];
-    const server = await new Promise<WebSocketServer>((resolve) => {
-      let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
-    });
-    servers.push(server);
-    server.on("connection", (_socket, req) => {
-      connectionUrls.push(req.url ?? "");
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-    const endpointUrl = `ws://127.0.0.1:${address.port}/listen`;
-
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      keyterm: ["Syrinx"],
-      endpointing: 300,
-    });
-    await waitFor(connectionUrls, 1);
-
+    const { server, plugin, stop } = await startStt({}, { keyterm: ["Syrinx"], endpointing: 300 });
+    await waitFor(server.urls);
     plugin.reconfigure({ eotThreshold: 0.95, eagerEotThreshold: 0.4, eotTimeoutMs: 2000, contextText: "noop" });
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await delay(80);
+    await stop();
 
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    expect(connectionUrls).toHaveLength(1);
-    const url = connectionUrls[0]!;
-    expect(url).toContain("keyterm=Syrinx");
-    expect(url).toContain("endpointing=300");
-    expect(url).not.toContain("eot_threshold");
-    expect(url).not.toContain("eager_eot");
-  });
-
-  it("defaults encoding/channels/no_delay and lets them be overridden on the listen URL", async () => {
-    const connectionUrls: string[] = [];
-    const server = await new Promise<WebSocketServer>((resolve) => {
-      let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
-    });
-    servers.push(server);
-    server.on("connection", (_socket, req) => {
-      connectionUrls.push(req.url ?? "");
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-    const endpointUrl = `ws://127.0.0.1:${address.port}/listen`;
-
-    const busDefault = new PipelineBusImpl();
-    const startedDefault = startBus(busDefault);
-    const pluginDefault = new DeepgramSTTPlugin();
-    await pluginDefault.initialize(busDefault, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-    });
-    await waitFor(connectionUrls, 1);
-    await pluginDefault.close();
-    busDefault.stop();
-    await startedDefault;
-
-    expect(connectionUrls[0]!).toContain("encoding=linear16");
-    expect(connectionUrls[0]!).toContain("channels=1");
-    expect(connectionUrls[0]!).toContain("no_delay=true");
-
-    const busOverride = new PipelineBusImpl();
-    const startedOverride = startBus(busOverride);
-    const pluginOverride = new DeepgramSTTPlugin();
-    await pluginOverride.initialize(busOverride, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 8000,
-      encoding: "mulaw",
-      channels: 2,
-      no_delay: false,
-    });
-    await waitFor(connectionUrls, 2);
-    await pluginOverride.close();
-    busOverride.stop();
-    await startedOverride;
-
-    const overridden = connectionUrls[1]!;
-    expect(overridden).toContain("encoding=mulaw");
-    expect(overridden).toContain("channels=2");
-    expect(overridden).toContain("no_delay=false");
-  });
-
-  it("merges query_params into the Deepgram listen URL", async () => {
-    const connectionUrls: string[] = [];
-    const server = await new Promise<WebSocketServer>((resolve) => {
-      let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
-    });
-    servers.push(server);
-    server.on("connection", (_socket, req) => {
-      connectionUrls.push(req.url ?? "");
-    });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-    const endpointUrl = `ws://127.0.0.1:${address.port}/listen`;
-
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new DeepgramSTTPlugin();
-    await plugin.initialize(bus, {
-      api_key: "test",
-      endpoint_url: endpointUrl,
-      sample_rate: 16000,
-      query_params: {
-        punctuate: true,
-        diarize: "true",
-        numerals: false,
-        tag: ["voice", "prod"],
-      },
-    });
-    await waitFor(connectionUrls);
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    const url = connectionUrls[0]!;
-    expect(url).toContain("punctuate=true");
-    expect(url).toContain("diarize=true");
-    expect(url).toContain("numerals=false");
-    expect(url).toContain("tag=voice");
-    expect(url).toContain("tag=prod");
+    expect(server.urls).toHaveLength(1);
+    expect(server.urls[0]).toContain("keyterm=Syrinx");
+    expect(server.urls[0]).toContain("endpointing=300");
+    expect(server.urls[0]).not.toContain("eot_threshold");
+    expect(server.urls[0]).not.toContain("eager_eot");
   });
 });

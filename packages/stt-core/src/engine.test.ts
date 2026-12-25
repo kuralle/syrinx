@@ -7,20 +7,15 @@ import type { SttEvent, SttWireProtocol, Transport } from "./types.js";
 class FakeProtocol implements SttWireProtocol {
   ready = true;
   finalized: string[] = [];
-  closed = false;
-  encodeAudioImpl?: (audio: Uint8Array) => SocketData[];
-  onOpenFrames: SocketData[] = [];
-  reconfigureFrames: SocketData[] = [];
-  host: { emit: (e: SttEvent) => void; reset: () => void } | null = null;
   finalizeSent: string[] = [];
-  attached = false;
+  host: { emit: (e: SttEvent) => void; reset: () => void } | null = null;
+  encodeAudio = (audio: Uint8Array): readonly SocketData[] => [audio];
 
   isReady(): boolean {
     return this.ready;
   }
 
   attach(host: { emit: (e: SttEvent) => void; reset: () => void }): void {
-    this.attached = true;
     this.host = host;
   }
 
@@ -30,99 +25,22 @@ class FakeProtocol implements SttWireProtocol {
 
   encodeFinalize(contextId: string): SocketData[] {
     this.finalized.push(contextId);
-    return [JSON.stringify({ op: "finalize", contextId })];
+    return [finalizeFrame(contextId)];
   }
 
   encodeClose(): SocketData[] {
-    this.closed = true;
     return [JSON.stringify({ op: "close" })];
   }
 
-  encodeAudio?(audio: Uint8Array): readonly SocketData[] {
-    if (this.encodeAudioImpl) return this.encodeAudioImpl(audio);
-    return [audio];
-  }
-
-  onOpen(): readonly SocketData[] {
-    return this.onOpenFrames;
-  }
-
-  encodeReconfigure(): readonly SocketData[] {
-    return this.reconfigureFrames;
-  }
-
   decode(data: SocketData): SttEvent[] {
-    if (typeof data !== "string") return [];
-    const m = JSON.parse(data) as {
-      t?: string;
-      text?: string;
-      contextId?: string;
-      confidence?: number;
-      audioSeconds?: number;
-      speechFinal?: boolean;
-      wordTimings?: unknown;
-      msg?: string;
-    };
-    switch (m.t) {
-      case "interim":
-        return [
-          {
-            type: "interim",
-            contextId: m.contextId ?? "",
-            text: m.text ?? "",
-          },
-        ];
-      case "final":
-        return [
-          {
-            type: "final",
-            contextId: m.contextId ?? "",
-            text: m.text ?? "",
-            confidence: m.confidence,
-            audioSeconds: m.audioSeconds,
-            speechFinal: m.speechFinal,
-          },
-        ];
-      case "speech_started":
-        return [{ type: "speech_started", contextId: m.contextId }];
-      case "partial":
-        return [
-          {
-            type: "partial",
-            contextId: m.contextId,
-            text: m.text ?? "",
-            wordTimings: m.wordTimings,
-          },
-        ];
-      case "eos_interim":
-        return [{ type: "eos_interim", contextId: m.contextId, text: m.text ?? "" }];
-      case "eos_retracted":
-        return [{ type: "eos_retracted", contextId: m.contextId }];
-      case "turn_complete":
-        return [
-          {
-            type: "turn_complete",
-            contextId: m.contextId,
-            text: m.text ?? "",
-          },
-        ];
-      case "err":
-        return [{ type: "error", contextId: m.contextId, error: new Error(m.msg ?? "err") }];
-      case "boom":
-        throw new Error("decode failure");
-      default:
-        return [];
-    }
+    const message = JSON.parse(data as string) as SttEvent | { type: "handshake" } | { type: "boom" };
+    if (message.type === "boom") throw new Error("decode failure");
+    return message.type === "handshake" ? [] : [message];
   }
 }
 
 function harness(
-  opts: {
-    emitEosOnFinal?: boolean;
-    protocol?: FakeProtocol;
-    sampleRateHz?: number;
-    ensureReady?: () => Promise<void>;
-  } = {},
+  opts: { emitEosOnFinal?: boolean; protocol?: FakeProtocol; ensureReady?: () => Promise<void> } = {},
 ) {
   const sent: SocketData[] = [];
   const pushed: Array<{ route: Route; packet: Record<string, unknown> }> = [];
@@ -149,32 +67,46 @@ function harness(
     provider: { name: "fake", model: "stt" },
     emitEosOnFinal: opts.emitEosOnFinal ?? true,
     language: "en",
-    format:
-      opts.sampleRateHz !== undefined
-        ? { encoding: "pcm_s16le", sampleRateHz: opts.sampleRateHz, channels: 1 }
-        : { encoding: "pcm_s16le", sampleRateHz: 16000, channels: 1 },
+    format: { encoding: "pcm_s16le", sampleRateHz: 16000, channels: 1 },
     now: () => 1000,
   });
   const byKind = (kind: string) => pushed.filter((p) => p.packet["kind"] === kind).map((p) => p.packet);
+  const receive = (type: string, fields: Record<string, unknown> = {}): void =>
+    engine.onMessage(JSON.stringify({ type, ...fields }), false);
   return {
     engine,
     sent,
     protocol,
+    receive,
+    receiveFinal: (contextId: string, text: string, fields: Record<string, unknown> = {}): void =>
+      receive("final", { contextId, text, ...fields }),
     resetCount: () => resetCount,
     setTransportReady: (v: boolean) => {
       transportReady = v;
     },
-    interim: () => byKind("stt.interim"),
-    partial: () => byKind("stt.partial"),
+    byKind,
     results: () => byKind("stt.result"),
     usage: () => byKind("usage.recorded"),
     eos: () => byKind("eos.turn_complete"),
-    eosInterim: () => byKind("eos.interim"),
-    eosRetracted: () => byKind("eos.retracted"),
-    speechStarted: () => byKind("vad.speech_started"),
     errors: () => byKind("stt.error"),
-    metrics: () => byKind("metric.conversation"),
   };
+}
+
+function usagePacket(contextId: string, audioSeconds: number): unknown {
+  return expect.objectContaining({
+    kind: "usage.recorded",
+    contextId,
+    stage: "stt",
+    provider: "fake",
+    model: "stt",
+    audioSeconds,
+  });
+}
+
+function notReadyProtocol(): FakeProtocol {
+  const protocol = new FakeProtocol();
+  protocol.ready = false;
+  return protocol;
 }
 
 function frame(n: number): Uint8Array {
@@ -201,24 +133,16 @@ describe("SttEngine", () => {
   it("emits stt.interim for an interim SttEvent", async () => {
     const h = harness();
     await h.engine.onAudio(new Uint8Array(4), "ctx-1");
-    h.engine.onMessage(JSON.stringify({ t: "interim", text: "hello", contextId: "ctx-1" }), false);
-    expect(h.interim()).toEqual([
-      expect.objectContaining({
-        kind: "stt.interim",
-        contextId: "ctx-1",
-        text: "hello",
-        timestampMs: 1000,
-      }),
+    h.receive("interim", { text: "hello", contextId: "ctx-1" });
+    expect(h.byKind("stt.interim")).toEqual([
+      expect.objectContaining({ kind: "stt.interim", contextId: "ctx-1", text: "hello", timestampMs: 1000 }),
     ]);
   });
 
   it("emits stt.result for a final SttEvent", async () => {
     const h = harness();
     await h.engine.onAudio(new Uint8Array(4), "ctx-2");
-    h.engine.onMessage(
-      JSON.stringify({ t: "final", text: "hello world", contextId: "ctx-2", confidence: 0.9 }),
-      false,
-    );
+    h.receiveFinal("ctx-2", "hello world", { confidence: 0.9 });
     expect(h.results()).toEqual([
       expect.objectContaining({
         kind: "stt.result",
@@ -234,214 +158,74 @@ describe("SttEngine", () => {
   it("emits usage.recorded with delta-billing across multi-segment finals (no double-count)", async () => {
     const h = harness({ emitEosOnFinal: false });
     await h.engine.onAudio(new Uint8Array(4), "ctx-bill");
+    h.receiveFinal("ctx-bill", "seg one", { audioSeconds: 1.2 });
+    h.receiveFinal("ctx-bill", "seg two", { audioSeconds: 2.0 });
+    h.receiveFinal("ctx-bill", "seg two again", { audioSeconds: 2.0 });
 
-    h.engine.onMessage(
-      JSON.stringify({
-        t: "final",
-        text: "seg one",
-        contextId: "ctx-bill",
-        audioSeconds: 1.2,
-      }),
-      false,
-    );
-    h.engine.onMessage(
-      JSON.stringify({
-        t: "final",
-        text: "seg two",
-        contextId: "ctx-bill",
-        audioSeconds: 2.0,
-      }),
-      false,
-    );
-    h.engine.onMessage(
-      JSON.stringify({
-        t: "final",
-        text: "seg two again",
-        contextId: "ctx-bill",
-        audioSeconds: 2.0,
-      }),
-      false,
-    );
-
-    expect(h.usage()).toEqual([
-      expect.objectContaining({
-        kind: "usage.recorded",
-        contextId: "ctx-bill",
-        stage: "stt",
-        provider: "fake",
-        model: "stt",
-        audioSeconds: 1.2,
-      }),
-      expect.objectContaining({
-        kind: "usage.recorded",
-        contextId: "ctx-bill",
-        stage: "stt",
-        provider: "fake",
-        model: "stt",
-        audioSeconds: 0.8,
-      }),
-    ]);
+    expect(h.usage()).toEqual([usagePacket("ctx-bill", 1.2), usagePacket("ctx-bill", 0.8)]);
   });
 
   it("bills by sent PCM bytes when final has no audioSeconds", async () => {
-    const h = harness({ emitEosOnFinal: false, sampleRateHz: 16000 });
+    const h = harness({ emitEosOnFinal: false });
     await h.engine.onAudio(new Uint8Array(640), "ctx-bytes");
-    h.engine.onMessage(
-      JSON.stringify({ t: "final", text: "hello", contextId: "ctx-bytes" }),
-      false,
-    );
-    expect(h.usage()).toEqual([
-      expect.objectContaining({
-        kind: "usage.recorded",
-        contextId: "ctx-bytes",
-        stage: "stt",
-        provider: "fake",
-        model: "stt",
-        audioSeconds: 0.02,
-      }),
-    ]);
+    h.receiveFinal("ctx-bytes", "hello");
+    expect(h.usage()).toEqual([usagePacket("ctx-bytes", 0.02)]);
   });
 
   it("duration-final advances the byte marker so a later no-duration final does not double-bill", async () => {
-    const h = harness({ emitEosOnFinal: false, sampleRateHz: 16000 });
+    const h = harness({ emitEosOnFinal: false });
     await h.engine.onAudio(new Uint8Array(640), "ctx-sync");
-    h.engine.onMessage(
-      JSON.stringify({
-        t: "final",
-        text: "with offset",
-        contextId: "ctx-sync",
-        audioSeconds: 1.25,
-      }),
-      false,
-    );
-    h.engine.onMessage(
-      JSON.stringify({ t: "final", text: "no offset", contextId: "ctx-sync" }),
-      false,
-    );
-    expect(h.usage()).toHaveLength(1);
-    expect(h.usage()[0]).toEqual(
-      expect.objectContaining({ audioSeconds: 1.25, contextId: "ctx-sync" }),
-    );
+    h.receiveFinal("ctx-sync", "with offset", { audioSeconds: 1.25 });
+    h.receiveFinal("ctx-sync", "no offset");
+    expect(h.usage()).toEqual([usagePacket("ctx-sync", 1.25)]);
 
     await h.engine.onAudio(new Uint8Array(320), "ctx-sync");
-    h.engine.onMessage(
-      JSON.stringify({ t: "final", text: "more", contextId: "ctx-sync" }),
-      false,
-    );
-    expect(h.usage()).toHaveLength(2);
-    expect(h.usage()[1]).toEqual(
-      expect.objectContaining({ audioSeconds: 0.01, contextId: "ctx-sync" }),
-    );
+    h.receiveFinal("ctx-sync", "more");
+    expect(h.usage()).toEqual([usagePacket("ctx-sync", 1.25), usagePacket("ctx-sync", 0.01)]);
   });
 
-  it("maps speech_started / partial / eos_interim / eos_retracted to bus packets", () => {
+  it.each([
+    ["speech_started", {}, "vad.speech_started", { confidence: 1, timestampMs: 1000 }],
+    ["partial", { text: "partial text", wordTimings: [{ word: "partial" }] }, "stt.partial", {}],
+    ["eos_interim", { text: "eager" }, "eos.interim", {}],
+    ["eos_retracted", {}, "eos.retracted", {}],
+  ])("maps %s to its bus packet", (type, fields, kind, added) => {
     const h = harness();
     h.engine.onTurnChange("ctx-ev");
-    h.engine.onMessage(JSON.stringify({ t: "speech_started", contextId: "ctx-ev" }), false);
-    h.engine.onMessage(
-      JSON.stringify({
-        t: "partial",
-        contextId: "ctx-ev",
-        text: "partial text",
-        wordTimings: [{ word: "partial" }],
-      }),
-      false,
-    );
-    h.engine.onMessage(
-      JSON.stringify({ t: "eos_interim", contextId: "ctx-ev", text: "eager" }),
-      false,
-    );
-    h.engine.onMessage(JSON.stringify({ t: "eos_retracted", contextId: "ctx-ev" }), false);
-
-    expect(h.speechStarted()).toEqual([
-      expect.objectContaining({
-        kind: "vad.speech_started",
-        contextId: "ctx-ev",
-        confidence: 1,
-        timestampMs: 1000,
-      }),
-    ]);
-    expect(h.partial()).toEqual([
-      expect.objectContaining({
-        kind: "stt.partial",
-        contextId: "ctx-ev",
-        text: "partial text",
-        wordTimings: [{ word: "partial" }],
-      }),
-    ]);
-    expect(h.eosInterim()).toEqual([
-      expect.objectContaining({ kind: "eos.interim", contextId: "ctx-ev", text: "eager" }),
-    ]);
-    expect(h.eosRetracted()).toEqual([
-      expect.objectContaining({ kind: "eos.retracted", contextId: "ctx-ev" }),
-    ]);
+    h.receive(type, { contextId: "ctx-ev", ...fields });
+    expect(h.byKind(kind)).toEqual([expect.objectContaining({ kind, contextId: "ctx-ev", ...fields, ...added })]);
   });
 
   it("uses encodeAudio for direct send and pending flush", async () => {
-    const protocol = new FakeProtocol();
-    protocol.ready = false;
-    protocol.encodeAudioImpl = (audio) => [
-      JSON.stringify({ op: "audio", n: audio.byteLength }),
-    ];
+    const protocol = notReadyProtocol();
+    protocol.encodeAudio = (audio) => [JSON.stringify({ op: "audio", n: audio.byteLength })];
     const h = harness({ protocol });
     await h.engine.onAudio(new Uint8Array(8), "ctx-enc");
     expect(h.sent).toHaveLength(0);
     protocol.ready = true;
     await h.engine.onAudio(new Uint8Array(4), "ctx-enc");
-    expect(h.sent).toEqual([
-      JSON.stringify({ op: "audio", n: 8 }),
-      JSON.stringify({ op: "audio", n: 4 }),
-    ]);
+    expect(h.sent).toEqual([JSON.stringify({ op: "audio", n: 8 }), JSON.stringify({ op: "audio", n: 4 })]);
   });
 
-  it("emitEosOnFinal gates eos.turn_complete", async () => {
-    const gated = harness({ emitEosOnFinal: false });
-    gated.engine.onMessage(
-      JSON.stringify({
-        t: "final",
-        text: "done",
-        contextId: "ctx-eos",
-        speechFinal: true,
-      }),
-      false,
-    );
-    expect(gated.eos()).toHaveLength(0);
-    expect(gated.results()).toHaveLength(1);
-
-    const open = harness({ emitEosOnFinal: true });
-    open.engine.onMessage(
-      JSON.stringify({
-        t: "final",
-        text: "done",
-        contextId: "ctx-eos",
-        speechFinal: true,
-      }),
-      false,
-    );
-    expect(open.eos()).toEqual([
-      expect.objectContaining({
-        kind: "eos.turn_complete",
-        contextId: "ctx-eos",
-        text: "done",
-      }),
-    ]);
-
-    const partial = harness({ emitEosOnFinal: true });
-    partial.engine.onMessage(
-      JSON.stringify({
-        t: "final",
-        text: "partial final",
-        contextId: "ctx-eos2",
-        speechFinal: false,
-      }),
-      false,
-    );
-    expect(partial.eos()).toHaveLength(0);
+  it.each([
+    ["withholds it when emitEosOnFinal is off", false, true, []],
+    [
+      "emits it on a speech-final result",
+      true,
+      true,
+      [expect.objectContaining({ kind: "eos.turn_complete", contextId: "ctx-eos", text: "done" })],
+    ],
+    ["withholds it on a segment final", true, false, []],
+  ])("eos.turn_complete: %s", (_name, emitEosOnFinal, speechFinal, eos) => {
+    const h = harness({ emitEosOnFinal });
+    h.receiveFinal("ctx-eos", "done", { speechFinal });
+    expect(h.eos()).toEqual(eos);
+    expect(h.results()).toHaveLength(1);
   });
 
   it("maps decode errors to stt.error", () => {
     const h = harness();
-    h.engine.onMessage(JSON.stringify({ t: "boom" }), false);
+    h.receive("boom");
     expect(h.errors()).toEqual([
       expect.objectContaining({
         kind: "stt.error",
@@ -451,39 +235,33 @@ describe("SttEngine", () => {
   });
 
   it("retires billing on turn completion/interrupt, not on turn.change (bills the finalize tail after rotation)", async () => {
-    const h = harness({ emitEosOnFinal: false, sampleRateHz: 16000 });
+    const h = harness({ emitEosOnFinal: false });
     await h.engine.onAudio(new Uint8Array(640), "ctx-a");
     h.engine.onTurnChange("ctx-b");
-    h.engine.onMessage(JSON.stringify({ t: "final", text: "a tail", contextId: "ctx-a" }), false);
+    h.receiveFinal("ctx-a", "a tail");
     expect(h.usage()).toEqual([expect.objectContaining({ contextId: "ctx-a", audioSeconds: 0.02 })]);
-    h.engine.onMessage(JSON.stringify({ t: "final", text: "b", contextId: "ctx-b" }), false);
+    h.receiveFinal("ctx-b", "b");
     expect(h.usage()).toHaveLength(1);
 
     await h.engine.onAudio(new Uint8Array(320), "ctx-c");
-    h.engine.onMessage(JSON.stringify({ t: "final", text: "c", contextId: "ctx-c", speechFinal: true }), false);
+    h.receiveFinal("ctx-c", "c", { speechFinal: true });
     expect(h.usage()).toHaveLength(2);
 
     await h.engine.onAudio(new Uint8Array(320), "ctx-d");
     h.engine.onInterrupt();
-    h.engine.onMessage(JSON.stringify({ t: "final", text: "gone", contextId: "ctx-d" }), false);
+    h.receiveFinal("ctx-d", "gone");
     expect(h.usage()).toHaveLength(2);
   });
 
   it("maps turn_complete to eos.turn_complete without stt.result or usage", async () => {
-    const h = harness({ emitEosOnFinal: true, sampleRateHz: 16000 });
+    const h = harness({ emitEosOnFinal: true });
     await h.engine.onAudio(new Uint8Array(640), "ctx-tc");
-    h.engine.onMessage(
-      JSON.stringify({ t: "final", text: "seg", contextId: "ctx-tc" }),
-      false,
-    );
+    h.receiveFinal("ctx-tc", "seg");
     expect(h.results()).toHaveLength(1);
     expect(h.usage()).toHaveLength(1);
     expect(h.eos()).toHaveLength(0);
 
-    h.engine.onMessage(
-      JSON.stringify({ t: "turn_complete", text: "seg combined", contextId: "ctx-tc" }),
-      false,
-    );
+    h.receive("turn_complete", { text: "seg combined", contextId: "ctx-tc" });
     expect(h.results()).toHaveLength(1);
     expect(h.usage()).toHaveLength(1);
     expect(h.eos()).toEqual([
@@ -498,8 +276,6 @@ describe("SttEngine", () => {
 
   it("attach injects host.emit through the same funnel as decode", () => {
     const h = harness({ emitEosOnFinal: true });
-    expect(h.protocol.attached).toBe(true);
-    expect(h.protocol.host).not.toBeNull();
     h.engine.onTurnChange("ctx-host");
     h.protocol.host!.emit({
       type: "final",
@@ -529,7 +305,7 @@ describe("SttEngine", () => {
     await h.engine.onFinalize("ctx-ofs");
     expect(h.protocol.finalized).toEqual(["ctx-ofs"]);
     expect(h.protocol.finalizeSent).toEqual(["ctx-ofs"]);
-    expect(h.sent).toContainEqual(JSON.stringify({ op: "finalize", contextId: "ctx-ofs" }));
+    expect(h.sent).toContainEqual(finalizeFrame("ctx-ofs"));
   });
 
   it("sends audio accepted before a finalize ahead of it when the transport becomes ready late", async () => {
@@ -553,8 +329,7 @@ describe("SttEngine", () => {
   });
 
   it("holds a finalize until pre-handshake audio drains, preserving the accepted order", async () => {
-    const protocol = new FakeProtocol();
-    protocol.ready = false;
+    const protocol = notReadyProtocol();
     const h = harness({ protocol });
     await h.engine.onAudio(frame(1), "ctx-pre");
     await h.engine.onFinalize("ctx-pre");
@@ -562,25 +337,24 @@ describe("SttEngine", () => {
     expect(h.sent).toHaveLength(0);
 
     protocol.ready = true;
-    h.engine.onMessage(JSON.stringify({ t: "handshake" }), false);
+    h.receive("handshake");
 
     expect(h.sent).toEqual([frame(1), finalizeFrame("ctx-pre"), frame(2)]);
     expect(protocol.finalizeSent).toEqual(["ctx-pre"]);
   });
 
   it("drops the oldest pre-handshake frame on overflow and reports it", async () => {
-    const protocol = new FakeProtocol();
-    protocol.ready = false;
+    const protocol = notReadyProtocol();
     const h = harness({ protocol });
     for (let i = 0; i < 257; i += 1) {
       await h.engine.onAudio(frame(i), "ctx-flood");
     }
-    expect(h.metrics()).toEqual([
+    expect(h.byKind("metric.conversation")).toEqual([
       expect.objectContaining({ name: "stt.pending_audio_dropped", value: "1", contextId: "ctx-flood" }),
     ]);
 
     protocol.ready = true;
-    h.engine.onMessage(JSON.stringify({ t: "handshake" }), false);
+    h.receive("handshake");
 
     expect(h.sent).toHaveLength(256);
     expect(h.sent[0]).toEqual(frame(1));
@@ -615,11 +389,8 @@ describe("SttEngine", () => {
 
   it("marks only speech-final results as turn-final", () => {
     const h = harness({ emitEosOnFinal: false });
-    h.engine.onMessage(JSON.stringify({ t: "final", text: "segment", contextId: "c" }), false);
-    h.engine.onMessage(
-      JSON.stringify({ t: "final", text: "done", contextId: "c", speechFinal: true }),
-      false,
-    );
+    h.receiveFinal("c", "segment");
+    h.receiveFinal("c", "done", { speechFinal: true });
     expect(h.results().map((r) => r["isTurnFinal"])).toEqual([false, true]);
   });
 

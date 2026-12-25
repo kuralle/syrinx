@@ -1,51 +1,18 @@
-// SPDX-License-Identifier: MIT
-//
-// Background audio for the outbound path: a looped ambient bed (which doubles
-// as telephony comfort noise between turns), an optional "thinking" loop keyed
-// off the G3 tool-call cues, one-shot backchannel cues, and ducking under speech.
-//
-// Syrinx wires (Twilio media stream, browser jitter buffer) are single ORDERED
-// streams — unlike LiveKit's WebRTC rooms there is no client-side track mixing
-// — so background audio is mixed server-side into the one stream: `mix()` layers
-// the bed under every TTS chunk (ducked), and `idleFrame()` produces bed-only
-// frames for the gaps between turns. Source playback positions are shared
-// between the two so the bed is seamless across turn boundaries.
-//
-// Runtime-neutral: no Node imports — runs on workerd (edge hosts) as-is.
-// Prior art: Pipecat SoundfileMixer (transport-level mix + volume + loop),
-// LiveKit BackgroundAudioPlayer (ambient/thinking split, state-keyed thinking).
-
 import type { InteractionBackchannelPacket, VoiceAgentSession } from "@kuralle-syrinx/core";
 import { Route } from "@kuralle-syrinx/core";
 import { pcm16BytesToSamples, pcm16SamplesToBytes, resamplePcm16 } from "@kuralle-syrinx/core/audio";
 
 export interface BackgroundAudioSource {
-  /** Mono PCM16 samples. Must be loop-clean if it will loop audibly. */
   readonly pcm: Int16Array;
   readonly sampleRateHz: number;
-  /** Linear gain 0..1 applied to this source. */
   readonly gain?: number;
 }
 
 export interface BackgroundAudioConfig {
-  /** Looped continuously: under speech (ducked) and alone between turns. */
   readonly ambient?: BackgroundAudioSource;
-  /** Looped while `setThinking(true)` — the audible face of a pending tool call. */
   readonly thinking?: BackgroundAudioSource;
-  /** Pre-cached one-shot backchannel cues keyed by cue id (IP-C3). */
   readonly cues?: Readonly<Record<string, BackgroundAudioSource>>;
-  /**
-   * Extra multiplier on background sources while assistant speech is being
-   * mixed, so the bed never muddies the voice. 1 disables ducking. @default 0.5
-   */
   readonly duckWhileSpeaking?: number;
-  /**
-   * Equal-power fade applied where the bed would otherwise hard-cut: the
-   * ambient's very first samples, and each thinking episode's start and stop.
-   * An abrupt full-volume onset is the harshest moment a caller hears from a
-   * wait — the fade is what makes an episode feel placed rather than switched.
-   * 0 disables. @default 250
-   */
   readonly fadeMs?: number;
 }
 
@@ -59,9 +26,7 @@ const CUE_THINKING_DUCK = 0.25;
 interface LoopedSource {
   readonly original: BackgroundAudioSource;
   readonly gain: number;
-  /** Resampled variants cached per wire rate. */
   readonly byRate: Map<number, Int16Array>;
-  /** Playback position in samples at the current wire rate. */
   position: number;
   positionRateHz: number;
 }
@@ -110,10 +75,6 @@ function samplesAtRate(
   return samples;
 }
 
-/**
- * Add samples of `source` (scaled by `scale`, optionally shaped per-sample by
- * `envelope(i)`) into `target`, advancing the loop.
- */
 function addLooped(
   target: Float64Array,
   source: LoopedSource,
@@ -149,13 +110,11 @@ function addOneShot(target: Float64Array, source: OneShotSource, rateHz: number)
   return pos >= samples.length;
 }
 
-/** Equal-power fade-in gain for sample `n` of a `total`-sample ramp (1 past the ramp). */
 function fadeInGain(n: number, total: number): number {
   if (total <= 0 || n >= total) return 1;
   return Math.sin((n / total) * (Math.PI / 2));
 }
 
-/** Equal-power fade-out gain for sample `n` of a `total`-sample ramp (0 past the ramp). */
 function fadeOutGain(n: number, total: number): number {
   if (total <= 0 || n >= total) return 0;
   return Math.cos((n / total) * (Math.PI / 2));
@@ -203,7 +162,6 @@ export class BackgroundAudioMixer {
     return nowMs < this.speakingUntilMs;
   }
 
-  /** Queue a one-shot backchannel cue by id. Returns false when the cue is unknown. */
   queueCue(cueId: string): boolean {
     const source = this.cueCatalog.get(cueId);
     if (!source) return false;
@@ -211,7 +169,6 @@ export class BackgroundAudioMixer {
     return true;
   }
 
-  /** G3 cue wiring: started/delayed → true, complete/failed → false. */
   setThinking(on: boolean): void {
     if (on) {
       if (this.thinkingState === "on") return;

@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import { resolveMediaRoutePlan } from "./media-plan.js";
 import type { AudioProcessor } from "./media-plane.js";
-import type { AudioFormat, SpeechToTextAudioPacket, TextToSpeechAudioPacket, VoicePacket } from "./packets.js";
-import { Route } from "./pipeline-bus.js";
+import type { AudioFormat } from "./packets.js";
 import type { VoicePlugin } from "./plugin-contract.js";
 import { VoiceAgentSession, type VoiceAgentSessionConfig } from "./voice-agent-session.js";
+import { collectPackets, pushPacket } from "./testing.js";
 
 const MULAW: AudioFormat = { encoding: "mulaw", sampleRateHz: 8_000, channels: 1 };
 const ALAW: AudioFormat = { encoding: "alaw", sampleRateHz: 8_000, channels: 1 };
@@ -110,23 +110,14 @@ describe("VoiceAgentSession.negotiateMediaRoute", () => {
     session.registerPlugin("tts", speaks("supportedOutputFormats"));
     await session.start();
     session.negotiateMediaRoute({ input: MULAW, output: MULAW });
-    const spoken: TextToSpeechAudioPacket[] = [];
-    session.bus.on("tts.audio", (pkt) => {
-      spoken.push(pkt as TextToSpeechAudioPacket);
-    });
-    const interrupted: VoicePacket[] = [];
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupted.push(pkt);
-    });
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn",
-      timestampMs: Date.now(),
+    const spoken = collectPackets(session.bus, "tts.audio");
+    const interrupted = collectPackets(session.bus, "interrupt.tts");
+    pushPacket(session.bus, "tts.audio", "turn", {
       audio: new Uint8Array(1_600).fill(0xff),
       encoding: "mulaw",
       sampleRateHz: 8_000,
-    } as TextToSpeechAudioPacket);
-    session.bus.push(Route.Main, { kind: "tts.end", contextId: "turn", timestampMs: Date.now() });
+    });
+    pushPacket(session.bus, "tts.end", "turn");
     await new Promise((resolve) => setTimeout(resolve, 140));
     session.requestClientInterrupt("turn");
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -138,10 +129,7 @@ describe("VoiceAgentSession.negotiateMediaRoute", () => {
   it("feeds a mu-law recogniser when the transport delivers PCM16", async () => {
     const session = new VoiceAgentSession({ plugins: {} });
     session.registerPlugin("stt", speaks("supportedInputFormats"));
-    const heard: SpeechToTextAudioPacket[] = [];
-    session.bus.on("stt.audio", (pkt) => {
-      heard.push(pkt as SpeechToTextAudioPacket);
-    });
+    const heard = collectPackets(session.bus, "stt.audio");
     await session.start();
     session.media.pushInbound(new Uint8Array(640), 16_000, "turn");
     expect(heard[0]).toMatchObject({ encoding: "mulaw" });

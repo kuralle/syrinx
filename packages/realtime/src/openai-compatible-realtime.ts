@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { SocketFactory } from "@kuralle-syrinx/ws";
 import { RealtimeSocket } from "@kuralle-syrinx/ws/realtime";
 
@@ -18,19 +16,7 @@ export interface OpenAiCompatibleRealtimeConfig {
   readonly buildUrl?: (model: string) => string;
   readonly caps: RealtimeAdapter["caps"];
   readonly buildSessionUpdate: () => Record<string, unknown>;
-  /**
-   * Optional fields merged into `session.update.session` after `buildSessionUpdate()`.
-   * Use for provider-specific knobs the adapter does not enumerate (mirrors TTS `extra_body`).
-   */
   readonly sessionExtra?: Record<string, unknown> | (() => Record<string, unknown>);
-  /**
-   * G4 resume-by-replay: returns the prior conversation to re-create as
-   * `conversation.item.create` items after each (re)connect's `session.update` —
-   * these providers have no native resume, so the transcript is replayed. Item
-   * creation never triggers a response (no `response.create`), so a resumed
-   * session cannot double-answer (R6). Called on the initial connect AND every
-   * reconnect, so return the *current* durable history, not a snapshot.
-   */
   readonly buildResumeItems?: () => readonly RealtimeResumeMessage[];
   readonly supportsTruncate: boolean;
   readonly requiresResponseCreateAfterToolOutput?: boolean;
@@ -80,11 +66,6 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
       },
       socketFactory: this.config.socketFactory,
       onMessage: (json) => this.handleServerMessage(json),
-      // Re-applied on EVERY (re)connection. WebSocketConnection auto-reconnects after a mid-call
-      // drop; without re-sending session.update the fresh provider session comes back with no
-      // tools and default instructions — the front model silently loses its persona and the
-      // delegate tool (delegation permanently dead). onReady fires after the socket is verified
-      // and before replay frames flush, so config lands ahead of any buffered audio.
       onReady: () => this.applySessionConfig(),
       onConnectionLost: (err) => {
         this.stream.push({ type: "error", cause: err, recoverable: true });
@@ -107,18 +88,10 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
     };
     signal.addEventListener("abort", this.abortHandler, { once: true });
 
-    // connect() invokes onReady synchronously once the socket is open, which sends the first
-    // session.update; every subsequent reconnect re-invokes onReady and re-applies it.
     await this.socket.connect();
     await openPromise;
   }
 
-  /**
-   * (Re)configure the provider session — model, audio formats, turn detection, tools,
-   * instructions. Fired on the initial connect and on every reconnect. On a reconnect the provider
-   * session is brand new: config + tools are restored here, but the prior conversation history is
-   * gone, so surface that as a recoverable error rather than silently continuing amnesiac.
-   */
   private applySessionConfig(): void {
     const reconnected = this.opened;
     this.opened = true;
@@ -131,10 +104,6 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
       type: "session.update",
       session: extra ? { ...session, ...extra } : session,
     });
-    // G4 resume-by-replay: re-create the prior conversation as items. Providers
-    // without native resume start every (re)connection amnesiac; replaying the
-    // transcript here restores context. No response.create — replay must never
-    // make the model speak (R6).
     const resumeItems = this.config.buildResumeItems?.() ?? [];
     for (const message of resumeItems) {
       this.socket?.send({
@@ -385,7 +354,6 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
         break;
       }
       case "conversation.item.input_audio_transcription.completed": {
-        // User-side transcript (requires input transcription enabled in session config).
         const transcript = typeof msg["transcript"] === "string" ? msg["transcript"] : "";
         if (transcript.trim()) {
           this.stream.push({ type: "transcript", role: "user", text: transcript, final: true });
@@ -398,8 +366,6 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
         if (toolCall) {
           this.stream.push(toolCall);
         }
-        // response.usage is snake_case token counts; forward so the bridge can meter
-        // the native front (previously native turns produced NO usage at all).
         const usage = extractRealtimeUsage(msg["response"]);
         this.stream.push(usage ? { type: "response_done", usage } : { type: "response_done" });
         break;
@@ -412,10 +378,6 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
             : this.config.defaultErrorMessage;
         const code =
           errObj && typeof errObj === "object" ? (errObj as Record<string, unknown>)["code"] : undefined;
-        // A `response.cancel` that raced a just-completed response ("no active response found")
-        // is benign — the cancel is a server-side no-op. This is the multi-turn barge-in cancel
-        // race (a new turn's speech_started fires a cancel as the prior response completes). Do
-        // NOT surface it: it would trip strict consumers and pollute error-rate monitoring.
         const codeStr = typeof code === "string" ? code : "";
         if (codeStr === "response_cancel_not_active" || /no active response|cancellation failed/i.test(message)) {
           break;
@@ -434,7 +396,6 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
   }
 }
 
-/** Pull snake_case token counts off a realtime response.usage object, when present. */
 function extractRealtimeUsage(response: unknown): RealtimeUsage | undefined {
   if (!response || typeof response !== "object") return undefined;
   const usage = (response as Record<string, unknown>)["usage"];

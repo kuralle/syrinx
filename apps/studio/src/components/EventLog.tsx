@@ -8,16 +8,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 const ALL = "__all__";
 const SESSION = "__session__";
 
-// The per-frame streams, each with the plain-language noun used in the hidden
-// count. Design rule 1 — no packet names in prose — is why this map exists at
-// all: the line reads "142 audio frames hidden", never "142 tts_chunk hidden".
-// Inside a row the type string *is* the data, so it stays raw there.
-// Only types that actually reach the record belong here, and every high-volume
-// one must. `ping` and `playout_progress` were listed originally but are
-// client→server only (browser-client:477 and :514) — they can never appear in a
-// SessionRecord, so suppressing them was dead configuration. `agent_chunk` was
-// missing and is emitted once per LLM delta (server-websocket:513), making it
-// the largest noise source after audio frames.
 const PER_FRAME: Record<string, string> = {
   tts_chunk: "audio frames",
   agent_chunk: "reply tokens",
@@ -27,7 +17,6 @@ const PER_FRAME: Record<string, string> = {
 const fmt = (ms: number): string => (ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`);
 
 interface Row {
-  /** Merge order, so equal timestamps still have a stable, reproducible sort. */
   readonly seq: number;
   readonly atMs: number;
   readonly type: string;
@@ -35,7 +24,6 @@ interface Row {
   readonly message: RecordedEvent["message"];
 }
 
-/** Every event in the record as one newest-first stream. */
 function flatten(record: SessionRecord): readonly Row[] {
   const rows: Row[] = [];
   const push = (ev: RecordedEvent, turnId?: string): void => {
@@ -46,7 +34,6 @@ function flatten(record: SessionRecord): readonly Row[] {
   return rows.sort((a, b) => b.atMs - a.atMs || b.seq - a.seq);
 }
 
-/** "142 audio frames, 30 partial transcripts" — counted, never summarised away. */
 function describeHidden(counts: ReadonlyMap<string, number>): string {
   return [...counts]
     .sort((a, b) => b[1] - a[1])
@@ -93,9 +80,6 @@ export function EventLog({ record }: { record: SessionRecord }): React.JSX.Eleme
 
   const rows = useMemo(() => flatten(record), [record]);
 
-  // A turnId belongs to one session, so a selection cannot outlive a reconnect —
-  // keeping it would filter the new session down to nothing forever. The type
-  // filter is session-independent and deliberately does survive.
   const turnIds = useMemo(() => record.turns.map((t) => t.turnId), [record]);
   const turn = turnFilter !== ALL && turnFilter !== SESSION && !turnIds.includes(turnFilter) ? ALL : turnFilter;
 
@@ -104,8 +88,6 @@ export function EventLog({ record }: { record: SessionRecord }): React.JSX.Eleme
   );
   const byType = byTurn.filter((r) => (typeFilter === ALL ? true : r.type === typeFilter));
 
-  // Asking for a per-frame type by name is an explicit request to see it — the
-  // default hide must not turn that into an empty panel.
   const suppressing = !showPerFrame && !(typeFilter in PER_FRAME);
   const perFrame = new Map<string, number>();
   for (const r of byType) if (r.type in PER_FRAME) perFrame.set(r.type, (perFrame.get(r.type) ?? 0) + 1);
@@ -116,8 +98,6 @@ export function EventLog({ record }: { record: SessionRecord }): React.JSX.Eleme
     for (const r of rows) counts.set(r.type, (counts.get(r.type) ?? 0) + 1);
     return counts;
   }, [rows]);
-  // Keep a filter the current record has no events for, so the selection is still
-  // visible (and reversible) after a reconnect clears the stream.
   const typeOptions = [...new Set([...types.keys(), ...(typeFilter === ALL ? [] : [typeFilter])])].sort();
 
   const droppedEvents = record.turns.reduce((n, t) => n + t.droppedEvents, 0);
@@ -131,9 +111,6 @@ export function EventLog({ record }: { record: SessionRecord }): React.JSX.Eleme
   const copyTurn = (): void => {
     const selected = record.turns.find((t) => t.turnId === turn);
     if (!selected) return;
-    // Ship the negotiated config with the turn. A turn pasted into a bug report
-    // without its sample rate and endpointing owner is silently misleading —
-    // the same reason a captured fixture carries its capture config.
     void navigator.clipboard?.writeText(
       JSON.stringify({ config: record.config, turn: selected }, null, 2),
     );
@@ -166,8 +143,7 @@ export function EventLog({ record }: { record: SessionRecord }): React.JSX.Eleme
             ))}
           </select>
 
-          {/* The options list raw type strings on purpose: this filters the raw
-              stream, so the vocabulary is the data's, not the reader's. */}
+          {}
           <select
             aria-label="Filter by message type"
             value={typeFilter}
@@ -227,9 +203,6 @@ export function EventLog({ record }: { record: SessionRecord }): React.JSX.Eleme
             server sends lands here in order, with its full payload one click away.
           </p>
         ) : visible.length === 0 && perFrame.size > 0 ? (
-          // Entries DO match — they are suppressed. Saying "no match" here while
-          // the line above reads "142 audio frames hidden" contradicts itself and
-          // sends the reader looking for a filter bug that does not exist.
           <p className="text-sm text-muted-foreground" data-testid="event-log-all-suppressed">
             Everything here is a per-frame stream, hidden by default. Use Show above to see it.
           </p>

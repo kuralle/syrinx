@@ -236,13 +236,13 @@ blocking → `supportsConcurrentToolAudio:false`; Moshi-class owned models could
 
 ## Latency (measured, honest)
 
-From the live `gpt-realtime-2` smokes on this branch (one turn, university fixture; `server_vad`):
+From live `gpt-realtime-2` runs (one turn, university fixture; `server_vad`):
 
-- **Frame round-trip** (`smoke:realtime-frame`): provider audio → resample 24k→16k → Syrinx envelope
+- **Frame round-trip**: provider audio → resample 24k→16k → Syrinx envelope
   codec, `ok` — proves the rate-handling path adds no decode break.
-- **One-turn audio** (`smoke:realtime-oneturn`): ~3.6 s assistant audio delivered through the standard
+- **One-turn audio**: ~3.6 s assistant audio delivered through the standard
   paced `tts.audio` path.
-- **Bi-model turn** (`smoke:realtime-university`): front lead-in onset ≈ first audio; `ask_university`
+- **Bi-model turn**: front lead-in onset ≈ first audio; `ask_university`
   tool call at ≈13.9 s into the run; university `Reasoner` answer back ≈4.2 s later; front voiced the
   grounded body — **the reasoner latency was hidden under the lead-in** (the keyword-delay-gap thesis).
 
@@ -265,6 +265,4 @@ Syrinx with the provider region to minimize the added leg.
 | Responder-Thinker delegate seam: envelope + observability + cues + durable resume | ✅ shipped (RFC bimodel-delegate-seam) |
 | `fromMoshi` adapter | ⏳ future |
 
-Tests: `pnpm --filter @kuralle-syrinx/realtime test`. Live gates (need `OPENAI_API_KEY`):
-`smoke:realtime-frame` / `:realtime-oneturn` / `:realtime-university` / `:realtime-bargein` in
-`examples/02-hello-voice-headless`.
+Tests: `pnpm --filter @kuralle-syrinx/realtime test`.

@@ -1,21 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Why you cannot hear anything, or be heard — with the fix for that exact cause.
-//
-// A denied microphone used to leave the user looking at a silent screen with no
-// recovery path, and a blocked mic used to flip the whole session to "error" even
-// though the socket was fine. Both are wrong for the same reason: a session with
-// no microphone is still a session. Text mode needs no microphone at all, so the
-// way out is always offered here, next to the problem.
-//
-// The output half exists because silence and "audio is arriving and you cannot
-// hear it" are opposite bugs that look identical. The server tells us how much
-// speech it sent; the client knows how much arrived and whether any of it carried
-// signal. Reporting only one of those would hide the other.
-//
-// Design rule 1 — never a packet name in the prose. The server's audio messages
-// are "speech the server says it sent", never their type name.
-
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
@@ -89,7 +71,7 @@ function MicSection({
       <p className="text-xs" data-testid="mic-failure-recovery">
         {MIC_RECOVERY[micFailure.kind]}
       </p>
-      {/* The way out that always works: text mode holds no microphone at all. */}
+      {}
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-xs text-muted-foreground" data-testid="mic-failure-text-mode">
           Text mode needs no microphone — you can keep working on prompts and tools right now, and
@@ -123,7 +105,6 @@ export function AudioHealthPanel({
 }: {
   readonly micFailure?: MicFailure;
   readonly mode: ConversationMode;
-  /** Bytes of speech the server said it sent this session. */
   readonly serverAudioBytes: number;
   readonly framesReceived: number;
   readonly peakLevel: number;
@@ -141,8 +122,6 @@ export function AudioHealthPanel({
   });
   const outputProblem = OUTPUT_PROBLEM[condition];
 
-  // Nothing wrong with either half — no card. A permanent "audio: fine" panel
-  // would be noise, and this one has to be worth looking at when it appears.
   if (!micFailure && outputProblem === undefined) return null;
 
   return (
@@ -170,7 +149,6 @@ export function AudioHealthPanel({
               </Button>
             )}
             {condition === "not-reaching-page" && (
-              // The measured pair, because the whole claim rests on it.
               <p className="text-xs text-muted-foreground" data-testid="audio-output-counts">
                 {serverAudioBytes} bytes reported sent, 0 frames received.
               </p>

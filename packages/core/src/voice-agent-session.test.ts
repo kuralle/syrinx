@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import { VoiceAgentSession, type SessionStageUsage } from "./voice-agent-session.js";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { VoiceAgentSession, type VoiceAgentSessionConfig, type VoiceAgentSessionEvents } from "./voice-agent-session.js";
 import {
   Route,
   type InteractionDecision,
@@ -9,43 +9,9 @@ import {
   type PluginConfig,
   type VoicePlugin,
 } from "./index.js";
-import { InteractionCoordinator } from "./interaction-coordinator.js";
 import { InMemoryMetricsExporter } from "./observability.js";
 import type { Scheduler, ScheduledCallback } from "./scheduler.js";
-import { ErrorCategory, type InteractionBackchannelPacket } from "./packets.js";
-import type {
-  EndOfSpeechAudioPacket,
-  RecordAssistantAudioPacket,
-  RecordUserAudioPacket,
-  SpeechToTextAudioPacket,
-  SttInterimPacket,
-  SttPartialPacket,
-  SttResultPacket,
-  EndOfSpeechPacket,
-  LlmDeltaPacket,
-  LlmResponseDonePacket,
-  LlmClientMessagePacket,
-  TextToSpeechDonePacket,
-  TextToSpeechAudioPacket,
-  TextToSpeechEndPacket,
-  TextToSpeechPlayoutProgressPacket,
-  TextToSpeechTextPacket,
-  InterruptTtsPacket,
-  InterruptLlmPacket,
-  InterruptionDetectedPacket,
-  VadSpeechEndedPacket,
-  UserAudioReceivedPacket,
-  UserInputPacket,
-  VadAudioPacket,
-  ModeSwitchCompletedPacket,
-  VadSpeechStartedPacket,
-  VadSpeechActivityPacket,
-  LlmErrorPacket,
-  TtsErrorPacket,
-  PipelineErrorPacket,
-  AcousticSignalPacket,
-  TurnLocalizationPacket,
-} from "./packets.js";
+import { ErrorCategory, type PacketKindMap, type TextToSpeechAudioPacket } from "./packets.js";
 import {
   BYSTANDER_SPEAKER_TONE_HZ,
   PRIMARY_SPEAKER_TONE_HZ,
@@ -53,92 +19,42 @@ import {
   synthesizeTonePcm16,
 } from "./primary-speaker-fixtures.js";
 import { pcm16BytesToSamples, pcm16SamplesToBytes } from "./audio/pcm.js";
+import { collectPackets, pushPacket } from "./testing.js";
+
+const CHIRP = new Uint8Array([1, 2, 3, 4]);
+const SILENT_10MS = new Uint8Array(320);
+const ASSISTANT_INTERRUPTED = [expect.objectContaining({ kind: "interrupt.tts", contextId: "assistant-turn" })];
 
 class CapturingPlugin implements VoicePlugin {
   config: PluginConfig | null = null;
+  initializeCount = 0;
   forceFinalize = vi.fn();
 
+  constructor(readonly endpointingCapability?: VoicePlugin["endpointingCapability"]) {}
+
   async initialize(_bus: PipelineBus, config: PluginConfig): Promise<void> {
+    this.initializeCount += 1;
     this.config = config;
   }
 
-  async close(): Promise<void> {
-  }
+  async close(): Promise<void> {}
 }
 
-class ContextCapturingBridgePlugin implements VoicePlugin {
-  readonly injectedContext: string[] = [];
-
-  async initialize(): Promise<void> {
-  }
-
-  injectContext(text: string): void {
-    this.injectedContext.push(text);
-  }
-
-  async close(): Promise<void> {
-  }
+function stubPlugin<T extends object>(overrides: T): VoicePlugin & T {
+  return { async initialize() {}, async close() {}, ...overrides };
 }
 
-class OrderedClosePlugin implements VoicePlugin {
-  constructor(
-    private readonly name: string,
-    private readonly closeOrder: string[],
-  ) {}
-
-  async initialize(): Promise<void> {
-  }
-
-  async close(): Promise<void> {
-    this.closeOrder.push(this.name);
-  }
-}
-
-class SlowClosePlugin implements VoicePlugin {
-  closeCount = 0;
-
-  async initialize(): Promise<void> {
-  }
-
-  async close(): Promise<void> {
-    this.closeCount += 1;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
-
-class FailingInitPlugin implements VoicePlugin {
-  async initialize(): Promise<void> {
-    throw new Error("init failed");
-  }
-
-  async close(): Promise<void> {
-  }
-}
-
-class EndpointingPlugin extends CapturingPlugin {
-  initializeCount = 0;
-
-  constructor(readonly endpointingCapability: NonNullable<VoicePlugin["endpointingCapability"]>) {
-    super();
-  }
-
-  override async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
-    this.initializeCount += 1;
-    await super.initialize(bus, config);
-  }
+function closeRecordingPlugins<K extends string>(closeOrder: string[], ...names: K[]): Record<K, VoicePlugin> {
+  const entries = names.map((name) => [name, stubPlugin({ close: async () => void closeOrder.push(name) })]);
+  return Object.fromEntries(entries) as Record<K, VoicePlugin>;
 }
 
 class CapturingInteractionPolicy implements InteractionPolicy {
   readonly observesAudioFrames = true;
   readonly observations: InteractionObservation[] = [];
-  readonly resetContextIds: string[] = [];
   initializeCount = 0;
   closeCount = 0;
   initializedConfig: Record<string, unknown> | null = null;
-
-  constructor(
-    private readonly decide: (observation: InteractionObservation) => readonly InteractionDecision[] = () => [],
-  ) {}
 
   async initialize(config: Record<string, unknown>): Promise<void> {
     this.initializeCount += 1;
@@ -147,12 +63,10 @@ class CapturingInteractionPolicy implements InteractionPolicy {
 
   observe(observation: InteractionObservation): readonly InteractionDecision[] {
     this.observations.push(observation);
-    return this.decide(observation);
+    return [];
   }
 
-  reset(contextId: string): void {
-    this.resetContextIds.push(contextId);
-  }
+  reset(): void {}
 
   async close(): Promise<void> {
     this.closeCount += 1;
@@ -173,140 +87,180 @@ class RecordingScheduler implements Scheduler {
 }
 
 class InterruptAwareStreamingTtsPlugin implements VoicePlugin {
-  private bus: PipelineBus | null = null;
-  private interval: ReturnType<typeof setInterval> | null = null;
-  private contextId = "";
-  emittedAudioCount = 0;
+  private interval: ReturnType<typeof setInterval> | undefined;
   interruptObservedAtMs = 0;
 
   async initialize(bus: PipelineBus): Promise<void> {
-    this.bus = bus;
-    bus.on("tts.text", (pkt) => {
-      this.startStreaming((pkt as TextToSpeechTextPacket).contextId);
+    bus.on("tts.text", ({ contextId }) => {
+      this.interval ??= setInterval(() => {
+        pushPacket(bus, "tts.audio", contextId, { audio: CHIRP, sampleRateHz: 16000 });
+      }, 5);
     });
-    bus.on("interrupt.tts", (pkt) => {
+    bus.on("interrupt.tts", ({ contextId }) => {
       this.interruptObservedAtMs = performance.now();
-      this.stopStreaming();
-      this.bus?.push(Route.Main, {
-        kind: "tts.end",
-        contextId: (pkt as InterruptTtsPacket).contextId,
-        timestampMs: Date.now(),
-      });
+      clearInterval(this.interval);
+      pushPacket(bus, "tts.end", contextId);
     });
   }
 
   async close(): Promise<void> {
-    this.stopStreaming();
-    this.bus = null;
-  }
-
-  private startStreaming(contextId: string): void {
-    this.contextId = contextId;
-    if (this.interval) return;
-    this.interval = setInterval(() => {
-      this.emittedAudioCount++;
-      this.bus?.push(Route.Media, {
-        kind: "tts.audio",
-        contextId: this.contextId,
-        timestampMs: Date.now(),
-        audio: new Uint8Array([1, 2, 3, 4]),
-        sampleRateHz: 16000,
-      } satisfies TextToSpeechAudioPacket);
-    }, 5);
-  }
-
-  private stopStreaming(): void {
-    if (!this.interval) return;
     clearInterval(this.interval);
-    this.interval = null;
   }
 }
 
-async function closeSession(session: VoiceAgentSession): Promise<void> {
-  if (session.state !== "closed") {
-    await session.close();
-  }
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const openSessions: VoiceAgentSession[] = [];
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await Promise.all(openSessions.splice(0).map((session) => session.close()));
+});
+
+function createSession(
+  config: Partial<VoiceAgentSessionConfig> = {},
+  plugins: Record<string, VoicePlugin> = {},
+): VoiceAgentSession {
+  const pluginConfigs = Object.fromEntries(Object.keys(plugins).map((name) => [name, {}]));
+  const session = new VoiceAgentSession({ ...config, plugins: { ...pluginConfigs, ...config.plugins } });
+  for (const [name, plugin] of Object.entries(plugins)) session.registerPlugin(name, plugin);
+  openSessions.push(session);
+  return session;
 }
 
-function installMainDrainBlocker(bus: PipelineBus): { release: () => void } {
+async function startSession(...args: Parameters<typeof createSession>): Promise<VoiceAgentSession> {
+  const session = createSession(...args);
+  await session.start();
+  return session;
+}
+
+function collectEvents<K extends keyof VoiceAgentSessionEvents>(session: VoiceAgentSession, event: K) {
+  const events: Array<Parameters<VoiceAgentSessionEvents[K]>[0]> = [];
+  const handler = (payload: Parameters<VoiceAgentSessionEvents[K]>[0]) => {
+    events.push(payload);
+  };
+  session.on(event, handler as VoiceAgentSessionEvents[K]);
+  return events;
+}
+
+function collectMetricNames(session: VoiceAgentSession): string[] {
+  const names: string[] = [];
+  session.bus.on("metric.conversation", (pkt) => {
+    names.push(pkt.name);
+  });
+  return names;
+}
+
+function collectMetricValues(session: VoiceAgentSession, ...names: string[]): Array<{ name: string; value: string }> {
+  const metrics: Array<{ name: string; value: string }> = [];
+  session.bus.on("metric.conversation", ({ name, value }) => {
+    if (names.includes(name)) metrics.push({ name, value });
+  });
+  return metrics;
+}
+
+const textsOf = (packets: ReadonlyArray<{ text: string }>) => packets.map((pkt) => pkt.text);
+
+function pushBackground<K extends keyof PacketKindMap>(
+  session: VoiceAgentSession,
+  kind: K,
+  contextId: string,
+  fields: Omit<PacketKindMap[K], "kind" | "contextId" | "timestampMs">,
+  timestampMs = Date.now(),
+): void {
+  session.bus.push(Route.Background, { ...fields, kind, contextId, timestampMs });
+}
+
+function pushAudio(session: VoiceAgentSession, contextId: string, audio: Uint8Array = CHIRP, timestampMs?: number): void {
+  pushPacket(session.bus, "tts.audio", contextId, { audio, sampleRateHz: 16000 }, timestampMs);
+}
+
+function completeTurn(session: VoiceAgentSession, contextId: string, text: string, timestampMs?: number): void {
+  pushPacket(session.bus, "eos.turn_complete", contextId, { text, transcripts: [] }, timestampMs);
+}
+
+function startSpeech(session: VoiceAgentSession, contextId: string, timestampMs?: number): void {
+  pushPacket(session.bus, "vad.speech_started", contextId, { confidence: 0.99 }, timestampMs);
+}
+
+function continueSpeech(session: VoiceAgentSession, contextId: string, timestampMs: number): void {
+  pushPacket(session.bus, "vad.speech_activity", contextId, { isAsync: true }, timestampMs);
+}
+
+async function startWithAssistantSpeaking(config: Partial<VoiceAgentSessionConfig>, audio = CHIRP) {
+  const session = await startSession(config);
+  const interrupts = collectPackets(session.bus, "interrupt.tts");
+  const metrics = collectMetricNames(session);
+  const vaqiMetrics = collectMetricValues(session, "vaqi.interruption", "interrupt.latency_ms");
+  pushAudio(session, "assistant-turn", audio);
+  await sleep(10);
+  return { session, interrupts, metrics, vaqiMetrics };
+}
+
+async function startLatencySession(config: Partial<VoiceAgentSessionConfig> = {}) {
+  const session = createSession(config);
+  const events = collectEvents(session, "turn_latency");
+  await session.start();
+  return { session, events };
+}
+
+async function startLatencySessionWithBlockedMain(contextId: string, timestampMs: number) {
+  const session = createSession();
+  const events = collectEvents(session, "turn_latency");
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  bus.on(
-    "llm.delta",
-    async () => {
-      await gate;
-    },
-    { serial: true },
-  );
-  return { release };
+  session.bus.on("llm.delta", () => gate, { serial: true });
+  await session.start();
+  pushPacket(session.bus, "llm.delta", contextId, { text: "block main drain" }, timestampMs);
+  await sleep(20);
+  return { session, events, release };
 }
 
-async function enrollPrimarySpeaker(
-  session: VoiceAgentSession,
-  contextId = "user-enroll",
-): Promise<void> {
-  const chunk = synthesizeTonePcm16({
-    frequencyHz: PRIMARY_SPEAKER_TONE_HZ,
-    durationMs: 32,
-  });
-  const t0 = Date.now();
-  session.bus.push(Route.Main, {
-    kind: "vad.speech_started",
-    contextId,
-    timestampMs: t0,
-    confidence: 0.99,
-  } satisfies VadSpeechStartedPacket);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+async function speakAfterEnrollment(toneHz: number, assistantAudio: Uint8Array) {
+  const session = await startSession({ minInterruptionMs: 280 });
+  const interrupts = collectPackets(session.bus, "interrupt.tts");
+  const metrics = collectMetricNames(session);
+
+  const enrollment = synthesizeTonePcm16({ frequencyHz: PRIMARY_SPEAKER_TONE_HZ, durationMs: 32 });
+  const enrolledAt = Date.now();
+  startSpeech(session, "user-enroll", enrolledAt);
+  await sleep(0);
   for (let i = 0; i < 12; i += 1) {
-    session.bus.push(Route.Media, {
-      kind: "user.audio_received",
-      contextId,
-      timestampMs: t0 + i * 20,
-      audio: chunk,
-    } satisfies UserAudioReceivedPacket);
+    pushPacket(session.bus, "user.audio_received", "user-enroll", { audio: enrollment }, enrolledAt + i * 20);
   }
-  session.bus.push(Route.Main, {
-    kind: "vad.speech_ended",
-    contextId,
-    timestampMs: t0 + 300,
-  } satisfies VadSpeechEndedPacket);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  pushPacket(session.bus, "vad.speech_ended", "user-enroll", {}, enrolledAt + 300);
+  await sleep(10);
+
+  pushAudio(session, "assistant-turn", assistantAudio);
+  await sleep(10);
+
+  const speech = synthesizeTonePcm16({ frequencyHz: toneHz, durationMs: 32 });
+  const t0 = Date.now();
+  startSpeech(session, "user-barge", t0);
+  await sleep(0);
+  for (let i = 0; i < 10; i += 1) {
+    pushPacket(session.bus, "vad.audio", "user-barge", { audio: speech }, t0 + 20 + i * 30);
+  }
+  continueSpeech(session, "user-barge", t0 + 320);
+  await sleep(20);
+  return { interrupts, metrics };
 }
 
 describe("VoiceAgentSession", () => {
   it("owns an injected policy lifecycle and feeds decoded audio plus playout observations", async () => {
     const policy = new CapturingInteractionPolicy();
-    const session = new VoiceAgentSession({
-      plugins: {},
+    const session = await startSession({
       interactionPolicy: policy,
       interactionPolicyConfig: { model_path: "/tmp/policy.onnx" },
     });
-    await session.start();
 
-    session.bus.push(Route.Media, {
-      kind: "user.audio_received",
-      contextId: "turn-policy",
-      timestampMs: 1000,
-      audio: new Uint8Array([0x34, 0x12, 0xcc, 0xff]),
-    } satisfies UserAudioReceivedPacket);
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-policy",
-      timestampMs: 1100,
-      audio: new Uint8Array(640),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    session.bus.push(Route.Main, {
-      kind: "tts.playout_progress",
-      contextId: "turn-policy",
-      timestampMs: 1200,
-      playedOutMs: 20,
-      complete: true,
-    } satisfies TextToSpeechPlayoutProgressPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "user.audio_received", "turn-policy", { audio: new Uint8Array([0x34, 0x12, 0xcc, 0xff]) }, 1000);
+    pushAudio(session, "turn-policy", new Uint8Array(640), 1100);
+    await sleep(20);
+    pushPacket(session.bus, "tts.playout_progress", "turn-policy", { playedOutMs: 20, complete: true }, 1200);
+    await sleep(20);
 
     expect(policy.initializeCount).toBe(1);
     expect(policy.initializedConfig).toEqual({ model_path: "/tmp/policy.onnx" });
@@ -323,59 +277,32 @@ describe("VoiceAgentSession", () => {
       expect.objectContaining({ contextId: "turn-policy", playedOutMs: 20, ttsActive: false }),
     ]);
 
-    await closeSession(session);
+    await session.close();
     expect(policy.closeCount).toBe(1);
   });
 
   it("threads the packet's true sample rate to the injected policy audio_frame (not a hardcoded 16k)", async () => {
     const policy = new CapturingInteractionPolicy();
-    const session = new VoiceAgentSession({ plugins: {}, interactionPolicy: policy });
-    await session.start();
+    const session = await startSession({ interactionPolicy: policy });
 
-    session.bus.push(Route.Media, {
-      kind: "user.audio_received",
-      contextId: "turn-rate",
-      timestampMs: 2000,
-      audio: new Uint8Array([0x34, 0x12, 0xcc, 0xff]),
-      sampleRateHz: 24000,
-    } satisfies UserAudioReceivedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "user.audio_received", "turn-rate", { audio: CHIRP, sampleRateHz: 24000 }, 2000);
+    await sleep(20);
 
     const audioFrame = policy.observations.find((o) => o.kind === "audio_frame");
     expect(audioFrame).toMatchObject({ contextId: "turn-rate", sampleRateHz: 24000 });
-
-    await closeSession(session);
   });
 
   it("cancels a pending interaction playout timer on close even after its turn completed", async () => {
     const scheduler = new RecordingScheduler();
-    const policy = new CapturingInteractionPolicy();
-    const session = new VoiceAgentSession({ plugins: {}, interactionPolicy: policy, scheduler });
-    await session.start();
+    const session = await startSession({ interactionPolicy: new CapturingInteractionPolicy(), scheduler });
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-x",
-      timestampMs: 1000,
-      audio: new Uint8Array(640),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "turn-x",
-      timestampMs: 1100,
-    } satisfies TextToSpeechEndPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    pushAudio(session, "turn-x", new Uint8Array(640), 1000);
+    pushPacket(session.bus, "tts.end", "turn-x", {}, 1100);
+    await sleep(10);
     expect(scheduler.pendingKeys("interaction.playout:")).toEqual(["interaction.playout:turn-x"]);
 
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-x",
-      timestampMs: 1200,
-      text: "done",
-      transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    completeTurn(session, "turn-x", "done", 1200);
+    await sleep(10);
     expect(scheduler.pendingKeys("interaction.playout:")).toEqual(["interaction.playout:turn-x"]);
 
     await session.close();
@@ -384,9 +311,8 @@ describe("VoiceAgentSession", () => {
 
   it("does not initialize an injected policy when full-duplex defer mode owns interaction", async () => {
     const policy = new CapturingInteractionPolicy();
-    const session = new VoiceAgentSession({ plugins: {}, interactionPolicy: policy, fullDuplex: true });
-    await session.start();
-    await closeSession(session);
+    const session = await startSession({ interactionPolicy: policy, fullDuplex: true });
+    await session.close();
 
     expect(policy.initializeCount).toBe(0);
     expect(policy.closeCount).toBe(0);
@@ -395,984 +321,451 @@ describe("VoiceAgentSession", () => {
 
   it("makes an injected policy the sole endpoint owner while keeping provider STT initialized", async () => {
     const policy = new CapturingInteractionPolicy();
-    const provider = new EndpointingPlugin({
-      owner: "provider_stt",
-      disableConfig: { emit_eos_on_final: false },
-    });
-    const legacySmartTurn = new EndpointingPlugin({ owner: "smart_turn" });
-    const session = new VoiceAgentSession({
-      plugins: { stt: { emit_eos_on_final: true }, eos: {} },
-      endpointingOwner: "smart_turn",
-      interactionPolicy: policy,
-    });
-    session.registerPlugin("stt", provider);
-    session.registerPlugin("eos", legacySmartTurn);
-    await session.start();
+    const stt = new CapturingPlugin({ owner: "provider_stt", disableConfig: { emit_eos_on_final: false } });
+    const eos = new CapturingPlugin({ owner: "smart_turn" });
+    await startSession(
+      { plugins: { stt: { emit_eos_on_final: true } }, endpointingOwner: "smart_turn", interactionPolicy: policy },
+      { stt, eos },
+    );
 
-    expect(provider.initializeCount).toBe(1);
-    expect(provider.config).toEqual({ emit_eos_on_final: false });
-    expect(legacySmartTurn.initializeCount).toBe(0);
+    expect(stt.initializeCount).toBe(1);
+    expect(stt.config).toEqual({ emit_eos_on_final: false });
+    expect(eos.initializeCount).toBe(0);
     expect(policy.initializeCount).toBe(1);
-    await closeSession(session);
   });
 
   it("passes configured plugin options to each plugin during initialization", async () => {
-    const plugin = new CapturingPlugin();
-    const session = new VoiceAgentSession({
-      plugins: {
-        stt: {
-          api_key: "test-key",
-          endpointing: 300,
-        },
-      },
-    });
+    const stt = new CapturingPlugin();
+    await startSession({ plugins: { stt: { api_key: "test-key", endpointing: 300 } } }, { stt });
 
-    session.registerPlugin("stt", plugin);
-    await session.start();
-
-    expect(plugin.config).toEqual({
-      api_key: "test-key",
-      endpointing: 300,
-    });
-
-    await closeSession(session);
+    expect(stt.config).toEqual({ api_key: "test-key", endpointing: 300 });
   });
 
   it("force-finalizes STT when audio stops and no final result arrives", async () => {
-    const plugin = new CapturingPlugin();
-    const session = new VoiceAgentSession({
-      plugins: { stt: {} },
-      sttForceFinalizeTimeoutMs: 10,
-    });
+    const stt = new CapturingPlugin();
+    const session = await startSession({ sttForceFinalizeTimeoutMs: 10 }, { stt });
 
-    session.registerPlugin("stt", plugin);
-    await session.start();
+    pushPacket(session.bus, "stt.audio", "turn-1", { audio: CHIRP });
+    await sleep(30);
 
-    const audioPacket: SpeechToTextAudioPacket = {
-      kind: "stt.audio",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-    };
-    session.bus.push(Route.Media, audioPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    expect(plugin.forceFinalize).toHaveBeenCalledTimes(1);
-    expect(plugin.forceFinalize).toHaveBeenCalledWith("turn-1");
-
-    await closeSession(session);
+    expect(stt.forceFinalize).toHaveBeenCalledTimes(1);
+    expect(stt.forceFinalize).toHaveBeenCalledWith("turn-1");
   });
 
   it.each([
-    [
-      "a turn-final stt.result",
-      Route.Main,
-      { kind: "stt.result", contextId: "turn-1", timestampMs: 0, text: "hello", confidence: 0.99, isTurnFinal: true },
-    ],
-    [
-      "eos.turn_complete",
-      Route.Main,
-      { kind: "eos.turn_complete", contextId: "turn-1", timestampMs: 0, text: "hello", transcripts: [] },
-    ],
-    [
-      "turn.change",
-      Route.Critical,
-      { kind: "turn.change", contextId: "turn-2", previousContextId: "turn-1", reason: "next", timestampMs: 0 },
-    ],
-    [
-      "interrupt.detected",
-      Route.Critical,
-      { kind: "interrupt.detected", contextId: "turn-1", timestampMs: 0, source: "vad" },
-    ],
-  ])("disarms STT force-finalization on %s", async (_label, route, packet) => {
-    const plugin = new CapturingPlugin();
-    const session = new VoiceAgentSession({ plugins: { stt: {} }, sttForceFinalizeTimeoutMs: 40 });
-    session.registerPlugin("stt", plugin);
-    await session.start();
+    ["a turn-final stt.result", Route.Main, "stt.result", { text: "hello", confidence: 0.99, isTurnFinal: true }],
+    ["eos.turn_complete", Route.Main, "eos.turn_complete", { text: "hello", transcripts: [] }],
+    ["turn.change", Route.Critical, "turn.change", { contextId: "turn-2", previousContextId: "turn-1", reason: "next" }],
+    ["interrupt.detected", Route.Critical, "interrupt.detected", { source: "vad" }],
+  ])("disarms STT force-finalization on %s", async (_label, route, kind, fields) => {
+    const stt = new CapturingPlugin();
+    const session = await startSession({ sttForceFinalizeTimeoutMs: 40 }, { stt });
 
-    session.bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-    } as SpeechToTextAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    session.bus.push(route, packet);
-    await new Promise((resolve) => setTimeout(resolve, 70));
+    pushPacket(session.bus, "stt.audio", "turn-1", { audio: CHIRP });
+    await sleep(5);
+    session.bus.push(route, { kind, contextId: "turn-1", timestampMs: 0, ...fields });
+    await sleep(70);
 
-    expect(plugin.forceFinalize).not.toHaveBeenCalled();
-
-    await closeSession(session);
+    expect(stt.forceFinalize).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["unmarked", undefined],
-    ["explicitly non-terminal", false],
-  ])("keeps STT force-finalization armed after an %s segment final", async (_label, isTurnFinal) => {
-    const plugin = new CapturingPlugin();
-    const session = new VoiceAgentSession({ plugins: { stt: {} }, sttForceFinalizeTimeoutMs: 30 });
-    session.registerPlugin("stt", plugin);
-    await session.start();
+    ["unmarked", {}],
+    ["explicitly non-terminal", { isTurnFinal: false }],
+  ])("keeps STT force-finalization armed after an %s segment final", async (_label, finality) => {
+    const stt = new CapturingPlugin();
+    const session = await startSession({ sttForceFinalizeTimeoutMs: 30 }, { stt });
 
-    session.bus.push(Route.Media, {
-      kind: "stt.audio",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-    } as SpeechToTextAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    session.bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "first segment",
-      confidence: 0.99,
-      ...(isTurnFinal === undefined ? {} : { isTurnFinal }),
-    } as SttResultPacket);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    pushPacket(session.bus, "stt.audio", "turn-1", { audio: CHIRP });
+    await sleep(5);
+    pushPacket(session.bus, "stt.result", "turn-1", { text: "first segment", confidence: 0.99, ...finality });
+    await sleep(60);
 
-    expect(plugin.forceFinalize).toHaveBeenCalledTimes(1);
-    expect(plugin.forceFinalize).toHaveBeenCalledWith("turn-1");
-
-    await closeSession(session);
+    expect(stt.forceFinalize).toHaveBeenCalledTimes(1);
+    expect(stt.forceFinalize).toHaveBeenCalledWith("turn-1");
   });
 
   it("fans user audio out to recorder, VAD, STT, and EOS routes", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, endpointingOwner: "smart_turn" });
-    await session.start();
-
-    const recordPackets: RecordUserAudioPacket[] = [];
-    const vadPackets: VadAudioPacket[] = [];
-    const sttPackets: SpeechToTextAudioPacket[] = [];
-    const eosPackets: EndOfSpeechAudioPacket[] = [];
-
-    session.bus.on("record.user_audio", (pkt) => {
-      recordPackets.push(pkt as RecordUserAudioPacket);
-    });
-    session.bus.on("vad.audio", (pkt) => {
-      vadPackets.push(pkt as VadAudioPacket);
-    });
-    session.bus.on("stt.audio", (pkt) => {
-      sttPackets.push(pkt as SpeechToTextAudioPacket);
-    });
-    session.bus.on("eos.audio", (pkt) => {
-      eosPackets.push(pkt as EndOfSpeechAudioPacket);
-    });
+    const session = await startSession({ endpointingOwner: "smart_turn" });
+    const routes = (["record.user_audio", "vad.audio", "stt.audio", "eos.audio"] as const).map((kind) =>
+      collectPackets(session.bus, kind),
+    );
 
     const audio = new Uint8Array([1, 2, 3, 4]);
-    const userAudioPacket: UserAudioReceivedPacket = {
-      kind: "user.audio_received",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio,
-    };
-    session.bus.push(Route.Media, userAudioPacket);
+    pushPacket(session.bus, "user.audio_received", "turn-1", { audio });
+    await sleep(20);
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(recordPackets).toHaveLength(1);
-    expect(vadPackets).toHaveLength(1);
-    expect(sttPackets).toHaveLength(1);
-    expect(eosPackets).toHaveLength(1);
-    expect(recordPackets[0]!.audio).toBe(audio);
-    expect(vadPackets[0]!.audio).toBe(audio);
-    expect(sttPackets[0]!.audio).toBe(audio);
-    expect(eosPackets[0]!.audio).toBe(audio);
-
-    await closeSession(session);
+    for (const packets of routes) {
+      expect(packets).toHaveLength(1);
+      expect(packets[0]!.audio).toBe(audio);
+    }
   });
 
   it("G2/WBS-1: surfaces delegate.query/delegate.result packets as delegate_query/delegate_result session events", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const queries: Array<{ turnId: string; query: string; toolName?: string }> = [];
-    const results: Array<{ turnId: string; query: string; answer: string; durationMs: number; grounded: boolean }> = [];
-    session.on("delegate_query", (event) => queries.push(event));
-    session.on("delegate_result", (event) => results.push(event));
-    await session.start();
+    const session = await startSession();
+    const queries = collectEvents(session, "delegate_query");
+    const results = collectEvents(session, "delegate_result");
 
-    session.bus.push(Route.Background, {
-      kind: "delegate.query",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      query: "When is the deadline?",
-      toolId: "call_1",
-      toolName: "consult_knowledge",
-    });
-    session.bus.push(Route.Background, {
-      kind: "delegate.result",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      query: "When is the deadline?",
-      answer: "March 31.",
-      durationMs: 42,
-      grounded: true,
-      toolId: "call_1",
-      toolName: "consult_knowledge",
-    });
+    const query = { query: "When is the deadline?", toolId: "call_1", toolName: "consult_knowledge" };
+    const result = { ...query, answer: "March 31.", durationMs: 42, grounded: true };
+    pushBackground(session, "delegate.query", "turn-1", query);
+    pushBackground(session, "delegate.result", "turn-1", result);
+    await sleep(20);
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(queries).toEqual([
-      { tsMs: expect.any(Number), turnId: "turn-1", query: "When is the deadline?", toolId: "call_1", toolName: "consult_knowledge" },
-    ]);
-    expect(results).toEqual([
-      {
-        tsMs: expect.any(Number),
-        turnId: "turn-1",
-        query: "When is the deadline?",
-        answer: "March 31.",
-        durationMs: 42,
-        grounded: true,
-        toolId: "call_1",
-        toolName: "consult_knowledge",
-      },
-    ]);
-
-    await closeSession(session);
+    expect(queries).toEqual([{ tsMs: expect.any(Number), turnId: "turn-1", ...query }]);
+    expect(results).toEqual([{ tsMs: expect.any(Number), turnId: "turn-1", ...result }]);
   });
 
   it("surfaces control and blocked delegate metadata through the existing result event", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const results: Array<Record<string, unknown>> = [];
-    session.on("delegate_result", (event) => results.push(event));
-    await session.start();
+    const session = await startSession();
+    const results = collectEvents(session, "delegate_result");
 
-    session.bus.push(Route.Background, {
-      kind: "delegate.result",
-      contextId: "turn-control",
-      timestampMs: Date.now(),
+    const control = { name: "handoff", payload: { targetAgent: "billing" } };
+    const blocked = { userFacingMessage: "I cannot help with that." };
+    pushBackground(session, "delegate.result", "turn-control", {
       query: "route me",
       answer: "",
       durationMs: 1,
       grounded: false,
-      control: { name: "handoff", payload: { targetAgent: "billing" } },
+      control,
     });
-    session.bus.push(Route.Background, {
-      kind: "delegate.result",
-      contextId: "turn-blocked",
-      timestampMs: Date.now(),
+    pushBackground(session, "delegate.result", "turn-blocked", {
       query: "blocked request",
       answer: "I cannot help with that.",
       durationMs: 2,
       grounded: false,
-      blocked: { userFacingMessage: "I cannot help with that." },
+      blocked,
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sleep(20);
 
     expect(results).toEqual([
-      expect.objectContaining({
-        turnId: "turn-control",
-        control: { name: "handoff", payload: { targetAgent: "billing" } },
-      }),
-      expect.objectContaining({
-        turnId: "turn-blocked",
-        blocked: { userFacingMessage: "I cannot help with that." },
-      }),
+      expect.objectContaining({ turnId: "turn-control", control }),
+      expect.objectContaining({ turnId: "turn-blocked", blocked }),
     ]);
-
-    await closeSession(session);
   });
 
   it("routes llm.client_message to agent_client_message and never feeds it to TTS", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const messages: Array<{ turnId: string; payload: unknown }> = [];
-    const ttsText: unknown[] = [];
-    session.on("agent_client_message", (event) => messages.push(event));
-    session.bus.on("tts.text", (pkt) => { ttsText.push(pkt); });
-    await session.start();
+    const session = await startSession();
+    const messages = collectEvents(session, "agent_client_message");
+    const ttsText = collectPackets(session.bus, "tts.text");
 
-    session.bus.push(Route.Main, {
-      kind: "llm.client_message",
-      contextId: "turn-cm",
-      timestampMs: Date.now(),
-      payload: { card: "invoice", amount: "42.00" },
-    } satisfies LlmClientMessagePacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "llm.client_message", "turn-cm", { payload: { card: "invoice", amount: "42.00" } });
+    await sleep(20);
 
     expect(messages).toEqual([
       expect.objectContaining({ turnId: "turn-cm", payload: { card: "invoice", amount: "42.00" } }),
     ]);
     expect(ttsText).toEqual([]);
-
-    await closeSession(session);
   });
 
   it("drops a client-message delivered for a turn already interrupted by barge-in", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const messages: Array<{ turnId: string; payload: unknown }> = [];
-    const metrics: string[] = [];
-    session.on("agent_client_message", (event) => messages.push(event));
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-    await session.start();
+    const session = await startSession();
+    const messages = collectEvents(session, "agent_client_message");
+    const metrics = collectMetricNames(session);
 
-    session.bus.push(Route.Critical, {
-      kind: "interrupt.detected",
-      contextId: "turn-cm",
-      timestampMs: Date.now(),
-      source: "vad",
-    } satisfies InterruptionDetectedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    session.bus.push(Route.Main, {
-      kind: "llm.client_message",
-      contextId: "turn-cm",
-      timestampMs: Date.now(),
-      payload: { card: "stale" },
-    } satisfies LlmClientMessagePacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "interrupt.detected", "turn-cm", { source: "vad" });
+    await sleep(20);
+    pushPacket(session.bus, "llm.client_message", "turn-cm", { payload: { card: "stale" } });
+    await sleep(20);
 
     expect(messages).toEqual([]);
     expect(metrics).toContain("llm.client_message_ignored_after_interrupt");
-
-    await closeSession(session);
   });
 
-  it("emits a decomposed turn_latency session event on first TTS audio", async () => {
-    const exporter = new InMemoryMetricsExporter();
-    const session = new VoiceAgentSession({
-      plugins: {},
-      metricsExporter: exporter,
-      observability: { sessionId: "session-1", provider: "cascade", model: "model-1", region: "region-1" },
-    });
-    const events: Array<Record<string, unknown>> = [];
-    session.on("turn_latency", (event) => {
-      events.push(event);
-    });
-    await session.start();
-
-    const t0 = 100_000;
-    session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId: "turn-1", timestampMs: t0 });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-1",
-      timestampMs: t0 + 200,
-      text: "what are the lab fees",
-      transcripts: [],
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, { kind: "llm.delta", contextId: "turn-1", timestampMs: t0 + 900, text: "The fee is ten dollars." });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-1",
-      timestampMs: t0 + 1150,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
-    });
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "turn-1",
-      timestampMs: t0 + 1200,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(events).toHaveLength(1);
-    expect(events[0]).toEqual({
-      tsMs: expect.any(Number),
-      turnId: "turn-1",
-      ttfaMs: 1150,
-      anchor: "speech_end",
-      eouDelayMs: 200,
-      llmTtftMs: 700,
-      textAggregationMs: 0,
-      ttsTtfbMs: 250,
-      unattributedMs: 0,
-      fillerUsed: false,
-      backchannelUsed: false,
-    });
-
-    expect(exporter.histograms.filter((h) => h.name.startsWith("turn.")).map((h) => [h.name, h.valueMs])).toEqual([
-      ["turn.ttfa_ms", 1150],
-      ["turn.eou_delay_ms", 200],
-      ["turn.llm_ttft_ms", 700],
-      ["turn.text_aggregation_ms", 0],
-      ["turn.tts_ttfb_ms", 250],
-      ["turn.unattributed_ms", 0],
-    ]);
-    for (const histogram of exporter.histograms.filter((h) => h.name.startsWith("turn."))) {
-      expect(histogram.tags).toEqual({
-        provider: "cascade",
-        model: "model-1",
-        region: "region-1",
-        cancelled: "false",
-        layer: "infrastructure",
-        anchor: "speech_end",
-        filler_used: "false",
-        backchannel_used: "false",
+  describe("turn_latency", () => {
+    it("emits a decomposed turn_latency session event on first TTS audio", async () => {
+      const exporter = new InMemoryMetricsExporter();
+      const { session, events } = await startLatencySession({
+        metricsExporter: exporter,
+        observability: { sessionId: "session-1", provider: "cascade", model: "model-1", region: "region-1" },
       });
-      expect(histogram.tags).not.toHaveProperty("sessionId");
-      expect(histogram.tags).not.toHaveProperty("speechId");
-    }
 
-    await closeSession(session);
-  });
+      const t0 = 100_000;
+      pushPacket(session.bus, "vad.speech_ended", "turn-1", {}, t0);
+      await sleep(10);
+      completeTurn(session, "turn-1", "what are the lab fees", t0 + 200);
+      await sleep(10);
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "The fee is ten dollars." }, t0 + 900);
+      await sleep(10);
+      pushAudio(session, "turn-1", SILENT_10MS, t0 + 1150);
+      pushPacket(session.bus, "tts.end", "turn-1", {}, t0 + 1200);
+      await sleep(20);
 
-  it("still emits turn_latency when a barge-in interrupts before tts.end", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const events: Array<Record<string, unknown>> = [];
-    session.on("turn_latency", (event) => {
-      events.push(event);
-    });
-    await session.start();
+      expect(events).toEqual([
+        {
+          tsMs: expect.any(Number),
+          turnId: "turn-1",
+          ttfaMs: 1150,
+          anchor: "speech_end",
+          eouDelayMs: 200,
+          llmTtftMs: 700,
+          textAggregationMs: 0,
+          ttsTtfbMs: 250,
+          unattributedMs: 0,
+          fillerUsed: false,
+          backchannelUsed: false,
+        },
+      ]);
 
-    const t0 = 600_000;
-    const ctx = "barged-turn";
-    session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId: ctx, timestampMs: t0 });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: ctx,
-      timestampMs: t0 + 100,
-      text: "hello",
-      transcripts: [],
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, { kind: "llm.delta", contextId: ctx, timestampMs: t0 + 300, text: "Hi." });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: ctx,
-      timestampMs: t0 + 700,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Critical, {
-      kind: "interrupt.detected",
-      contextId: ctx,
-      timestampMs: t0 + 900,
-      source: "vad",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(events).toHaveLength(1);
-    expect(events[0]?.["ttfaMs"]).toBe(700);
-    expect(events[0]?.["anchor"]).toBe("speech_end");
-
-    await session.close();
-  });
-
-  it("emits turn_latency when the realtime front rotates contextId mid-turn", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const events: Array<Record<string, unknown>> = [];
-    session.on("turn_latency", (event) => {
-      events.push(event);
-    });
-    await session.start();
-
-    const t0 = 500_000;
-    session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId: "ctx-a", timestampMs: t0 });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, {
-      kind: "turn.change",
-      contextId: "ctx-b",
-      previousContextId: "ctx-a",
-      reason: "realtime_response_started",
-      timestampMs: t0 + 200,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, { kind: "llm.delta", contextId: "ctx-b", timestampMs: t0 + 300, text: "Hi." });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "ctx-b",
-      timestampMs: t0 + 600,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(events).toHaveLength(1);
-    expect(events[0]?.["anchor"]).toBe("speech_end");
-    expect(events[0]?.["ttfaMs"]).toBe(600);
-
-    await session.close();
-  });
-
-  it("does not carry prior-context text stages into a new native turn", async () => {
-    const exporter = new InMemoryMetricsExporter();
-    const session = new VoiceAgentSession({ plugins: {}, metricsExporter: exporter });
-    const events: Array<Record<string, unknown>> = [];
-    session.on("turn_latency", (event) => {
-      events.push(event);
-    });
-    await session.start();
-
-    const t0 = 600_000;
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "idle-prior",
-      timestampMs: t0 - 100,
-      text: "The previous answer.",
-    });
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "native-response",
-      timestampMs: t0,
-    });
-    session.bus.push(Route.Main, {
-      kind: "turn.change",
-      contextId: "native-response",
-      previousContextId: "idle-prior",
-      reason: "realtime_response_started",
-      timestampMs: t0 + 1,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "native-response",
-      timestampMs: t0 + 798,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      turnId: "native-response",
-      anchor: "speech_end",
-      ttfaMs: 798,
-      unattributedMs: 798,
-    });
-    expect(events[0]?.["llmTtftMs"]).toBeUndefined();
-    expect(events[0]?.["textAggregationMs"]).toBeUndefined();
-    expect(events[0]?.["ttsTtfbMs"]).toBeUndefined();
-    expect(exporter.histograms.filter((h) => h.name.startsWith("turn.")).map((h) => h.name)).toEqual([
-      "turn.ttfa_ms",
-      "turn.unattributed_ms",
-    ]);
-
-    await session.close();
-  });
-
-  it("emits turn_latency when first audio arrives before eos", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const events: Array<Record<string, unknown>> = [];
-    session.on("turn_latency", (event) => {
-      events.push(event);
-    });
-    await session.start();
-
-    const t0 = 400_000;
-    session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId: "native-turn", timestampMs: t0 });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Background, {
-      kind: "metric.conversation",
-      contextId: "native-turn",
-      timestampMs: t0 + 50,
-      name: "llm.call_started",
-      value: "1",
-    });
-    session.bus.push(Route.Background, {
-      kind: "metric.conversation",
-      contextId: "native-turn",
-      timestampMs: t0 + 50,
-      name: "llm.pass_ttft_ms",
-      value: "100",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, { kind: "llm.delta", contextId: "native-turn", timestampMs: t0 + 100, text: "Hello." });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "native-turn",
-      timestampMs: t0 + 400,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "native-turn",
-      timestampMs: t0 + 1_000,
-      text: "hello",
-      transcripts: [],
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      turnId: "native-turn",
-      ttfaMs: 400,
-      anchor: "speech_end",
-      llmTtftMs: 100,
-      textAggregationMs: 0,
-      ttsTtfbMs: 300,
-      unattributedMs: 0,
-      llmCallCount: 1,
-      llmPassTtftMs: [100],
+      const histograms = exporter.histograms.filter((h) => h.name.startsWith("turn."));
+      expect(histograms.map((h) => [h.name, h.valueMs])).toEqual([
+        ["turn.ttfa_ms", 1150],
+        ["turn.eou_delay_ms", 200],
+        ["turn.llm_ttft_ms", 700],
+        ["turn.text_aggregation_ms", 0],
+        ["turn.tts_ttfb_ms", 250],
+        ["turn.unattributed_ms", 0],
+      ]);
+      for (const histogram of histograms) {
+        expect(histogram.tags).toEqual({
+          provider: "cascade",
+          model: "model-1",
+          region: "region-1",
+          cancelled: "false",
+          layer: "infrastructure",
+          anchor: "speech_end",
+          filler_used: "false",
+          backchannel_used: "false",
+        });
+        expect(histogram.tags).not.toHaveProperty("sessionId");
+        expect(histogram.tags).not.toHaveProperty("speechId");
+      }
     });
 
-    await closeSession(session);
-  });
+    it("still emits turn_latency when a barge-in interrupts before tts.end", async () => {
+      const { session, events } = await startLatencySession();
 
-  it("turn_latency anchors TTFA to eos when no VAD speech-end was seen, and marks filler turns", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, latencyFillerEnabled: true });
-    const events: Array<Record<string, unknown>> = [];
-    session.on("turn_latency", (event) => {
-      events.push(event);
-    });
-    await session.start();
+      const t0 = 600_000;
+      pushPacket(session.bus, "vad.speech_ended", "barged-turn", {}, t0);
+      await sleep(10);
+      completeTurn(session, "barged-turn", "hello", t0 + 100);
+      await sleep(10);
+      pushPacket(session.bus, "llm.delta", "barged-turn", { text: "Hi." }, t0 + 300);
+      await sleep(10);
+      pushAudio(session, "barged-turn", SILENT_10MS, t0 + 700);
+      await sleep(10);
+      pushPacket(session.bus, "interrupt.detected", "barged-turn", { source: "vad" }, t0 + 900);
+      await sleep(20);
 
-    const t0 = 200_000;
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-2",
-      timestampMs: t0,
-      text: "tell me about registration holds",
-      transcripts: [],
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-2",
-      timestampMs: t0 + 400,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
-    });
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "turn-2",
-      timestampMs: t0 + 450,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      turnId: "turn-2",
-      ttfaMs: 400,
-      anchor: "eos",
-      fillerUsed: true,
-      backchannelUsed: false,
-      unattributedMs: 0,
-    });
-    expect(events[0]!["eouDelayMs"]).toBeUndefined();
-
-    await closeSession(session);
-  });
-
-  it("includes provider passes that finish after first audio", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const events: Array<Record<string, unknown>> = [];
-    session.on("turn_latency", (event) => {
-      events.push(event);
-    });
-    await session.start();
-
-    const t0 = 700_000;
-    session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId: "tool-turn", timestampMs: t0 });
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "tool-turn",
-      timestampMs: t0 + 200,
-      text: "check the fee",
-      transcripts: [],
-    });
-    session.bus.push(Route.Main, {
-      kind: "metric.conversation",
-      contextId: "tool-turn",
-      timestampMs: t0 + 200,
-      name: "llm.call_started",
-      value: "1",
-    });
-    session.bus.push(Route.Main, {
-      kind: "metric.conversation",
-      contextId: "tool-turn",
-      timestampMs: t0 + 300,
-      name: "llm.pass_ttft_ms",
-      value: "100",
-    });
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "tool-turn",
-      timestampMs: t0 + 300,
-      text: "Let me check.",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "tool-turn",
-      timestampMs: t0 + 400,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
-    });
-    session.bus.push(Route.Main, {
-      kind: "metric.conversation",
-      contextId: "tool-turn",
-      timestampMs: t0 + 600,
-      name: "llm.call_started",
-      value: "1",
-    });
-    session.bus.push(Route.Main, {
-      kind: "metric.conversation",
-      contextId: "tool-turn",
-      timestampMs: t0 + 800,
-      name: "llm.pass_ttft_ms",
-      value: "200",
-    });
-    session.bus.push(Route.Main, {
-      kind: "llm.done",
-      contextId: "tool-turn",
-      timestampMs: t0 + 900,
-      text: "Let me check. The fee is ten dollars.",
-    });
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "tool-turn",
-      timestampMs: t0 + 950,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      turnId: "tool-turn",
-      ttfaMs: 400,
-      eouDelayMs: 200,
-      llmTtftMs: 100,
-      textAggregationMs: 0,
-      ttsTtfbMs: 100,
-      unattributedMs: 0,
-      llmCallCount: 2,
-      llmPassTtftMs: [100, 200],
+      expect(events).toEqual([expect.objectContaining({ ttfaMs: 700, anchor: "speech_end" })]);
     });
 
-    await session.close();
-  });
+    it("emits turn_latency when the realtime front rotates contextId mid-turn", async () => {
+      const { session, events } = await startLatencySession();
 
-  it("does not emit turn_latency for audio without a voice or endpoint anchor", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const events: unknown[] = [];
-    session.on("turn_latency", (event) => { events.push(event); });
-    await session.start();
+      const t0 = 500_000;
+      const rotation = { previousContextId: "ctx-a", reason: "realtime_response_started" };
+      pushPacket(session.bus, "vad.speech_ended", "ctx-a", {}, t0);
+      await sleep(10);
+      pushPacket(session.bus, "turn.change", "ctx-b", rotation, t0 + 200);
+      await sleep(10);
+      pushPacket(session.bus, "llm.delta", "ctx-b", { text: "Hi." }, t0 + 300);
+      await sleep(10);
+      pushAudio(session, "ctx-b", SILENT_10MS, t0 + 600);
+      await sleep(20);
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "text-only",
-      timestampMs: 500_400,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
+      expect(events).toEqual([expect.objectContaining({ ttfaMs: 600, anchor: "speech_end" })]);
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(events).toEqual([]);
-    await closeSession(session);
-  });
+    it("does not carry prior-context text stages into a new native turn", async () => {
+      const exporter = new InMemoryMetricsExporter();
+      const { session, events } = await startLatencySession({ metricsExporter: exporter });
 
-  describe("turn_latency under two-loop drain ordering", () => {
-    it("emits turn_latency when the media loop dispatches first tts.audio before the Main anchor", async () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      const events: Array<Record<string, unknown>> = [];
-      session.on("turn_latency", (event) => {
-        events.push(event);
-      });
-      const { release } = installMainDrainBlocker(session.bus);
-      await session.start();
-
-      const t0 = 900_000;
-      const ctx = "media-first-turn";
-      session.bus.push(Route.Main, {
-        kind: "llm.delta",
-        contextId: ctx,
-        timestampMs: t0 - 50,
-        text: "block main drain",
-      });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId: ctx, timestampMs: t0 });
-      session.bus.push(Route.Media, {
-        kind: "tts.audio",
-        contextId: ctx,
-        timestampMs: t0 + 350,
-        audio: new Uint8Array(320),
-        sampleRateHz: 16000,
-      });
-      release();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      const t0 = 600_000;
+      const rotation = { previousContextId: "idle-prior", reason: "realtime_response_started" };
+      pushPacket(session.bus, "llm.delta", "idle-prior", { text: "The previous answer." }, t0 - 100);
+      pushPacket(session.bus, "vad.speech_ended", "native-response", {}, t0);
+      pushPacket(session.bus, "turn.change", "native-response", rotation, t0 + 1);
+      await sleep(20);
+      pushAudio(session, "native-response", SILENT_10MS, t0 + 798);
+      await sleep(20);
 
       expect(events).toHaveLength(1);
       expect(events[0]).toMatchObject({
-        turnId: ctx,
-        ttfaMs: 350,
+        turnId: "native-response",
         anchor: "speech_end",
+        ttfaMs: 798,
+        unattributedMs: 798,
       });
+      expect(events[0]?.llmTtftMs).toBeUndefined();
+      expect(events[0]?.textAggregationMs).toBeUndefined();
+      expect(events[0]?.ttsTtfbMs).toBeUndefined();
+      expect(exporter.histograms.filter((h) => h.name.startsWith("turn.")).map((h) => h.name)).toEqual([
+        "turn.ttfa_ms",
+        "turn.unattributed_ms",
+      ]);
+    });
 
-      await closeSession(session);
+    it("emits turn_latency when first audio arrives before eos", async () => {
+      const { session, events } = await startLatencySession();
+
+      const t0 = 400_000;
+      pushPacket(session.bus, "vad.speech_ended", "native-turn", {}, t0);
+      await sleep(10);
+      pushBackground(session, "metric.conversation", "native-turn", { name: "llm.call_started", value: "1" }, t0 + 50);
+      pushBackground(session, "metric.conversation", "native-turn", { name: "llm.pass_ttft_ms", value: "100" }, t0 + 50);
+      await sleep(10);
+      pushPacket(session.bus, "llm.delta", "native-turn", { text: "Hello." }, t0 + 100);
+      await sleep(10);
+      pushAudio(session, "native-turn", SILENT_10MS, t0 + 400);
+      await sleep(10);
+      completeTurn(session, "native-turn", "hello", t0 + 1_000);
+      await sleep(20);
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        turnId: "native-turn",
+        ttfaMs: 400,
+        anchor: "speech_end",
+        llmTtftMs: 100,
+        textAggregationMs: 0,
+        ttsTtfbMs: 300,
+        unattributedMs: 0,
+        llmCallCount: 1,
+        llmPassTtftMs: [100],
+      });
+    });
+
+    it("turn_latency anchors TTFA to eos when no VAD speech-end was seen, and marks filler turns", async () => {
+      const { session, events } = await startLatencySession({ latencyFillerEnabled: true });
+
+      const t0 = 200_000;
+      completeTurn(session, "turn-2", "tell me about registration holds", t0);
+      await sleep(10);
+      pushAudio(session, "turn-2", SILENT_10MS, t0 + 400);
+      pushPacket(session.bus, "tts.end", "turn-2", {}, t0 + 450);
+      await sleep(20);
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        turnId: "turn-2",
+        ttfaMs: 400,
+        anchor: "eos",
+        fillerUsed: true,
+        backchannelUsed: false,
+        unattributedMs: 0,
+      });
+      expect(events[0]!.eouDelayMs).toBeUndefined();
+    });
+
+    it("includes provider passes that finish after first audio", async () => {
+      const { session, events } = await startLatencySession();
+      const pushMetric = (name: string, value: string, timestampMs: number) =>
+        pushPacket(session.bus, "metric.conversation", "tool-turn", { name, value }, timestampMs);
+
+      const t0 = 700_000;
+      pushPacket(session.bus, "vad.speech_ended", "tool-turn", {}, t0);
+      completeTurn(session, "tool-turn", "check the fee", t0 + 200);
+      pushMetric("llm.call_started", "1", t0 + 200);
+      pushMetric("llm.pass_ttft_ms", "100", t0 + 300);
+      pushPacket(session.bus, "llm.delta", "tool-turn", { text: "Let me check." }, t0 + 300);
+      await sleep(20);
+      pushAudio(session, "tool-turn", SILENT_10MS, t0 + 400);
+      pushMetric("llm.call_started", "1", t0 + 600);
+      pushMetric("llm.pass_ttft_ms", "200", t0 + 800);
+      pushPacket(session.bus, "llm.done", "tool-turn", { text: "Let me check. The fee is ten dollars." }, t0 + 900);
+      pushPacket(session.bus, "tts.end", "tool-turn", {}, t0 + 950);
+      await sleep(20);
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        turnId: "tool-turn",
+        ttfaMs: 400,
+        eouDelayMs: 200,
+        llmTtftMs: 100,
+        textAggregationMs: 0,
+        ttsTtfbMs: 100,
+        unattributedMs: 0,
+        llmCallCount: 2,
+        llmPassTtftMs: [100, 200],
+      });
+    });
+
+    it("does not emit turn_latency for audio without a voice or endpoint anchor", async () => {
+      const { session, events } = await startLatencySession();
+
+      pushAudio(session, "text-only", SILENT_10MS, 500_400);
+      await sleep(20);
+
+      expect(events).toEqual([]);
+    });
+
+    it("emits turn_latency when the media loop dispatches first tts.audio before the Main anchor", async () => {
+      const t0 = 900_000;
+      const { session, events, release } = await startLatencySessionWithBlockedMain("media-first-turn", t0 - 50);
+
+      pushPacket(session.bus, "vad.speech_ended", "media-first-turn", {}, t0);
+      pushAudio(session, "media-first-turn", SILENT_10MS, t0 + 350);
+      release();
+      await sleep(50);
+
+      expect(events).toEqual([
+        expect.objectContaining({ turnId: "media-first-turn", ttfaMs: 350, anchor: "speech_end" }),
+      ]);
     });
 
     it("emits turn_latency exactly once when the Main anchor lands before first tts.audio", async () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      const events: Array<Record<string, unknown>> = [];
-      session.on("turn_latency", (event) => {
-        events.push(event);
-      });
-      await session.start();
+      const { session, events } = await startLatencySession();
 
       const t0 = 910_000;
-      const ctx = "anchor-first-turn";
-      session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId: ctx, timestampMs: t0 });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      session.bus.push(Route.Main, {
-        kind: "eos.turn_complete",
-        contextId: ctx,
-        timestampMs: t0 + 100,
-        text: "hello",
-        transcripts: [],
-      });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      session.bus.push(Route.Media, {
-        kind: "tts.audio",
-        contextId: ctx,
-        timestampMs: t0 + 500,
-        audio: new Uint8Array(320),
-        sampleRateHz: 16000,
-      });
-      session.bus.push(Route.Main, {
-        kind: "tts.end",
-        contextId: ctx,
-        timestampMs: t0 + 550,
-      });
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      pushPacket(session.bus, "vad.speech_ended", "anchor-first-turn", {}, t0);
+      await sleep(20);
+      completeTurn(session, "anchor-first-turn", "hello", t0 + 100);
+      await sleep(20);
+      pushAudio(session, "anchor-first-turn", SILENT_10MS, t0 + 500);
+      pushPacket(session.bus, "tts.end", "anchor-first-turn", {}, t0 + 550);
+      await sleep(50);
 
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({
-        turnId: ctx,
-        ttfaMs: 500,
-        anchor: "speech_end",
-      });
-
-      await closeSession(session);
+      expect(events).toEqual([
+        expect.objectContaining({ turnId: "anchor-first-turn", ttfaMs: 500, anchor: "speech_end" }),
+      ]);
     });
 
     it("carries a pending turn_latency across contextId rotation when audio beat the anchor", async () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      const events: Array<Record<string, unknown>> = [];
-      session.on("turn_latency", (event) => {
-        events.push(event);
-      });
-      const { release } = installMainDrainBlocker(session.bus);
-      await session.start();
-
       const t0 = 920_000;
-      session.bus.push(Route.Main, {
-        kind: "llm.delta",
-        contextId: "ctx-a",
-        timestampMs: t0 - 50,
-        text: "block main drain",
-      });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId: "ctx-a", timestampMs: t0 + 100 });
-      session.bus.push(Route.Main, {
-        kind: "turn.change",
-        contextId: "ctx-b",
-        previousContextId: "ctx-a",
-        reason: "realtime_response_started",
-        timestampMs: t0 + 150,
-      });
-      session.bus.push(Route.Media, {
-        kind: "tts.audio",
-        contextId: "ctx-b",
-        timestampMs: t0 + 400,
-        audio: new Uint8Array(320),
-        sampleRateHz: 16000,
-      });
+      const { session, events, release } = await startLatencySessionWithBlockedMain("ctx-a", t0 - 50);
+
+      const rotation = { previousContextId: "ctx-a", reason: "realtime_response_started" };
+      pushPacket(session.bus, "vad.speech_ended", "ctx-a", {}, t0 + 100);
+      pushPacket(session.bus, "turn.change", "ctx-b", rotation, t0 + 150);
+      pushAudio(session, "ctx-b", SILENT_10MS, t0 + 400);
       release();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await sleep(50);
 
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({
-        turnId: "ctx-b",
-        ttfaMs: 300,
-        anchor: "speech_end",
-      });
-
-      await closeSession(session);
+      expect(events).toEqual([expect.objectContaining({ turnId: "ctx-b", ttfaMs: 300, anchor: "speech_end" })]);
     });
 
     it("does not emit turn_latency for text-injected audio even when media beats Main", async () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      const events: unknown[] = [];
-      session.on("turn_latency", (event) => {
-        events.push(event);
-      });
-      const { release } = installMainDrainBlocker(session.bus);
-      await session.start();
-
       const t0 = 930_000;
-      session.bus.push(Route.Main, {
-        kind: "llm.delta",
-        contextId: "text-injected",
-        timestampMs: t0 - 50,
-        text: "block main drain",
-      });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      session.bus.push(Route.Media, {
-        kind: "tts.audio",
-        contextId: "text-injected",
-        timestampMs: t0 + 200,
-        audio: new Uint8Array(320),
-        sampleRateHz: 16000,
-      });
-      session.bus.push(Route.Main, {
-        kind: "llm.delta",
-        contextId: "text-injected",
-        timestampMs: t0 + 100,
-        text: "Injected reply with no voice anchor.",
-      });
+      const { session, events, release } = await startLatencySessionWithBlockedMain("text-injected", t0 - 50);
+
+      pushAudio(session, "text-injected", SILENT_10MS, t0 + 200);
+      pushPacket(session.bus, "llm.delta", "text-injected", { text: "Injected reply with no voice anchor." }, t0 + 100);
       release();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await sleep(50);
 
       expect(events).toEqual([]);
-      await closeSession(session);
     });
-  });
 
-  it("turn_latency is not emitted for an interrupted turn", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const events: unknown[] = [];
-    session.on("turn_latency", (event) => {
-      events.push(event);
-    });
-    await session.start();
+    it("turn_latency is not emitted for an interrupted turn", async () => {
+      const { session, events } = await startLatencySession();
 
-    const t0 = 300_000;
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-3",
-      timestampMs: t0,
-      text: "hello there",
-      transcripts: [],
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Critical, {
-      kind: "interrupt.detected",
-      contextId: "turn-3",
-      timestampMs: t0 + 100,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-3",
-      timestampMs: t0 + 300,
-      audio: new Uint8Array(320),
-      sampleRateHz: 16000,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+      const t0 = 300_000;
+      completeTurn(session, "turn-3", "hello there", t0);
+      await sleep(10);
+      pushPacket(session.bus, "interrupt.detected", "turn-3", {}, t0 + 100);
+      await sleep(10);
+      pushAudio(session, "turn-3", SILENT_10MS, t0 + 300);
+      await sleep(20);
 
-    expect(events).toHaveLength(0);
-
-    await closeSession(session);
+      expect(events).toEqual([]);
+    });
   });
 
   describe("session_start", () => {
     it("decomposes startup latency and omits absent stage fields", () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      const events: Array<Record<string, unknown>> = [];
-      session.on("session_start", (event) => {
-        events.push(event as Record<string, unknown>);
-      });
+      const session = createSession();
+      const events = collectEvents(session, "session_start");
 
       session.noteSessionStart({
         connectedAtMs: 1000,
@@ -1382,241 +775,108 @@ describe("VoiceAgentSession", () => {
       });
 
       expect(events).toHaveLength(1);
-      expect(events[0]).toEqual({
-        tsMs: 2000,
-        totalMs: 1000,
-        transportMs: 100,
-        admissionMs: 300,
-        unattributedMs: 600,
-      });
+      expect(events[0]).toEqual({ tsMs: 2000, totalMs: 1000, transportMs: 100, admissionMs: 300, unattributedMs: 600 });
       expect(events[0]).not.toHaveProperty("pluginInitMs");
     });
 
-    it("unattributedMs equals totalMs minus only the stages that resolved", () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      const events: Array<Record<string, unknown>> = [];
-      session.on("session_start", (event) => {
-        events.push(event as Record<string, unknown>);
-      });
+    it("reports unattributedMs as totalMs minus the resolved stages, and ignores a second noteSessionStart", () => {
+      const session = createSession();
+      const events = collectEvents(session, "session_start");
 
-      session.noteSessionStart({
+      const boundaries = {
         connectedAtMs: 0,
         admissionStartedAtMs: 50,
         admissionEndedAtMs: 150,
         pluginInitStartedAtMs: 200,
         readyAtMs: 500,
-      });
-
-      expect(events[0]).toEqual({
-        tsMs: 500,
-        totalMs: 500,
-        transportMs: 50,
-        admissionMs: 100,
-        pluginInitMs: 300,
-        unattributedMs: 50,
-      });
-    });
-
-    it("a second noteSessionStart call is a no-op", () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      let count = 0;
-      session.on("session_start", () => {
-        count += 1;
-      });
-
-      const boundaries = {
-        connectedAtMs: 0,
-        admissionStartedAtMs: 10,
-        admissionEndedAtMs: 20,
-        pluginInitStartedAtMs: 30,
-        readyAtMs: 100,
       };
       session.noteSessionStart(boundaries);
       session.noteSessionStart(boundaries);
 
-      expect(count).toBe(1);
+      expect(events).toEqual([
+        { tsMs: 500, totalMs: 500, transportMs: 50, admissionMs: 100, pluginInitMs: 300, unattributedMs: 50 },
+      ]);
     });
   });
 
-  it("IP-C3: tool_call_cue.delayed emits interaction.backchannel end-to-end", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, delayCueAfterMs: 30 });
-    const backchannels: InteractionBackchannelPacket[] = [];
-    session.bus.on("interaction.backchannel", (pkt) => {
-      backchannels.push(pkt as InteractionBackchannelPacket);
-    });
-    await session.start();
+  describe("tool call cues", () => {
+    const CALL = { toolId: "t1", toolName: "consult_knowledge" };
 
-    session.bus.push(Route.Main, {
-      kind: "llm.tool_call",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      toolId: "t1",
-      toolName: "consult_knowledge",
-      toolArgs: { query: "fees" },
-    });
+    async function startToolCall(config: Partial<VoiceAgentSessionConfig>) {
+      const session = await startSession(config);
+      const cues = collectEvents(session, "tool_call_cue");
+      const backchannels = collectPackets(session.bus, "interaction.backchannel");
+      const interrupts = collectPackets(session.bus, "interrupt.tts");
+      pushPacket(session.bus, "llm.tool_call", "turn-1", { ...CALL, toolArgs: { query: "fees" } });
+      return { session, cues, phases: () => cues.map((cue) => cue.phase), backchannels, interrupts };
+    }
 
-    await new Promise((resolve) => setTimeout(resolve, 70));
+    it("IP-C3: tool_call_cue.delayed emits interaction.backchannel end-to-end", async () => {
+      const { backchannels } = await startToolCall({ delayCueAfterMs: 30 });
+      await sleep(70);
 
-    expect(backchannels).toHaveLength(1);
-    expect(backchannels[0]).toMatchObject({ contextId: "turn-1", cue: "mm_hmm" });
-
-    await closeSession(session);
-  });
-
-  it("G3/WBS-3: tool-call lifecycle cues fire started → delayed → complete", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, delayCueAfterMs: 30 });
-    const cues: Array<{ phase: string; turnId: string; toolId: string; toolName: string; afterMs?: number }> = [];
-    session.on("tool_call_cue", (event) => cues.push(event));
-    await session.start();
-
-    session.bus.push(Route.Main, {
-      kind: "llm.tool_call",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      toolId: "t1",
-      toolName: "consult_knowledge",
-      toolArgs: { query: "fees" },
+      expect(backchannels).toHaveLength(1);
+      expect(backchannels[0]).toMatchObject({ contextId: "turn-1", cue: "mm_hmm" });
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 70));
+    it("G3/WBS-3: tool-call lifecycle cues fire started → delayed → complete", async () => {
+      const { session, cues, phases } = await startToolCall({ delayCueAfterMs: 30 });
+      await sleep(70);
+      pushPacket(session.bus, "llm.tool_result", "turn-1", { ...CALL, result: "answer" });
+      await sleep(20);
 
-    session.bus.push(Route.Main, {
-      kind: "llm.tool_result",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      toolId: "t1",
-      toolName: "consult_knowledge",
-      result: "answer",
+      expect(phases()).toEqual(["started", "delayed", "complete"]);
+      expect(cues[0]).toMatchObject({ turnId: "turn-1", ...CALL });
+      expect(cues[1]!.afterMs).toBe(30);
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    it("G3/WBS-3: no delayed cue when the result beats the timer", async () => {
+      const { session, phases } = await startToolCall({ delayCueAfterMs: 5000 });
+      pushPacket(session.bus, "llm.tool_result", "turn-1", { ...CALL, result: "fast answer" });
+      await sleep(30);
 
-    expect(cues.map((cue) => cue.phase)).toEqual(["started", "delayed", "complete"]);
-    expect(cues[0]).toMatchObject({ turnId: "turn-1", toolId: "t1", toolName: "consult_knowledge" });
-    expect(cues[1]!.afterMs).toBe(30);
-
-    await closeSession(session);
-  });
-
-  it("G3/WBS-3: no delayed cue when the result beats the timer; timer 0 disables it", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, delayCueAfterMs: 5000 });
-    const cues: Array<{ phase: string }> = [];
-    session.on("tool_call_cue", (event) => cues.push(event));
-    await session.start();
-
-    session.bus.push(Route.Main, {
-      kind: "llm.tool_call",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      toolId: "t1",
-      toolName: "consult_knowledge",
-      toolArgs: {},
-    });
-    session.bus.push(Route.Main, {
-      kind: "llm.tool_result",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      toolId: "t1",
-      toolName: "consult_knowledge",
-      result: "fast answer",
+      expect(phases()).toEqual(["started", "complete"]);
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(cues.map((cue) => cue.phase)).toEqual(["started", "complete"]);
+    it("G3/WBS-3: timer 0 disables the delayed cue", async () => {
+      const { phases } = await startToolCall({ delayCueAfterMs: 0 });
+      await sleep(30);
 
-    await closeSession(session);
-
-    const disabled = new VoiceAgentSession({ plugins: {}, delayCueAfterMs: 0 });
-    const disabledCues: Array<{ phase: string }> = [];
-    disabled.on("tool_call_cue", (event) => disabledCues.push(event));
-    await disabled.start();
-    disabled.bus.push(Route.Main, {
-      kind: "llm.tool_call",
-      contextId: "turn-2",
-      timestampMs: Date.now(),
-      toolId: "t2",
-      toolName: "consult_knowledge",
-      toolArgs: {},
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(disabledCues.map((cue) => cue.phase)).toEqual(["started"]);
-    await closeSession(disabled);
-  });
-
-  it("G3/WBS-3: llm.error while a tool call is pending fires the failed cue", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, delayCueAfterMs: 0 });
-    const cues: Array<{ phase: string; toolId: string }> = [];
-    session.on("tool_call_cue", (event) => cues.push(event));
-    await session.start();
-
-    session.bus.push(Route.Main, {
-      kind: "llm.tool_call",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      toolId: "t1",
-      toolName: "consult_knowledge",
-      toolArgs: {},
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Critical, {
-      kind: "llm.error",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      component: "bridge",
-      category: ErrorCategory.NetworkTimeout,
-      cause: new Error("delegate failed"),
-      isRecoverable: true,
+      expect(phases()).toEqual(["started"]);
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(cues.map((cue) => cue.phase)).toEqual(["started", "failed"]);
-    expect(cues[1]!.toolId).toBe("t1");
+    it("G3/WBS-3: llm.error while a tool call is pending fires the failed cue", async () => {
+      const { session, cues, phases } = await startToolCall({ delayCueAfterMs: 0 });
+      await sleep(10);
+      pushPacket(session.bus, "llm.error", "turn-1", {
+        component: "bridge",
+        category: ErrorCategory.NetworkTimeout,
+        cause: new Error("delegate failed"),
+        isRecoverable: true,
+      });
+      await sleep(30);
 
-    await closeSession(session);
-  });
-
-  it("G3/WBS-3 (R5): barge-in fails the pending cue and the interrupt path is unaffected", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, delayCueAfterMs: 5000, minInterruptionMs: 0 });
-    const cues: Array<{ phase: string }> = [];
-    const interrupts: string[] = [];
-    session.on("tool_call_cue", (event) => cues.push(event));
-    session.bus.on("interrupt.tts", (pkt) => { interrupts.push((pkt as { contextId: string }).contextId); });
-    await session.start();
-
-    session.bus.push(Route.Main, {
-      kind: "llm.tool_call",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      toolId: "t1",
-      toolName: "consult_knowledge",
-      toolArgs: {},
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Critical, {
-      kind: "interrupt.detected",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      source: "client",
+      expect(phases()).toEqual(["started", "failed"]);
+      expect(cues[1]!.toolId).toBe("t1");
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(cues.map((cue) => cue.phase)).toEqual(["started", "failed"]);
-    expect(interrupts).toContain("turn-1");
+    it("G3/WBS-3 (R5): barge-in fails the pending cue and the interrupt path is unaffected", async () => {
+      const { session, phases, interrupts } = await startToolCall({ delayCueAfterMs: 5000, minInterruptionMs: 0 });
+      await sleep(10);
+      pushPacket(session.bus, "interrupt.detected", "turn-1", { source: "client" });
+      await sleep(30);
 
-    await closeSession(session);
+      expect(phases()).toEqual(["started", "failed"]);
+      expect(interrupts.map((pkt) => pkt.contextId)).toContain("turn-1");
+    });
   });
 
   it("emits normalized debug events for bus packets", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
+    const session = createSession();
     const reader = session.debugEvents.getReader();
     await session.start();
 
-    session.bus.push(Route.Main, {
-      kind: "user.text_received",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "hello",
-    });
+    pushPacket(session.bus, "user.text_received", "turn-1", { text: "hello" });
 
     let first = await reader.read();
     while (!first.done && first.value?.data.kind !== "user.text_received") {
@@ -1627,70 +887,43 @@ describe("VoiceAgentSession", () => {
     expect(first.value).toMatchObject({
       component: "bus",
       type: "packet",
-      data: {
-        context_id: "turn-1",
-        route: "Main",
-        kind: "user.text_received",
-      },
+      data: { context_id: "turn-1", route: "Main", kind: "user.text_received" },
     });
 
-    await closeSession(session);
+    await session.close();
   });
 
   it("finalizes plugins in deterministic reverse stage order", async () => {
     const closeOrder: string[] = [];
-    const session = new VoiceAgentSession({
-      plugins: {
-        recorder: {},
-        tts: {},
-        vad: {},
-        stt: {},
-      },
-    });
-
-    session.registerPlugin("recorder", new OrderedClosePlugin("recorder", closeOrder));
-    session.registerPlugin("tts", new OrderedClosePlugin("tts", closeOrder));
-    session.registerPlugin("vad", new OrderedClosePlugin("vad", closeOrder));
-    session.registerPlugin("stt", new OrderedClosePlugin("stt", closeOrder));
-
-    await session.start();
+    const session = await startSession({}, closeRecordingPlugins(closeOrder, "recorder", "tts", "vad", "stt"));
     await session.close();
 
     expect(closeOrder).toEqual(["vad", "tts", "stt", "recorder"]);
   });
 
   it("shares one in-flight close across concurrent callers", async () => {
-    const plugin = new SlowClosePlugin();
-    const session = new VoiceAgentSession({ plugins: { recorder: {} } });
-
-    session.registerPlugin("recorder", plugin);
-    await session.start();
+    const close = vi.fn(() => sleep(20));
+    const session = await startSession({}, { recorder: stubPlugin({ close }) });
     await Promise.all([session.close(), session.close(), session.close()]);
 
-    expect(plugin.closeCount).toBe(1);
+    expect(close).toHaveBeenCalledTimes(1);
     expect(session.state).toBe("closed");
   });
 
   it("tears down initialized plugins in reverse order after init failure", async () => {
     const closeOrder: string[] = [];
-    const errors: Array<{ stage: string; message: string }> = [];
-    const session = new VoiceAgentSession({
-      plugins: {
-        recorder: {},
-        stt: {},
-        tts: {},
-      },
+    const session = createSession({}, {
+      ...closeRecordingPlugins(closeOrder, "recorder", "stt"),
+      tts: stubPlugin({
+        initialize: async () => {
+          throw new Error("init failed");
+        },
+      }),
     });
-
-    session.registerPlugin("recorder", new OrderedClosePlugin("recorder", closeOrder));
-    session.registerPlugin("stt", new OrderedClosePlugin("stt", closeOrder));
-    session.registerPlugin("tts", new FailingInitPlugin());
-    session.on("error", (event) => {
-      errors.push({ stage: event.stage, message: event.message });
-    });
+    const errors = collectEvents(session, "error");
 
     await expect(session.start()).rejects.toThrow("Initialization failed at tts/tts");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sleep(20);
 
     expect(session.state).toBe("failed");
     expect(closeOrder).toEqual(["stt", "recorder"]);
@@ -1700,305 +933,107 @@ describe("VoiceAgentSession", () => {
         message: expect.stringContaining("Initialization failed: tts/tts"),
       }),
     ]);
-
-    await closeSession(session);
   });
 
   it("switches audio to text immediately and tears down audio plugins in background", async () => {
     const closeOrder: string[] = [];
-    const session = new VoiceAgentSession({
-      plugins: {
-        stt: {},
-        tts: {},
-        vad: {},
-      },
-    });
-    const completed: ModeSwitchCompletedPacket[] = [];
-
-    session.registerPlugin("stt", new OrderedClosePlugin("stt", closeOrder));
-    session.registerPlugin("tts", new OrderedClosePlugin("tts", closeOrder));
-    session.registerPlugin("vad", new OrderedClosePlugin("vad", closeOrder));
-
-    await session.start();
-    session.bus.on("mode.switch_completed", (pkt) => {
-      completed.push(pkt as ModeSwitchCompletedPacket);
-    });
+    const session = await startSession({}, closeRecordingPlugins(closeOrder, "stt", "tts", "vad"));
+    const completed = collectPackets(session.bus, "mode.switch_completed");
 
     await session.switchMode("text");
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await sleep(30);
 
-    expect(completed).toEqual([
-      expect.objectContaining({
-        kind: "mode.switch_completed",
-        mode: "text",
-      }),
-    ]);
+    expect(completed).toEqual([expect.objectContaining({ kind: "mode.switch_completed", mode: "text" })]);
     expect(closeOrder).toEqual(["vad", "tts", "stt"]);
-
-    await closeSession(session);
   });
 
   it("routes EOS completions to normalized user input", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const userInputs: UserInputPacket[] = [];
+    const session = await startSession();
+    const userInputs = collectPackets(session.bus, "user.input");
 
-    await session.start();
-    session.bus.on("user.input", (pkt) => {
-      userInputs.push(pkt as UserInputPacket);
-    });
-
-    const eosPacket: EndOfSpeechPacket = {
-      kind: "eos.turn_complete",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
+    const turn = { contextId: "turn-1", timestampMs: Date.now(), text: "hello world" };
+    pushPacket(session.bus, "eos.turn_complete", "turn-1", {
       text: "hello world",
-      transcripts: [
-        {
-          kind: "stt.result",
-          contextId: "turn-1",
-          timestampMs: Date.now(),
-          text: "hello world",
-          confidence: 0.9,
-          language: "en-US",
-        },
-      ],
-    };
-    session.bus.push(Route.Main, eosPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
+      transcripts: [{ kind: "stt.result", ...turn, confidence: 0.9, language: "en-US" }],
+    });
+    await sleep(20);
 
     expect(userInputs).toEqual([
-      {
-        kind: "user.input",
-        contextId: "turn-1",
-        timestampMs: expect.any(Number),
-        text: "hello world",
-        language: "en-US",
-      },
+      { kind: "user.input", ...turn, timestampMs: expect.any(Number), language: "en-US" },
     ]);
-
-    await closeSession(session);
   });
 
-  it("routes sentence-complete LLM output to TTS text and done packets", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const ttsText: TextToSpeechTextPacket[] = [];
-    const ttsDone: TextToSpeechDonePacket[] = [];
+  it.each([
+    [
+      "routes sentence-complete LLM output to TTS text and done packets",
+      ["Hello ", "there. How can I help"],
+      ["Hello there.", "How can I help"],
+      ["How can I help"],
+    ],
+    [
+      "flushes final LLM tails to TTS when the provider completes",
+      ["You should contact your instructor and upload their email"],
+      ["You should contact your instructor and upload their email"],
+      ["You should contact your instructor and upload their email"],
+    ],
+  ])("%s", async (_name, deltas, spoken, flushedTails) => {
+    const session = await startSession();
+    const ttsText = collectPackets(session.bus, "tts.text");
+    const ttsDone = collectPackets(session.bus, "tts.done");
+    const flushed = collectMetricValues(session, "tts.final_tail_flushed");
 
-    await session.start();
-    session.bus.on("tts.text", (pkt) => {
-      ttsText.push(pkt as TextToSpeechTextPacket);
-    });
-    session.bus.on("tts.done", (pkt) => {
-      ttsDone.push(pkt as TextToSpeechDonePacket);
-    });
+    for (const text of deltas) pushPacket(session.bus, "llm.delta", "turn-1", { text });
+    pushPacket(session.bus, "llm.done", "turn-1", { text: deltas.join("") });
+    await sleep(40);
 
-    const deltaPacket: LlmDeltaPacket = {
-      kind: "llm.delta",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "Hello ",
-    };
-    const deltaPacket2: LlmDeltaPacket = {
-      kind: "llm.delta",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "there. How can I help",
-    };
-    const donePacket: LlmResponseDonePacket = {
-      kind: "llm.done",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "Hello there. How can I help",
-    };
-    session.bus.push(Route.Main, deltaPacket);
-    session.bus.push(Route.Main, deltaPacket2);
-    session.bus.push(Route.Main, donePacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(ttsText).toEqual([
-      {
-        kind: "tts.text",
-        contextId: "turn-1",
-        timestampMs: expect.any(Number),
-        text: "Hello there.",
-      },
-      {
-        kind: "tts.text",
-        contextId: "turn-1",
-        timestampMs: expect.any(Number),
-        text: "How can I help",
-      },
-    ]);
-    expect(ttsDone).toEqual([
-      {
-        kind: "tts.done",
-        contextId: "turn-1",
-        timestampMs: expect.any(Number),
-        text: "Hello there. How can I help",
-      },
-    ]);
-
-    await closeSession(session);
-  });
-
-  it("flushes final LLM tails to TTS when the provider completes", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const ttsText: TextToSpeechTextPacket[] = [];
-    const ttsDone: TextToSpeechDonePacket[] = [];
-    const flushed: string[] = [];
-
-    await session.start();
-    session.bus.on("tts.text", (pkt) => {
-      ttsText.push(pkt as TextToSpeechTextPacket);
-    });
-    session.bus.on("tts.done", (pkt) => {
-      ttsDone.push(pkt as TextToSpeechDonePacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      const metric = pkt as unknown as { name: string; value: string };
-      if (metric.name === "tts.final_tail_flushed") flushed.push(metric.value);
-    });
-
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "You should contact your instructor and upload their email",
-    } satisfies LlmDeltaPacket);
-    session.bus.push(Route.Main, {
-      kind: "llm.done",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "You should contact your instructor and upload their email",
-    } satisfies LlmResponseDonePacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    expect(ttsText).toEqual([
-      {
-        kind: "tts.text",
-        contextId: "turn-1",
-        timestampMs: expect.any(Number),
-        text: "You should contact your instructor and upload their email",
-      },
-    ]);
-    expect(ttsDone).toEqual([
-      {
-        kind: "tts.done",
-        contextId: "turn-1",
-        timestampMs: expect.any(Number),
-        text: "You should contact your instructor and upload their email",
-      },
-    ]);
-    expect(flushed).toEqual(["You should contact your instructor and upload their email"]);
-
-    await closeSession(session);
+    const envelope = { contextId: "turn-1", timestampMs: expect.any(Number) };
+    expect(ttsText).toEqual(spoken.map((text) => ({ kind: "tts.text", ...envelope, text })));
+    expect(ttsDone).toEqual([{ kind: "tts.done", ...envelope, text: deltas.join("") }]);
+    expect(flushed.map((metric) => metric.value)).toEqual(flushedTails);
   });
 
   it("streams non-English terminal punctuation as complete TTS text", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const ttsText: TextToSpeechTextPacket[] = [];
+    const session = await startSession();
+    const ttsText = collectPackets(session.bus, "tts.text");
 
-    await session.start();
-    session.bus.on("tts.text", (pkt) => {
-      ttsText.push(pkt as TextToSpeechTextPacket);
-    });
+    pushPacket(session.bus, "llm.delta", "turn-1", { text: "手続きできます。次の文はまだ" });
+    pushPacket(session.bus, "llm.done", "turn-1", { text: "手続きできます。次の文はまだ" });
+    await sleep(40);
 
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "手続きできます。次の文はまだ",
-    } satisfies LlmDeltaPacket);
-    session.bus.push(Route.Main, {
-      kind: "llm.done",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "手続きできます。次の文はまだ",
-    } satisfies LlmResponseDonePacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
+    const envelope = { kind: "tts.text", contextId: "turn-1", timestampMs: expect.any(Number) };
     expect(ttsText).toEqual([
-      {
-        kind: "tts.text",
-        contextId: "turn-1",
-        timestampMs: expect.any(Number),
-        text: "手続きできます。",
-      },
-      {
-        kind: "tts.text",
-        contextId: "turn-1",
-        timestampMs: expect.any(Number),
-        text: "次の文はまだ",
-      },
+      { ...envelope, text: "手続きできます。" },
+      { ...envelope, text: "次の文はまだ" },
     ]);
-
-    await closeSession(session);
   });
 
   it("routes TTS audio to assistant recording", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const recorded: RecordAssistantAudioPacket[] = [];
+    const session = await startSession();
+    const recorded = collectPackets(session.bus, "record.assistant_audio");
 
-    await session.start();
-    session.bus.on("record.assistant_audio", (pkt) => {
-      recorded.push(pkt as RecordAssistantAudioPacket);
-    });
-
-    const audio = new Uint8Array([1, 2, 3, 4]);
-    const ttsAudioPacket: TextToSpeechAudioPacket = {
-      kind: "tts.audio",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio,
-      sampleRateHz: 16000,
-    };
-    session.bus.push(Route.Media, ttsAudioPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushAudio(session, "turn-1", CHIRP);
+    await sleep(20);
 
     expect(recorded).toEqual([
       {
         kind: "record.assistant_audio",
         contextId: "turn-1",
         timestampMs: expect.any(Number),
-        audio,
+        audio: CHIRP,
         sampleRateHz: 16000,
         truncate: false,
       },
     ]);
-
-    await closeSession(session);
   });
 
   it("normalizes outbound TTS audio before assistant recording when opted in", async () => {
-    const session = new VoiceAgentSession({
-      plugins: {},
-      outboundLoudness: { targetRms: 8000, maxGainStep: 10 },
-    });
-    const recorded: RecordAssistantAudioPacket[] = [];
-    const forwarded: TextToSpeechAudioPacket[] = [];
-
-    await session.start();
-    session.bus.on("tts.audio", (pkt) => {
-      forwarded.push(pkt as TextToSpeechAudioPacket);
-    });
-    session.bus.on("record.assistant_audio", (pkt) => {
-      recorded.push(pkt as RecordAssistantAudioPacket);
-    });
+    const session = await startSession({ outboundLoudness: { targetRms: 8000, maxGainStep: 10 } });
+    const forwarded = collectPackets(session.bus, "tts.audio");
+    const recorded = collectPackets(session.bus, "record.assistant_audio");
 
     const input = pcm16SamplesToBytes(new Int16Array(320).fill(1000));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-loudness",
-      timestampMs: Date.now(),
-      audio: input,
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushAudio(session, "turn-loudness", input);
+    await sleep(20);
 
     expect(recorded).toHaveLength(1);
     expect(forwarded).toHaveLength(1);
@@ -2008,31 +1043,20 @@ describe("VoiceAgentSession", () => {
     expect(Math.sqrt(output.reduce((sum, sample) => sum + sample * sample, 0) / output.length)).toBe(8000);
     expect(Math.max(...output)).toBeLessThanOrEqual(32767);
     expect(Math.min(...output)).toBeGreaterThanOrEqual(-32768);
-
-    await closeSession(session);
   });
 
   it("rejects TTS audio without sample-rate metadata before recording it", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const recorded: RecordAssistantAudioPacket[] = [];
-    const errors: Array<{ stage: string; message: string }> = [];
-
-    await session.start();
-    session.bus.on("record.assistant_audio", (pkt) => {
-      recorded.push(pkt as RecordAssistantAudioPacket);
-    });
-    session.on("error", (event) => {
-      errors.push({ stage: event.stage, message: event.message });
-    });
+    const session = await startSession();
+    const recorded = collectPackets(session.bus, "record.assistant_audio");
+    const errors = collectEvents(session, "error");
 
     session.bus.push(Route.Media, {
       kind: "tts.audio",
       contextId: "turn-missing-rate",
       timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
+      audio: CHIRP,
     } as unknown as TextToSpeechAudioPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sleep(20);
 
     expect(recorded).toEqual([]);
     expect(errors).toEqual([
@@ -2041,530 +1065,204 @@ describe("VoiceAgentSession", () => {
         message: "tts.audio sampleRateHz must be a positive integer",
       }),
     ]);
-
-    await closeSession(session);
   });
 
-  it("uses TTS audio sample-rate metadata for idle playback timing", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-
-    const session = new VoiceAgentSession({
-      plugins: {},
-      idleTimeout: {
-        durationMs: 100,
-        maxConsecutive: 0,
-        escalationMessages: ["still there?"],
-        disconnectAfterMax: false,
-      },
-    });
-    const injected: string[] = [];
-
-    await session.start();
-    session.bus.on("inject.message", (pkt) => {
-      injected.push((pkt as unknown as { text: string }).text);
-    });
-
-    try {
-      session.bus.push(Route.Main, {
-        kind: "behavior.idle_timeout_start",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
+  describe("idle timeout", () => {
+    async function startIdleTimeoutDuringPlayout(durationMs: number) {
+      vi.useFakeTimers();
+      vi.setSystemTime(0);
+      const session = await startSession({
+        idleTimeout: {
+          durationMs,
+          maxConsecutive: 0,
+          escalationMessages: ["still there?"],
+          disconnectAfterMax: false,
+        },
       });
+      const injected = collectPackets(session.bus, "inject.message");
+      pushPacket(session.bus, "behavior.idle_timeout_start", "turn-1");
       await vi.advanceTimersByTimeAsync(0);
+      pushAudio(session, "turn-1", new Uint8Array(3200));
+      await vi.advanceTimersByTimeAsync(0);
+      return injected;
+    }
 
-      session.bus.push(Route.Media, {
-        kind: "tts.audio",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
-        audio: new Uint8Array(3200),
-        sampleRateHz: 16000,
-      } satisfies TextToSpeechAudioPacket);
-      await vi.advanceTimersByTimeAsync(0);
+    it("uses TTS audio sample-rate metadata for idle playback timing", async () => {
+      const injected = await startIdleTimeoutDuringPlayout(100);
 
       await vi.advanceTimersByTimeAsync(199);
       expect(injected).toEqual([]);
 
       await vi.advanceTimersByTimeAsync(1);
       await vi.advanceTimersByTimeAsync(0);
-      expect(injected).toEqual(["still there?"]);
-    } finally {
-      vi.useRealTimers();
-      await closeSession(session);
-    }
-  });
-
-  it("durationMs:0 disables the idle timeout, including the extend/playout path", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-
-    const session = new VoiceAgentSession({
-      plugins: {},
-      idleTimeout: {
-        durationMs: 0,
-        maxConsecutive: 0,
-        escalationMessages: ["still there?"],
-        disconnectAfterMax: false,
-      },
-    });
-    const injected: string[] = [];
-
-    await session.start();
-    session.bus.on("inject.message", (pkt) => {
-      injected.push((pkt as unknown as { text: string }).text);
+      expect(textsOf(injected)).toEqual(["still there?"]);
     });
 
-    try {
-      session.bus.push(Route.Main, {
-        kind: "behavior.idle_timeout_start",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
-      });
-      await vi.advanceTimersByTimeAsync(0);
-
-      session.bus.push(Route.Media, {
-        kind: "tts.audio",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
-        audio: new Uint8Array(3200),
-        sampleRateHz: 16000,
-      } satisfies TextToSpeechAudioPacket);
-      await vi.advanceTimersByTimeAsync(0);
+    it("durationMs:0 disables the idle timeout, including the extend/playout path", async () => {
+      const injected = await startIdleTimeoutDuringPlayout(0);
 
       await vi.advanceTimersByTimeAsync(60_000);
       expect(injected).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      await closeSession(session);
-    }
+    });
   });
 
   it("routes context injections to the bridge without creating spoken LLM output", async () => {
-    const bridge = new ContextCapturingBridgePlugin();
-    const session = new VoiceAgentSession({ plugins: { bridge: {} } });
-    session.registerPlugin("bridge", bridge);
-    const deltas: LlmDeltaPacket[] = [];
-    const ttsText: TextToSpeechTextPacket[] = [];
-    session.bus.on("llm.delta", (pkt) => {
-      deltas.push(pkt as LlmDeltaPacket);
-    });
-    session.bus.on("tts.text", (pkt) => {
-      ttsText.push(pkt as TextToSpeechTextPacket);
-    });
+    const injectContext = vi.fn();
+    const session = await startSession({}, { bridge: stubPlugin({ injectContext }) });
+    const deltas = collectPackets(session.bus, "llm.delta");
+    const ttsText = collectPackets(session.bus, "tts.text");
 
-    await session.start();
-    session.bus.push(Route.Main, {
-      kind: "inject.message",
-      contextId: "observer-turn",
-      timestampMs: Date.now(),
-      text: "Use the verified deadline.",
-      mode: "context",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "inject.message", "observer-turn", { text: "Use the verified deadline.", mode: "context" });
+    await sleep(20);
 
-    expect(bridge.injectedContext).toEqual(["Use the verified deadline."]);
+    expect(injectContext.mock.calls.map(([text]) => text)).toEqual(["Use the verified deadline."]);
     expect(deltas).toEqual([]);
     expect(ttsText).toEqual([]);
-
-    await closeSession(session);
   });
 
   it("routes stt.reconfigure bus packets to the STT plugin's sttReconfigure seam", async () => {
     const reconfigure = vi.fn();
-    const stt: VoicePlugin = {
-      sttReconfigure: { reconfigure },
-      async initialize() {},
-      async close() {},
-    };
-    const session = new VoiceAgentSession({ plugins: { stt: {} } });
-    session.registerPlugin("stt", stt);
-    await session.start();
+    const session = await startSession({}, { stt: stubPlugin({ sttReconfigure: { reconfigure } }) });
 
     const partial = { keyterms: ["account number"] as const, endpointingMs: 120 };
-    session.bus.push(Route.Main, {
-      kind: "stt.reconfigure",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      partial,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "stt.reconfigure", "turn-1", { partial });
+    await sleep(20);
 
     expect(reconfigure).toHaveBeenCalledTimes(1);
     expect(reconfigure).toHaveBeenCalledWith(partial);
-
-    await closeSession(session);
   });
 
   it("stt.reconfigure with no STT plugin does not throw", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    await session.start();
+    const session = await startSession();
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    session.bus.push(Route.Main, {
-      kind: "stt.reconfigure",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      partial: { keyterms: ["otp"] },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "stt.reconfigure", "turn-1", { partial: { keyterms: ["otp"] } });
+    await sleep(20);
 
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
-    await closeSession(session);
   });
 
   it("keeps omitted or speak injections on the synthetic TTS path and starts idle timeout", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const deltas: LlmDeltaPacket[] = [];
-    const dones: LlmResponseDonePacket[] = [];
-    const idleStarts: string[] = [];
-    session.bus.on("llm.delta", (pkt) => {
-      deltas.push(pkt as LlmDeltaPacket);
-    });
-    session.bus.on("llm.done", (pkt) => {
-      dones.push(pkt as LlmResponseDonePacket);
-    });
-    session.bus.on("behavior.idle_timeout_start", (pkt) => {
-      idleStarts.push((pkt as { contextId: string }).contextId);
-    });
+    const session = await startSession();
+    const idleStarts = collectPackets(session.bus, "behavior.idle_timeout_start");
+    const deltas = collectPackets(session.bus, "llm.delta");
+    const dones = collectPackets(session.bus, "llm.done");
 
-    await session.start();
-    session.bus.push(Route.Main, {
-      kind: "inject.message",
-      contextId: "spoken-injection",
-      timestampMs: Date.now(),
-      text: "Please say this.",
-      mode: "speak",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "inject.message", "spoken-injection", { text: "Please say this.", mode: "speak" });
+    await sleep(20);
 
-    expect(deltas).toEqual([expect.objectContaining({ text: "Please say this." })]);
-    expect(dones).toEqual([expect.objectContaining({ text: "Please say this." })]);
-    expect(idleStarts).toContain("spoken-injection");
-
-    await closeSession(session);
+    expect(textsOf(deltas)).toEqual(["Please say this."]);
+    expect(textsOf(dones)).toEqual(["Please say this."]);
+    expect(idleStarts.map((pkt) => pkt.contextId)).toContain("spoken-injection");
   });
 
   it("stops assistant audio output within 50ms of VAD barge-in", async () => {
     const tts = new InterruptAwareStreamingTtsPlugin();
-    const session = new VoiceAgentSession({ plugins: { tts: {} }, minInterruptionMs: 0 });
+    const session = await startSession({ minInterruptionMs: 0 }, { tts });
     const recordedAtMs: number[] = [];
-    const interrupts: InterruptTtsPacket[] = [];
-
-    session.registerPlugin("tts", tts);
-    await session.start();
     session.bus.on("record.assistant_audio", () => {
       recordedAtMs.push(performance.now());
     });
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
+    const interrupts = collectPackets(session.bus, "interrupt.tts");
 
-    session.bus.push(Route.Main, {
-      kind: "tts.text",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      text: "stream until interrupted",
-    } satisfies TextToSpeechTextPacket);
-
-    while (recordedAtMs.length < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 1));
-    }
+    pushPacket(session.bus, "tts.text", "assistant-turn", { text: "stream until interrupted" });
+    while (recordedAtMs.length < 2) await sleep(1);
 
     const vadDetectedAtMs = performance.now();
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user-barge-in",
-      timestampMs: Date.now(),
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
+    startSpeech(session, "user-barge-in");
+    await sleep(80);
 
-    await new Promise((resolve) => setTimeout(resolve, 80));
-
-    const lastAudioAfterVadMs = Math.max(
-      0,
-      ...recordedAtMs.filter((timestampMs) => timestampMs >= vadDetectedAtMs)
-        .map((timestampMs) => timestampMs - vadDetectedAtMs),
-    );
-
-    expect(interrupts).toEqual([
-      expect.objectContaining({
-        kind: "interrupt.tts",
-        contextId: "assistant-turn",
-      }),
-    ]);
+    const lastAudioAfterVadMs = Math.max(0, ...recordedAtMs.map((timestampMs) => timestampMs - vadDetectedAtMs));
+    expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
     expect(tts.interruptObservedAtMs - vadDetectedAtMs).toBeLessThan(50);
     expect(lastAudioAfterVadMs).toBeLessThan(50);
-
-    await closeSession(session);
   });
 
-  it("commits a barge-in only after user speech is sustained past minInterruptionMs", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  it("commits a barge-in only after speech is sustained past minInterruptionMs, with no speaker enrolled", async () => {
+    const { session, interrupts, metrics } = await startWithAssistantSpeaking({ minInterruptionMs: 280 });
 
     const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: t0,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 100,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    startSpeech(session, "user", t0);
+    continueSpeech(session, "user", t0 + 100);
+    await sleep(20);
     expect(interrupts).toEqual([]);
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 300,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    continueSpeech(session, "user", t0 + 300);
+    await sleep(20);
 
-    expect(interrupts).toEqual([
-      expect.objectContaining({ kind: "interrupt.tts", contextId: "assistant-turn" }),
-    ]);
+    expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
     expect(metrics).toContain("interrupt.committed_after_ms");
-
-    await closeSession(session);
+    expect(metrics).not.toContain("interrupt.suppressed_non_primary");
   });
 
   it("fullDuplex:true runs the interaction policy observe-only (no VAD-driven interrupt)", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280, fullDuplex: true });
-    const interrupts: InterruptTtsPacket[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const { session, interrupts } = await startWithAssistantSpeaking({ minInterruptionMs: 280, fullDuplex: true });
 
     const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: t0,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 100,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(interrupts).toEqual([]);
-
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 300,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    startSpeech(session, "user", t0);
+    continueSpeech(session, "user", t0 + 100);
+    await sleep(20);
+    continueSpeech(session, "user", t0 + 300);
+    await sleep(20);
 
     expect(interrupts).toEqual([]);
-
-    await closeSession(session);
   });
 
   it("fullDuplex:true still honors a direct client interrupt (executor survives defer mode) (IP-C2 regression)", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280, fullDuplex: true });
-    const interrupts: InterruptTtsPacket[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const { session, interrupts } = await startWithAssistantSpeaking({ minInterruptionMs: 280, fullDuplex: true });
 
     session.requestClientInterrupt("assistant-turn");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sleep(20);
 
-    expect(interrupts).toEqual([
-      expect.objectContaining({ kind: "interrupt.tts", contextId: "assistant-turn" }),
-    ]);
-
-    await closeSession(session);
+    expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
   });
 
   it("stt.partial carries wordTimings but does NOT itself drive barge-in (IP-C4 no-double-drive guard)", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const { session, interrupts } = await startWithAssistantSpeaking({ minInterruptionMs: 280 });
 
     const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "stt.partial",
-      contextId: "user",
-      timestampMs: t0,
-      text: "wait actually I need",
-      wordTimings: [{ word: "wait", startMs: 0, endMs: 200, confidence: 0.9 }],
-    } satisfies SttPartialPacket);
-    session.bus.push(Route.Main, {
-      kind: "stt.partial",
-      contextId: "user",
-      timestampMs: t0 + 400,
-      text: "wait actually I need something else",
-      wordTimings: [{ word: "wait", startMs: 0, endMs: 200, confidence: 0.9 }],
-    } satisfies SttPartialPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const wordTimings = [{ word: "wait", startMs: 0, endMs: 200, confidence: 0.9 }];
+    pushPacket(session.bus, "stt.partial", "user", { text: "wait actually I need", wordTimings }, t0);
+    pushPacket(session.bus, "stt.partial", "user", { text: "wait actually I need something else", wordTimings }, t0 + 400);
+    await sleep(20);
 
     expect(interrupts).toEqual([]);
-
-    await closeSession(session);
   });
 
   it("commits a barge-in from provider STT interim transcripts when no VAD plugin is registered", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const { session, interrupts, metrics } = await startWithAssistantSpeaking({ minInterruptionMs: 280 });
 
     const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: "user",
-      timestampMs: t0,
-      text: "wait actually",
-    } satisfies SttInterimPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "stt.interim", "user", { text: "wait actually" }, t0);
+    await sleep(20);
     expect(interrupts).toEqual([]);
 
-    session.bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: "user",
-      timestampMs: t0 + 300,
-      text: "wait actually I need something else",
-    } satisfies SttInterimPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "stt.interim", "user", { text: "wait actually I need something else" }, t0 + 300);
+    await sleep(20);
 
-    expect(interrupts).toEqual([
-      expect.objectContaining({ kind: "interrupt.tts", contextId: "assistant-turn" }),
-    ]);
+    expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
     expect(metrics).toContain("interrupt.committed_after_ms");
-
-    await closeSession(session);
   });
 
-  async function sessionWithAssistantSpeaking(minInterruptionMs: number) {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push(pkt.name);
-    });
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const speak = (text: string, confidence: number) =>
-      session.bus.push(Route.Main, {
-        kind: "stt.result",
-        contextId: "user",
-        timestampMs: Date.now(),
-        text,
-        confidence,
-      } satisfies SttResultPacket);
-    return { session, interrupts, metrics, speak };
-  }
-
   it("commits a barge-in from one provider stt.result when minInterruptionMs is 0", async () => {
-    const { session, interrupts, speak } = await sessionWithAssistantSpeaking(0);
+    const { session, interrupts } = await startWithAssistantSpeaking({ minInterruptionMs: 0 });
 
-    speak("wait actually", 0.92);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "stt.result", "user", { text: "wait actually", confidence: 0.92 });
+    await sleep(20);
 
-    expect(interrupts.map((i) => i.contextId)).toEqual(["assistant-turn"]);
-    await closeSession(session);
+    expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
   });
 
   it("commits a barge-in from one provider stt.result once minInterruptionMs elapses with no further evidence", async () => {
-    const { session, interrupts, speak } = await sessionWithAssistantSpeaking(120);
+    const { session, interrupts } = await startWithAssistantSpeaking({ minInterruptionMs: 120 });
 
-    speak("wait actually", 0.92);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    pushPacket(session.bus, "stt.result", "user", { text: "wait actually", confidence: 0.92 });
+    await sleep(40);
     expect(interrupts).toEqual([]);
-    await new Promise((resolve) => setTimeout(resolve, 160));
+    await sleep(160);
 
-    expect(interrupts.map((i) => i.contextId)).toEqual(["assistant-turn"]);
-    await closeSession(session);
+    expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
   });
 
   it.each([
@@ -2575,134 +1273,55 @@ describe("VoiceAgentSession", () => {
   ])(
     "suppresses a single %s provider stt.result with minInterruptionMs=%s",
     async (_label, minInterruptionMs, text, confidence, metric) => {
-      const { session, interrupts, metrics, speak } = await sessionWithAssistantSpeaking(minInterruptionMs);
+      const { session, interrupts, metrics } = await startWithAssistantSpeaking({ minInterruptionMs });
 
-      speak(text, confidence);
-      await new Promise((resolve) => setTimeout(resolve, 140));
+      pushPacket(session.bus, "stt.result", "user", { text, confidence });
+      await sleep(140);
 
       expect(interrupts).toEqual([]);
       expect(metrics).toContain(metric);
-      await closeSession(session);
     },
   );
 
   it("attaches cached stt.partial wordTimings to the next barge-in observation (IP-C4)", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const observations: InteractionObservation[] = [];
-    await session.start();
+    const policy = new CapturingInteractionPolicy();
+    const session = await startSession({ interactionPolicy: policy, minInterruptionMs: 280 });
 
-    const interaction = (session as unknown as { interaction: InteractionCoordinator }).interaction;
-    const originalObserve = interaction.observe.bind(interaction);
-    interaction.observe = (obs) => {
-      observations.push(obs);
-      originalObserve(obs);
-    };
+    const wordTimings = [{ word: "wait", startMs: 100, endMs: 300, confidence: 0.9 }];
+    pushPacket(session.bus, "stt.partial", "user", { text: "wait actually", wordTimings });
+    pushPacket(session.bus, "stt.interim", "user", { text: "wait actually" });
+    await sleep(20);
 
-    session.bus.push(Route.Main, {
-      kind: "stt.partial",
-      contextId: "user",
-      timestampMs: Date.now(),
-      text: "wait actually",
-      wordTimings: [{ word: "wait", startMs: 100, endMs: 300, confidence: 0.9 }],
-    } satisfies SttPartialPacket);
-
-    session.bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: "user",
-      timestampMs: Date.now(),
-      text: "wait actually",
-    } satisfies SttInterimPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(observations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "stt_partial",
-          text: "wait actually",
-          wordTimings: [{ word: "wait", startMs: 100, endMs: 300, confidence: 0.9 }],
-        }),
-      ]),
+    expect(policy.observations).toContainEqual(
+      expect.objectContaining({ kind: "stt_partial", text: "wait actually", wordTimings }),
     );
-
-    await closeSession(session);
   });
 
   it("suppresses a backchannel provider-STT interim through the interaction seam (IP-C1 regression)", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const { session, interrupts, metrics } = await startWithAssistantSpeaking({ minInterruptionMs: 280 });
 
     const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: "user",
-      timestampMs: t0,
-      text: "okay",
-    } satisfies SttInterimPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    session.bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: "user",
-      timestampMs: t0 + 300,
-      text: "okay",
-    } satisfies SttInterimPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "stt.interim", "user", { text: "okay" }, t0);
+    await sleep(20);
+    pushPacket(session.bus, "stt.interim", "user", { text: "okay" }, t0 + 300);
+    await sleep(20);
 
     expect(interrupts).toEqual([]);
     expect(metrics).toContain("interrupt.suppressed_backchannel");
-
-    await closeSession(session);
   });
 
   it("emits interrupt.onset_to_logic_cancel_ms and stamps interrupt.tts/llm with detected onset", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const onsetMetrics: Array<{ name: string; value: string }> = [];
-    const ttsInterrupts: InterruptTtsPacket[] = [];
-    const llmInterrupts: InterruptLlmPacket[] = [];
-
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      const metric = pkt as unknown as { name: string; value: string };
-      if (metric.name === "interrupt.onset_to_logic_cancel_ms") onsetMetrics.push(metric);
-    });
-    session.bus.on("interrupt.tts", (pkt) => {
-      ttsInterrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("interrupt.llm", (pkt) => {
-      llmInterrupts.push(pkt as InterruptLlmPacket);
-    });
+    const session = await startSession();
+    const onsetMetrics = collectMetricValues(session, "interrupt.onset_to_logic_cancel_ms");
+    const ttsInterrupts = collectPackets(session.bus, "interrupt.tts");
+    const llmInterrupts = collectPackets(session.bus, "interrupt.llm");
 
     const onset = 1_700_000_000_000;
-    session.bus.push(Route.Critical, {
-      kind: "interrupt.detected",
-      contextId: "assistant-turn",
-      timestampMs: onset,
-      source: "vad",
-    } satisfies InterruptionDetectedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    pushPacket(session.bus, "interrupt.detected", "assistant-turn", { source: "vad" }, onset);
+    await sleep(10);
 
     expect(onsetMetrics).toEqual([
-      expect.objectContaining({
-        name: "interrupt.onset_to_logic_cancel_ms",
-        value: expect.stringMatching(/^\d+$/),
-      }),
+      { name: "interrupt.onset_to_logic_cancel_ms", value: expect.stringMatching(/^\d+$/) },
     ]);
     expect(Number(onsetMetrics[0]!.value)).toBeGreaterThanOrEqual(0);
     expect(ttsInterrupts).toEqual([
@@ -2711,595 +1330,236 @@ describe("VoiceAgentSession", () => {
     expect(llmInterrupts).toEqual([
       expect.objectContaining({ kind: "interrupt.llm", contextId: "assistant-turn", timestampMs: onset }),
     ]);
-
-    await closeSession(session);
   });
 
-  it("keeps the assistant interruptible after tts.end until its audio finishes playing out", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 0 });
-    const interrupts: InterruptTtsPacket[] = [];
+  describe("interruptibility after tts.end", () => {
+    const AUDIO_100MS = new Uint8Array(3200);
+    const AUDIO_800MS = new Uint8Array(25600);
 
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
+    async function startEndedSynthesis(audio: Uint8Array) {
+      const session = await startSession({ minInterruptionMs: 0 });
+      const interrupts = collectPackets(session.bus, "interrupt.tts");
+      pushAudio(session, "assistant-turn", audio);
+      pushPacket(session.bus, "tts.end", "assistant-turn");
+      return { session, interrupts };
+    }
+
+    it("keeps the assistant interruptible after tts.end until its audio finishes playing out", async () => {
+      const { session, interrupts } = await startEndedSynthesis(AUDIO_800MS);
+      await sleep(60);
+
+      startSpeech(session, "user");
+      await sleep(20);
+
+      expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
     });
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(25600),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-    } satisfies TextToSpeechEndPacket);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    it("releases the assistant context once its playout estimate elapses", async () => {
+      const { session, interrupts } = await startWithAssistantSpeaking({ minInterruptionMs: 0 }, AUDIO_100MS);
+      await sleep(10);
+      pushPacket(session.bus, "tts.end", "assistant-turn");
+      await sleep(250);
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: Date.now(),
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+      startSpeech(session, "user");
+      await sleep(20);
 
-    expect(interrupts).toEqual([
-      expect.objectContaining({ kind: "interrupt.tts", contextId: "assistant-turn" }),
-    ]);
-
-    await closeSession(session);
-  });
-
-  it("releases the assistant context once its playout estimate elapses", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 0 });
-    const interrupts: InterruptTtsPacket[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
+      expect(interrupts).toEqual([]);
     });
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(3200),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-    } satisfies TextToSpeechEndPacket);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    it("keeps the context interruptible past the duration estimate while the transport reports active playout", async () => {
+      const { session, interrupts } = await startEndedSynthesis(AUDIO_100MS);
+      pushPacket(session.bus, "tts.playout_progress", "assistant-turn", { playedOutMs: 40, complete: false });
+      await sleep(200);
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: Date.now(),
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+      startSpeech(session, "user");
+      await sleep(20);
 
-    expect(interrupts).toEqual([]);
-
-    await closeSession(session);
-  });
-
-  it("keeps the context interruptible past the duration estimate while the transport reports active playout", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 0 });
-    const interrupts: InterruptTtsPacket[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
+      expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
     });
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(3200),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-    } satisfies TextToSpeechEndPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.playout_progress",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      playedOutMs: 40,
-      complete: false,
-    } satisfies TextToSpeechPlayoutProgressPacket);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    it("releases the assistant context when the transport reports playout complete", async () => {
+      const { session, interrupts } = await startEndedSynthesis(AUDIO_800MS);
+      pushPacket(session.bus, "tts.playout_progress", "assistant-turn", { playedOutMs: 800, complete: true });
+      await sleep(20);
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: Date.now(),
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+      startSpeech(session, "user");
+      await sleep(20);
 
-    expect(interrupts).toEqual([
-      expect.objectContaining({ kind: "interrupt.tts", contextId: "assistant-turn" }),
-    ]);
-
-    await closeSession(session);
-  });
-
-  it("releases the assistant context when the transport reports playout complete", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 0 });
-    const interrupts: InterruptTtsPacket[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
+      expect(interrupts).toEqual([]);
     });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array(25600),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-    } satisfies TextToSpeechEndPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.playout_progress",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      playedOutMs: 800,
-      complete: true,
-    } satisfies TextToSpeechPlayoutProgressPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: Date.now(),
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(interrupts).toEqual([]);
-
-    await closeSession(session);
   });
 
   it("suppresses a short speech blip during playback without interrupting the agent", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const { session, interrupts, metrics } = await startWithAssistantSpeaking({ minInterruptionMs: 280 });
 
     const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: t0,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 90,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "user",
-      timestampMs: t0 + 130,
-    } satisfies VadSpeechEndedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    startSpeech(session, "user", t0);
+    continueSpeech(session, "user", t0 + 90);
+    pushPacket(session.bus, "vad.speech_ended", "user", {}, t0 + 130);
+    await sleep(30);
 
     expect(interrupts).toEqual([]);
     expect(metrics).toContain("interrupt.suppressed_short_speech");
-
-    await closeSession(session);
   });
 
   it("emits vaqi.latency_ms once per turn from user stop to first assistant audio", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const metrics: Array<{ name: string; value: string }> = [];
+    const session = await startSession();
+    const metrics = collectMetricValues(session, "vaqi.latency_ms");
 
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      const m = pkt as unknown as { name: string; value: string };
-      if (m.name === "vaqi.latency_ms") metrics.push({ name: m.name, value: m.value });
-    });
-
-    const userStoppedMs = 1000;
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-1",
-      timestampMs: userStoppedMs,
-    } satisfies VadSpeechEndedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    const firstAudioMs = 1350;
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-1",
-      timestampMs: firstAudioMs,
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-1",
-      timestampMs: firstAudioMs + 50,
-      audio: new Uint8Array([5, 6, 7, 8]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "vad.speech_ended", "turn-1", {}, 1000);
+    await sleep(0);
+    pushAudio(session, "turn-1", CHIRP, 1350);
+    pushAudio(session, "turn-1", new Uint8Array([5, 6, 7, 8]), 1400);
+    await sleep(20);
 
     expect(metrics).toEqual([{ name: "vaqi.latency_ms", value: "350" }]);
-
-    await closeSession(session);
   });
 
   it("emits vaqi.interruption and interrupt.latency_ms when a barge-in is committed via the gate", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 200 });
-    const metrics: Array<{ name: string; value: string }> = [];
+    const { session, vaqiMetrics } = await startWithAssistantSpeaking({ minInterruptionMs: 200 });
 
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      const m = pkt as unknown as { name: string; value: string };
-      if (m.name === "vaqi.interruption" || m.name === "interrupt.latency_ms") {
-        metrics.push({ name: m.name, value: m.value });
-      }
-    });
+    startSpeech(session, "user", 5000);
+    continueSpeech(session, "user", 5300);
+    await sleep(20);
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    const t0 = 5000;
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: t0,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 300,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(metrics).toContainEqual({ name: "vaqi.interruption", value: "1" });
-    expect(metrics).toContainEqual({ name: "interrupt.latency_ms", value: "300" });
-
-    await closeSession(session);
+    expect(vaqiMetrics).toContainEqual({ name: "vaqi.interruption", value: "1" });
+    expect(vaqiMetrics).toContainEqual({ name: "interrupt.latency_ms", value: "300" });
   });
 
   it("emits vaqi.interruption immediately when the interruption gate is disabled", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 0 });
-    const metrics: Array<{ name: string; value: string }> = [];
+    const { session, vaqiMetrics } = await startWithAssistantSpeaking({ minInterruptionMs: 0 });
 
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      const m = pkt as unknown as { name: string; value: string };
-      if (m.name === "vaqi.interruption") metrics.push({ name: m.name, value: m.value });
-    });
+    startSpeech(session, "user-barge-in");
+    await sleep(20);
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user-barge-in",
-      timestampMs: Date.now(),
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(metrics).toEqual([{ name: "vaqi.interruption", value: "1" }]);
-
-    await closeSession(session);
+    expect(vaqiMetrics.filter((metric) => metric.name === "vaqi.interruption")).toEqual([
+      { name: "vaqi.interruption", value: "1" },
+    ]);
   });
 
   it("emits vaqi.missed_response when no assistant audio arrives within the window", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1000);
+    const session = await startSession({ vaqiMissedResponseMs: 2000 });
+    const metrics = collectMetricValues(session, "vaqi.missed_response");
 
-    const session = new VoiceAgentSession({
-      plugins: {},
-      vaqiMissedResponseMs: 2000,
-    });
-    const metrics: Array<{ name: string; value: string }> = [];
+    pushPacket(session.bus, "vad.speech_ended", "turn-1");
+    await vi.advanceTimersByTimeAsync(0);
 
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      const m = pkt as unknown as { name: string; value: string };
-      if (m.name === "vaqi.missed_response") metrics.push({ name: m.name, value: m.value });
-    });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(metrics).toEqual([]);
 
-    try {
-      session.bus.push(Route.Main, {
-        kind: "vad.speech_ended",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
-      } satisfies VadSpeechEndedPacket);
-      await vi.advanceTimersByTimeAsync(0);
-
-      await vi.advanceTimersByTimeAsync(1999);
-      expect(metrics).toEqual([]);
-
-      await vi.advanceTimersByTimeAsync(1);
-      expect(metrics).toHaveLength(1);
-      expect(metrics[0]!.name).toBe("vaqi.missed_response");
-      expect(Number(metrics[0]!.value)).toBeGreaterThanOrEqual(2000);
-    } finally {
-      vi.useRealTimers();
-      await closeSession(session);
-    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(metrics).toHaveLength(1);
+    expect(Number(metrics[0]!.value)).toBeGreaterThanOrEqual(2000);
   });
 
   it("cancels vaqi.missed_response timer on session close to avoid leaks", async () => {
-    const session = new VoiceAgentSession({
-      plugins: {},
-      vaqiMissedResponseMs: 30,
-    });
-    const metrics: Array<{ name: string }> = [];
+    const session = await startSession({ vaqiMissedResponseMs: 30 });
+    const metrics = collectMetricValues(session, "vaqi.missed_response");
 
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      const m = pkt as unknown as { name: string };
-      if (m.name === "vaqi.missed_response") metrics.push({ name: m.name });
-    });
-
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-    } satisfies VadSpeechEndedPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    pushPacket(session.bus, "vad.speech_ended", "turn-1");
+    await sleep(10);
     await session.close();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await sleep(60);
 
     expect(metrics).toEqual([]);
-
-    await closeSession(session);
   });
 
   it("does not fire a stale barge-in if the assistant finishes during the gate window", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const { session, interrupts, metrics } = await startWithAssistantSpeaking({ minInterruptionMs: 280 });
 
     const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: t0,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "assistant-turn",
-      timestampMs: t0 + 50,
-    } satisfies TextToSpeechEndPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 300,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    startSpeech(session, "user", t0);
+    pushPacket(session.bus, "tts.end", "assistant-turn", {}, t0 + 50);
+    await sleep(10);
+    continueSpeech(session, "user", t0 + 300);
+    await sleep(20);
 
     expect(interrupts).toEqual([]);
     expect(metrics).toContain("interrupt.gate_resolved_after_tts_end");
-
-    await closeSession(session);
   });
 
   it("speaks a graceful fallback when the LLM fails a turn (never fail silently)", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, errorFallbackText: "One moment please." });
-    const ttsTexts: string[] = [];
-    const metrics: string[] = [];
-    await session.start();
-    session.bus.on("tts.text", (pkt) => {
-      ttsTexts.push((pkt as unknown as { text: string }).text);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
+    const session = await startSession({ errorFallbackText: "One moment please." });
+    const ttsText = collectPackets(session.bus, "tts.text");
+    const metrics = collectMetricNames(session);
 
-    session.bus.push(Route.Critical, {
-      kind: "llm.error",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
+    pushPacket(session.bus, "llm.error", "turn-1", {
       component: "llm",
       category: ErrorCategory.NetworkTimeout,
       cause: new Error("provider timeout"),
       isRecoverable: true,
-    } satisfies LlmErrorPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await sleep(50);
 
     expect(metrics).toContain("error.fallback_spoken");
-    expect(ttsTexts.join(" ")).toContain("One moment please.");
-
-    await closeSession(session);
+    expect(textsOf(ttsText).join(" ")).toContain("One moment please.");
   });
 
   it("does not speak an LLM fallback for a TTS failure (needs canned audio, not the broken TTS)", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, errorFallbackText: "One moment please." });
-    const metrics: string[] = [];
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
+    const session = await startSession({ errorFallbackText: "One moment please." });
+    const metrics = collectMetricNames(session);
 
-    session.bus.push(Route.Critical, {
-      kind: "tts.error",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
+    pushPacket(session.bus, "tts.error", "turn-1", {
       component: "tts",
       category: ErrorCategory.NetworkTimeout,
       cause: new Error("tts down"),
       isRecoverable: true,
-    } satisfies TtsErrorPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    await sleep(30);
 
     expect(metrics).not.toContain("error.fallback_spoken");
-
-    await closeSession(session);
   });
 
   it("fires the TTS stall watchdog when output goes silent mid-utterance", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, ttsStallMs: 30 });
-    const metrics: string[] = [];
-    const ttsErrors: Array<{ category: string }> = [];
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-    session.bus.on("tts.error", (pkt) => {
-      ttsErrors.push({ category: (pkt as unknown as { category: string }).category });
-    });
+    const session = await startSession({ ttsStallMs: 30 });
+    const metrics = collectMetricNames(session);
+    const ttsErrors = collectPackets(session.bus, "tts.error");
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    pushAudio(session, "turn-1");
+    await sleep(90);
 
     expect(metrics).toContain("tts.stall_detected");
-    expect(ttsErrors.some((e) => e.category === "network_timeout")).toBe(true);
-
-    await closeSession(session);
+    expect(ttsErrors.map((e) => e.category)).toContain("network_timeout");
   });
 
   it("does not fire the TTS stall watchdog when tts.end arrives", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, ttsStallMs: 30 });
-    const metrics: string[] = [];
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
+    const session = await startSession({ ttsStallMs: 30 });
+    const metrics = collectMetricNames(session);
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-    } satisfies TextToSpeechEndPacket);
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    pushAudio(session, "turn-1");
+    await sleep(10);
+    pushPacket(session.bus, "tts.end", "turn-1");
+    await sleep(60);
 
     expect(metrics).not.toContain("tts.stall_detected");
-
-    await closeSession(session);
   });
 
-  it("test:input_stall_emits_recovery — fires recoverable pipeline.error and metric when inbound audio stalls", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1000);
+  describe("input cadence watchdog", () => {
+    async function startReceivingAudio(config: Partial<VoiceAgentSessionConfig>) {
+      vi.useFakeTimers();
+      vi.setSystemTime(1000);
+      const session = await startSession(config);
+      const metrics = collectMetricNames(session);
+      const pipelineErrors = collectPackets(session.bus, "pipeline.error");
+      const receiveAudio = async () => {
+        pushPacket(session.bus, "user.audio_received", "turn-1", { audio: CHIRP });
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      await receiveAudio();
+      const expectNoStall = () => {
+        expect(metrics).not.toContain("input.cadence_stall_ms");
+        expect(pipelineErrors).toEqual([]);
+      };
+      return { metrics, pipelineErrors, receiveAudio, expectNoStall };
+    }
 
-    const session = new VoiceAgentSession({ plugins: {}, inputCadenceTimeoutMs: 2000 });
-    const metrics: string[] = [];
-    const pipelineErrors: Array<{ category: string; isRecoverable: boolean; message: string }> = [];
-
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-    session.bus.on("pipeline.error", (pkt) => {
-      const err = pkt as PipelineErrorPacket;
-      pipelineErrors.push({
-        category: err.category,
-        isRecoverable: err.isRecoverable,
-        message: err.cause.message,
-      });
-    });
-
-    try {
-      session.bus.push(Route.Media, {
-        kind: "user.audio_received",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
-        audio: new Uint8Array([1, 2, 3, 4]),
-      } satisfies UserAudioReceivedPacket);
-      await vi.advanceTimersByTimeAsync(0);
+    it("test:input_stall_emits_recovery — fires recoverable pipeline.error and metric when inbound audio stalls", async () => {
+      const { metrics, pipelineErrors, expectNoStall } = await startReceivingAudio({ inputCadenceTimeoutMs: 2000 });
 
       await vi.advanceTimersByTimeAsync(1999);
-      expect(metrics).not.toContain("input.cadence_stall_ms");
-      expect(pipelineErrors).toEqual([]);
+      expectNoStall();
 
       await vi.advanceTimersByTimeAsync(1);
       expect(metrics).toContain("input.cadence_stall_ms");
@@ -3307,853 +1567,266 @@ describe("VoiceAgentSession", () => {
         expect.objectContaining({
           category: "network_timeout",
           isRecoverable: true,
-          message: "inbound audio stalled",
+          cause: expect.objectContaining({ message: "inbound audio stalled" }),
         }),
       ]);
-    } finally {
-      vi.useRealTimers();
-      await closeSession(session);
-    }
-  });
-
-  it("test:cadence_reset_on_audio — inbound audio before the window resets the cadence watchdog", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1000);
-
-    const session = new VoiceAgentSession({ plugins: {}, inputCadenceTimeoutMs: 2000 });
-    const metrics: string[] = [];
-    const pipelineErrors: PipelineErrorPacket[] = [];
-
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-    session.bus.on("pipeline.error", (pkt) => {
-      pipelineErrors.push(pkt as PipelineErrorPacket);
     });
 
-    try {
-      session.bus.push(Route.Media, {
-        kind: "user.audio_received",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
-        audio: new Uint8Array([1, 2, 3, 4]),
-      } satisfies UserAudioReceivedPacket);
-      await vi.advanceTimersByTimeAsync(0);
+    it("test:cadence_reset_on_audio — inbound audio before the window resets the cadence watchdog", async () => {
+      const { receiveAudio, expectNoStall } = await startReceivingAudio({ inputCadenceTimeoutMs: 2000 });
 
       await vi.advanceTimersByTimeAsync(1500);
-      session.bus.push(Route.Media, {
-        kind: "user.audio_received",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
-        audio: new Uint8Array([5, 6, 7, 8]),
-      } satisfies UserAudioReceivedPacket);
-      await vi.advanceTimersByTimeAsync(0);
-
+      await receiveAudio();
       await vi.advanceTimersByTimeAsync(1999);
-      expect(metrics).not.toContain("input.cadence_stall_ms");
-      expect(pipelineErrors).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      await closeSession(session);
-    }
-  });
 
-  it("does not arm the input cadence watchdog when inputCadenceTimeoutMs is 0", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1000);
-
-    const session = new VoiceAgentSession({ plugins: {} });
-    const metrics: string[] = [];
-    const pipelineErrors: PipelineErrorPacket[] = [];
-
-    await session.start();
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-    session.bus.on("pipeline.error", (pkt) => {
-      pipelineErrors.push(pkt as PipelineErrorPacket);
+      expectNoStall();
     });
 
-    try {
-      session.bus.push(Route.Media, {
-        kind: "user.audio_received",
-        contextId: "turn-1",
-        timestampMs: Date.now(),
-        audio: new Uint8Array([1, 2, 3, 4]),
-      } satisfies UserAudioReceivedPacket);
-      await vi.advanceTimersByTimeAsync(0);
+    it("does not arm the input cadence watchdog when inputCadenceTimeoutMs is 0", async () => {
+      const { expectNoStall } = await startReceivingAudio({});
+
       await vi.advanceTimersByTimeAsync(60_000);
 
-      expect(metrics).not.toContain("input.cadence_stall_ms");
-      expect(pipelineErrors).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-      await closeSession(session);
-    }
+      expectNoStall();
+    });
   });
 
-  it("tells the recorder to truncate queued assistant audio on barge-in", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 0 });
-    const recorded: RecordAssistantAudioPacket[] = [];
+  it("truncates recorded audio on barge-in and does not reopen TTS from late LLM or TTS packets", async () => {
+    const session = await startSession({ minInterruptionMs: 0 });
+    const ttsText = collectPackets(session.bus, "tts.text");
+    const ttsDone = collectPackets(session.bus, "tts.done");
+    const recorded = collectPackets(session.bus, "record.assistant_audio");
+    const metrics = collectMetricNames(session);
 
-    await session.start();
-    session.bus.on("record.assistant_audio", (pkt) => {
-      recorded.push(pkt as RecordAssistantAudioPacket);
-    });
+    pushAudio(session, "assistant-turn");
+    await sleep(20);
+    startSpeech(session, "user-barge-in");
+    await sleep(20);
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const recording = { kind: "record.assistant_audio", contextId: "assistant-turn" };
+    const truncatedRecording = [
+      expect.objectContaining({ ...recording, truncate: false, audio: new Uint8Array([1, 2, 3, 4]) }),
+      expect.objectContaining({ ...recording, truncate: true, audio: new Uint8Array(0) }),
+    ];
+    expect(recorded).toEqual(truncatedRecording);
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user-barge-in",
-      timestampMs: Date.now(),
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(recorded).toEqual([
-      expect.objectContaining({
-        kind: "record.assistant_audio",
-        contextId: "assistant-turn",
-        truncate: false,
-      }),
-      expect.objectContaining({
-        kind: "record.assistant_audio",
-        contextId: "assistant-turn",
-        truncate: true,
-        audio: new Uint8Array(0),
-      }),
-    ]);
-
-    await closeSession(session);
-  });
-
-  it("does not reopen TTS from late LLM or TTS packets after barge-in", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 0 });
-    const ttsText: TextToSpeechTextPacket[] = [];
-    const ttsDone: TextToSpeechDonePacket[] = [];
-    const recorded: RecordAssistantAudioPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("tts.text", (pkt) => {
-      ttsText.push(pkt as TextToSpeechTextPacket);
-    });
-    session.bus.on("tts.done", (pkt) => {
-      ttsDone.push(pkt as TextToSpeechDonePacket);
-    });
-    session.bus.on("record.assistant_audio", (pkt) => {
-      recorded.push(pkt as RecordAssistantAudioPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      const metric = pkt as unknown as { name: string };
-      metrics.push(metric.name);
-    });
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user-barge-in",
-      timestampMs: Date.now(),
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      text: " This late text must not be spoken.",
-    } satisfies LlmDeltaPacket);
-    session.bus.push(Route.Main, {
-      kind: "llm.done",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      text: "This late done must not flush TTS.",
-    } satisfies LlmResponseDonePacket);
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([5, 6, 7, 8]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    pushPacket(session.bus, "llm.delta", "assistant-turn", { text: " This late text must not be spoken." });
+    pushPacket(session.bus, "llm.done", "assistant-turn", { text: "This late done must not flush TTS." });
+    pushAudio(session, "assistant-turn", new Uint8Array([5, 6, 7, 8]));
+    await sleep(30);
 
     expect(ttsText).toEqual([]);
     expect(ttsDone).toEqual([]);
-    expect(recorded).toEqual([
-      expect.objectContaining({
-        contextId: "assistant-turn",
-        truncate: false,
-        audio: new Uint8Array([1, 2, 3, 4]),
-      }),
-      expect.objectContaining({
-        contextId: "assistant-turn",
-        truncate: true,
-        audio: new Uint8Array(0),
-      }),
-    ]);
+    expect(recorded).toEqual(truncatedRecording);
     expect(metrics).toContain("llm.delta_ignored_after_interrupt");
     expect(metrics).toContain("llm.done_ignored_after_interrupt");
     expect(metrics).toContain("tts.audio_ignored_after_interrupt");
-
-    await closeSession(session);
   });
 
   it("suppresses sustained bystander barge-in when a primary speaker profile is enrolled", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
-
-    await enrollPrimarySpeaker(session);
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: synthesizeTonePcm16({
-        frequencyHz: ASSISTANT_ECHO_TONE_HZ,
-        durationMs: 32,
-      }),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    const bystander = synthesizeTonePcm16({
-      frequencyHz: BYSTANDER_SPEAKER_TONE_HZ,
-      durationMs: 32,
-    });
-    const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user-barge",
-      timestampMs: t0,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    for (let i = 0; i < 10; i += 1) {
-      session.bus.push(Route.Media, {
-        kind: "vad.audio",
-        contextId: "user-barge",
-        timestampMs: t0 + 20 + i * 30,
-        audio: bystander,
-      } satisfies VadAudioPacket);
-    }
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user-barge",
-      timestampMs: t0 + 320,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const echo = synthesizeTonePcm16({ frequencyHz: ASSISTANT_ECHO_TONE_HZ, durationMs: 32 });
+    const { interrupts, metrics } = await speakAfterEnrollment(BYSTANDER_SPEAKER_TONE_HZ, echo);
 
     expect(interrupts).toEqual([]);
     expect(metrics).toContain("interrupt.suppressed_non_primary");
-
-    await closeSession(session);
   });
 
   it("commits a primary-speaker barge-in composed with the G1 time gate", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
+    const { interrupts } = await speakAfterEnrollment(PRIMARY_SPEAKER_TONE_HZ, CHIRP);
 
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
+    expect(interrupts).toEqual(ASSISTANT_INTERRUPTED);
+  });
 
-    await enrollPrimarySpeaker(session);
-
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    const primary = synthesizeTonePcm16({
-      frequencyHz: PRIMARY_SPEAKER_TONE_HZ,
-      durationMs: 32,
-    });
-    const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user-barge",
-      timestampMs: t0,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    for (let i = 0; i < 10; i += 1) {
-      session.bus.push(Route.Media, {
-        kind: "vad.audio",
-        contextId: "user-barge",
-        timestampMs: t0 + 20 + i * 30,
-        audio: primary,
-      } satisfies VadAudioPacket);
+  describe("latency filler", () => {
+    async function startFillerSession() {
+      const session = await startSession({ latencyFillerEnabled: true });
+      return { session, ttsText: collectPackets(session.bus, "tts.text"), metrics: collectMetricNames(session) };
     }
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user-barge",
-      timestampMs: t0 + 320,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(interrupts).toEqual([
-      expect.objectContaining({ kind: "interrupt.tts", contextId: "assistant-turn" }),
-    ]);
+    it("enqueues filler TTS at endpoint before the first LLM token when enabled", async () => {
+      const { session, ttsText, metrics } = await startFillerSession();
 
-    await closeSession(session);
-  });
+      completeTurn(session, "turn-1", "Can I add Biology 101?", 1000);
+      await sleep(10);
 
-  it("preserves G1-only barge-in when no primary speaker profile is enrolled", async () => {
-    const session = new VoiceAgentSession({ plugins: {}, minInterruptionMs: 280 });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
+      expect(ttsText).toEqual([expect.objectContaining({ kind: "tts.text", contextId: "turn-1", text: "Well," })]);
+      expect(metrics).toContain("filler.started");
 
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "You can still submit a late add petition." }, 1500);
+      await sleep(10);
+
+      expect(textsOf(ttsText)).toEqual(["Well,", "You can still submit a late add petition."]);
+      expect(metrics).toContain("filler.spliced");
     });
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    it("cancels filler when the user keeps talking after endpoint", async () => {
+      const { session, metrics } = await startFillerSession();
+      const interrupts = collectPackets(session.bus, "interrupt.tts");
 
-    const t0 = Date.now();
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "user",
-      timestampMs: t0,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 300,
-      isAsync: true,
-    } satisfies VadSpeechActivityPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+      completeTurn(session, "turn-1", "I need help with", 1000);
+      await sleep(10);
+      startSpeech(session, "turn-1", 1100);
+      await sleep(10);
 
-    expect(interrupts).toEqual([
-      expect.objectContaining({ kind: "interrupt.tts", contextId: "assistant-turn" }),
-    ]);
-    expect(metrics).not.toContain("interrupt.suppressed_non_primary");
-
-    await closeSession(session);
-  });
-
-  it("enqueues filler TTS at endpoint before the first LLM token when enabled", async () => {
-    const session = new VoiceAgentSession({
-      plugins: {},
-      latencyFillerEnabled: true,
-    });
-    const ttsText: TextToSpeechTextPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("tts.text", (pkt) => {
-      ttsText.push(pkt as TextToSpeechTextPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
+      expect(interrupts).toEqual([expect.objectContaining({ kind: "interrupt.tts", contextId: "turn-1" })]);
+      expect(metrics).toContain("filler.cancelled");
     });
 
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      text: "Can I add Biology 101?",
-      transcripts: [],
-    } satisfies EndOfSpeechPacket);
+    it("clears latency filler state on recoverable component errors", async () => {
+      const { session } = await startFillerSession();
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
+      completeTurn(session, "turn-error-clear", "hello", 1000);
+      await sleep(10);
+      expect(session["latencyFiller"].getState("turn-error-clear")).toBeDefined();
 
-    expect(ttsText).toEqual([
-      expect.objectContaining({
-        kind: "tts.text",
-        contextId: "turn-1",
-        text: "Well,",
-      }),
-    ]);
-    expect(metrics).toContain("filler.started");
+      session.bus.push(Route.Main, {
+        kind: "llm.error",
+        contextId: "turn-error-clear",
+        timestampMs: 1100,
+        component: "llm",
+        category: ErrorCategory.NetworkTimeout,
+        cause: new Error("provider down"),
+        isRecoverable: true,
+      });
+      await sleep(10);
 
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "turn-1",
-      timestampMs: 1500,
-      text: "You can still submit a late add petition.",
-    } satisfies LlmDeltaPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    expect(ttsText).toEqual([
-      expect.objectContaining({ text: "Well," }),
-      expect.objectContaining({ text: "You can still submit a late add petition." }),
-    ]);
-    expect(metrics).toContain("filler.spliced");
-
-    await closeSession(session);
-  });
-
-  it("cancels filler when the user keeps talking after endpoint", async () => {
-    const session = new VoiceAgentSession({
-      plugins: {},
-      latencyFillerEnabled: true,
-    });
-    const interrupts: InterruptTtsPacket[] = [];
-    const metrics: string[] = [];
-
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => {
-      interrupts.push(pkt as InterruptTtsPacket);
-    });
-    session.bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
+      expect(session["latencyFiller"].getState("turn-error-clear")).toBeUndefined();
     });
 
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      text: "I need help with",
-      transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    it("splices filler into the real response without duplicating connectives", async () => {
+      const { session, ttsText } = await startFillerSession();
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-1",
-      timestampMs: 1100,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+      completeTurn(session, "turn-1", "hello", 1000);
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "So the petition is still open." }, 1400);
+      pushPacket(session.bus, "llm.done", "turn-1", { text: "So the petition is still open." }, 1401);
+      await sleep(20);
 
-    expect(interrupts).toEqual([
-      expect.objectContaining({ kind: "interrupt.tts", contextId: "turn-1" }),
-    ]);
-    expect(metrics).toContain("filler.cancelled");
-
-    await closeSession(session);
-  });
-
-  it("clears latency filler state on recoverable component errors", async () => {
-    const session = new VoiceAgentSession({
-      plugins: {},
-      latencyFillerEnabled: true,
+      expect(textsOf(ttsText)).toEqual(["So,", "the petition is still open."]);
     });
-    await session.start();
-
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-error-clear",
-      timestampMs: 1000,
-      text: "hello",
-      transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(session["latencyFiller"].getState("turn-error-clear")).toBeDefined();
-
-    session.bus.push(Route.Main, {
-      kind: "llm.error",
-      contextId: "turn-error-clear",
-      timestampMs: 1100,
-      component: "llm",
-      category: ErrorCategory.NetworkTimeout,
-      cause: new Error("provider down"),
-      isRecoverable: true,
-    } satisfies LlmErrorPacket);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    expect(session["latencyFiller"].getState("turn-error-clear")).toBeUndefined();
-
-    await closeSession(session);
-  });
-
-  it("splices filler into the real response without duplicating connectives", async () => {
-    const session = new VoiceAgentSession({
-      plugins: {},
-      latencyFillerEnabled: true,
-    });
-    const ttsText: TextToSpeechTextPacket[] = [];
-
-    await session.start();
-    session.bus.on("tts.text", (pkt) => {
-      ttsText.push(pkt as TextToSpeechTextPacket);
-    });
-
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      text: "hello",
-      transcripts: [],
-    } satisfies EndOfSpeechPacket);
-
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "turn-1",
-      timestampMs: 1400,
-      text: "So the petition is still open.",
-    } satisfies LlmDeltaPacket);
-    session.bus.push(Route.Main, {
-      kind: "llm.done",
-      contextId: "turn-1",
-      timestampMs: 1401,
-      text: "So the petition is still open.",
-    } satisfies LlmResponseDonePacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(ttsText.map((pkt) => pkt.text)).toEqual([
-      "So,",
-      "the petition is still open.",
-    ]);
-
-    await closeSession(session);
   });
 
   describe("endpointingOwner invariant (VE-02)", () => {
     it("throws for unsupported endpointingOwner in constructor", () => {
-      expect(
-        () =>
-          new VoiceAgentSession({
-            plugins: {},
-            endpointingOwner: "bogus" as "provider_stt",
-          }),
-      ).toThrow("Unsupported endpointingOwner: bogus");
+      expect(() => createSession({ endpointingOwner: "bogus" as "provider_stt" })).toThrow(
+        "Unsupported endpointingOwner: bogus",
+      );
     });
 
-    it("with owner unset defaults to provider STT and does not fan user audio to eos.audio", async () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      await session.start();
+    it.each([
+      ["with owner unset defaults to provider STT and", {}],
+      ["with provider_stt owner", { endpointingOwner: "provider_stt" } as const],
+    ])("%s does not fan eos.audio but routes EOS to one user.input", async (_label, config) => {
+      const session = await startSession(config);
+      const eosPackets = collectPackets(session.bus, "eos.audio");
+      const sttPackets = collectPackets(session.bus, "stt.audio");
+      const userInputs = collectPackets(session.bus, "user.input");
 
-      const eosPackets: EndOfSpeechAudioPacket[] = [];
-      const sttPackets: SpeechToTextAudioPacket[] = [];
-      session.bus.on("eos.audio", (pkt) => {
-        eosPackets.push(pkt as EndOfSpeechAudioPacket);
-      });
-      session.bus.on("stt.audio", (pkt) => {
-        sttPackets.push(pkt as SpeechToTextAudioPacket);
-      });
-
-      session.bus.push(Route.Media, {
-        kind: "user.audio_received",
-        contextId: "turn-default-owner",
-        timestampMs: Date.now(),
-        audio: new Uint8Array([1, 2, 3]),
-      } satisfies UserAudioReceivedPacket);
-
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      pushPacket(session.bus, "user.audio_received", "turn-stt", { audio: new Uint8Array([9, 8, 7]) });
+      await sleep(20);
       expect(sttPackets).toHaveLength(1);
       expect(eosPackets).toHaveLength(0);
 
-      await closeSession(session);
-    });
-
-    it("with provider_stt owner does not fan eos.audio but routes EOS to one user.input", async () => {
-      const session = new VoiceAgentSession({
-        plugins: {},
-        endpointingOwner: "provider_stt",
-      });
-      const eosPackets: EndOfSpeechAudioPacket[] = [];
-      const userInputs: UserInputPacket[] = [];
-
-      await session.start();
-      session.bus.on("eos.audio", (pkt) => {
-        eosPackets.push(pkt as EndOfSpeechAudioPacket);
-      });
-      session.bus.on("user.input", (pkt) => {
-        userInputs.push(pkt as UserInputPacket);
-      });
-
-      session.bus.push(Route.Media, {
-        kind: "user.audio_received",
-        contextId: "turn-stt",
-        timestampMs: Date.now(),
-        audio: new Uint8Array([9, 8, 7]),
-      } satisfies UserAudioReceivedPacket);
-
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(eosPackets).toHaveLength(0);
-
-      session.bus.push(Route.Main, {
-        kind: "eos.turn_complete",
-        contextId: "turn-stt",
-        timestampMs: Date.now(),
-        text: "from provider",
-        transcripts: [],
-      } satisfies EndOfSpeechPacket);
-
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(userInputs).toHaveLength(1);
-      expect(userInputs[0]!.text).toBe("from provider");
-
-      await closeSession(session);
+      completeTurn(session, "turn-stt", "from provider");
+      await sleep(20);
+      expect(textsOf(userInputs)).toEqual(["from provider"]);
     });
 
     it("allows multiple user turns with the same stable transport contextId", async () => {
-      const session = new VoiceAgentSession({
-        plugins: {},
-        endpointingOwner: "provider_stt",
-      });
-      const userInputs: UserInputPacket[] = [];
-      const finals: Array<{ turnId: string; text: string }> = [];
+      const session = await startSession({ endpointingOwner: "provider_stt" });
+      const userInputs = collectPackets(session.bus, "user.input");
+      const finals = collectEvents(session, "user_input_final");
 
-      await session.start();
-      session.bus.on("user.input", (pkt) => {
-        userInputs.push(pkt as UserInputPacket);
-      });
-      session.on("user_input_final", (event) => {
-        finals.push({ turnId: event.turnId, text: event.text });
-      });
+      startSpeech(session, "call-stable", 1000);
+      completeTurn(session, "call-stable", "first turn", 1100);
+      await sleep(20);
+      startSpeech(session, "call-stable", 2000);
+      completeTurn(session, "call-stable", "second turn", 2100);
+      await sleep(20);
 
-      session.bus.push(Route.Main, {
-        kind: "vad.speech_started",
-        contextId: "call-stable",
-        timestampMs: 1000,
-        confidence: 0.99,
-      } satisfies VadSpeechStartedPacket);
-      session.bus.push(Route.Main, {
-        kind: "eos.turn_complete",
-        contextId: "call-stable",
-        timestampMs: 1100,
-        text: "first turn",
-        transcripts: [],
-      } satisfies EndOfSpeechPacket);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-
-      session.bus.push(Route.Main, {
-        kind: "vad.speech_started",
-        contextId: "call-stable",
-        timestampMs: 2000,
-        confidence: 0.99,
-      } satisfies VadSpeechStartedPacket);
-      session.bus.push(Route.Main, {
-        kind: "eos.turn_complete",
-        contextId: "call-stable",
-        timestampMs: 2100,
-        text: "second turn",
-        transcripts: [],
-      } satisfies EndOfSpeechPacket);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-
-      expect(userInputs.map((pkt) => pkt.text)).toEqual(["first turn", "second turn"]);
-      expect(finals).toEqual([
+      expect(textsOf(userInputs)).toEqual(["first turn", "second turn"]);
+      expect(finals.map(({ turnId, text }) => ({ turnId, text }))).toEqual([
         { turnId: "call-stable", text: "first turn" },
         { turnId: "call-stable", text: "second turn" },
       ]);
-
-      await closeSession(session);
     });
 
     it("re-arms per-turn guard state across a barge-in on a stable contextId (no stale interrupt-drop; emits interrupt.stt)", async () => {
-      const session = new VoiceAgentSession({
-        plugins: {},
-        endpointingOwner: "provider_stt",
-        minInterruptionMs: 0,
-      });
-      const ignoredAfterInterrupt: string[] = [];
-      const sttInterrupts: string[] = [];
+      const session = await startSession({ endpointingOwner: "provider_stt", minInterruptionMs: 0 });
+      const metrics = collectMetricNames(session);
+      const sttInterrupts = collectPackets(session.bus, "interrupt.stt");
 
-      await session.start();
-      session.bus.on("metric.conversation", (pkt) => {
-        const m = pkt as { name?: string };
-        if (m.name === "llm.delta_ignored_after_interrupt") ignoredAfterInterrupt.push(m.name);
-      });
-      session.bus.on("interrupt.stt", (pkt) => {
-        sttInterrupts.push((pkt as { contextId: string }).contextId);
-      });
+      startSpeech(session, "call-stable", 1000);
+      completeTurn(session, "call-stable", "first turn", 1100);
+      await sleep(20);
+      pushPacket(session.bus, "interrupt.detected", "call-stable", { source: "vad" }, 1200);
+      await sleep(20);
+      expect(sttInterrupts.map((pkt) => pkt.contextId)).toContain("call-stable");
 
-      session.bus.push(Route.Main, {
-        kind: "vad.speech_started",
-        contextId: "call-stable",
-        timestampMs: 1000,
-        confidence: 0.99,
-      } satisfies VadSpeechStartedPacket);
-      session.bus.push(Route.Main, {
-        kind: "eos.turn_complete",
-        contextId: "call-stable",
-        timestampMs: 1100,
-        text: "first turn",
-        transcripts: [],
-      } satisfies EndOfSpeechPacket);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      session.bus.push(Route.Critical, {
-        kind: "interrupt.detected",
-        contextId: "call-stable",
-        timestampMs: 1200,
-        source: "vad",
-      } satisfies InterruptionDetectedPacket);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      startSpeech(session, "call-stable", 2000);
+      completeTurn(session, "call-stable", "second turn", 2100);
+      await sleep(20);
+      pushPacket(session.bus, "llm.delta", "call-stable", { text: "second turn reply" }, 2200);
+      await sleep(20);
 
-      expect(sttInterrupts).toContain("call-stable");
-
-      session.bus.push(Route.Main, {
-        kind: "vad.speech_started",
-        contextId: "call-stable",
-        timestampMs: 2000,
-        confidence: 0.99,
-      } satisfies VadSpeechStartedPacket);
-      session.bus.push(Route.Main, {
-        kind: "eos.turn_complete",
-        contextId: "call-stable",
-        timestampMs: 2100,
-        text: "second turn",
-        transcripts: [],
-      } satisfies EndOfSpeechPacket);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      session.bus.push(Route.Main, {
-        kind: "llm.delta",
-        contextId: "call-stable",
-        timestampMs: 2200,
-        text: "second turn reply",
-      } satisfies LlmDeltaPacket);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-
-      expect(ignoredAfterInterrupt).toEqual([]);
-
-      await closeSession(session);
+      expect(metrics).not.toContain("llm.delta_ignored_after_interrupt");
     });
 
-    it("initializes only the provider finalizer when provider_stt owns endpointing", async () => {
-      const provider = new EndpointingPlugin({
+    it.each([
+      [
+        "initializes only the provider finalizer when provider_stt owns endpointing",
+        "provider_stt" as const,
+        { emit_eos_on_final: true, finalize_on_speech_final: true },
+        0,
+      ],
+      [
+        "forces provider EOS off while keeping STT initialized when smart_turn owns endpointing",
+        "smart_turn" as const,
+        { emit_eos_on_final: false, finalize_on_speech_final: false },
+        1,
+      ],
+    ])("%s", async (_name, endpointingOwner, sttConfig, smartTurnInitializeCount) => {
+      const stt = new CapturingPlugin({
         owner: "provider_stt",
-        disableConfig: { emit_eos_on_final: false },
+        disableConfig: { emit_eos_on_final: false, finalize_on_speech_final: false },
       });
-      const smartTurn = new EndpointingPlugin({ owner: "smart_turn" });
-      const session = new VoiceAgentSession({
-        plugins: {
-          stt: { emit_eos_on_final: true },
-          eos: {},
-        },
-        endpointingOwner: "provider_stt",
-      });
-      session.registerPlugin("stt", provider);
-      session.registerPlugin("eos", smartTurn);
+      const eos = new CapturingPlugin({ owner: "smart_turn" });
+      const plugins = { stt: { emit_eos_on_final: true, finalize_on_speech_final: true } };
+      await startSession({ plugins, endpointingOwner }, { stt, eos });
 
-      await session.start();
-
-      expect(provider.initializeCount).toBe(1);
-      expect(provider.config).toEqual({ emit_eos_on_final: true });
-      expect(smartTurn.initializeCount).toBe(0);
-
-      await closeSession(session);
-    });
-
-    it("forces provider EOS off while keeping STT initialized when smart_turn owns endpointing", async () => {
-      const provider = new EndpointingPlugin({
-        owner: "provider_stt",
-        disableConfig: {
-          emit_eos_on_final: false,
-          finalize_on_speech_final: false,
-        },
-      });
-      const smartTurn = new EndpointingPlugin({ owner: "smart_turn" });
-      const session = new VoiceAgentSession({
-        plugins: {
-          stt: { emit_eos_on_final: true, finalize_on_speech_final: true },
-          eos: {},
-        },
-        endpointingOwner: "smart_turn",
-      });
-      session.registerPlugin("stt", provider);
-      session.registerPlugin("eos", smartTurn);
-
-      await session.start();
-
-      expect(provider.initializeCount).toBe(1);
-      expect(provider.config).toEqual({
-        emit_eos_on_final: false,
-        finalize_on_speech_final: false,
-      });
-      expect(smartTurn.initializeCount).toBe(1);
-
-      await closeSession(session);
+      expect(stt.initializeCount).toBe(1);
+      expect(stt.config).toEqual(sttConfig);
+      expect(eos.initializeCount).toBe(smartTurnInitializeCount);
     });
 
     it("throws at startup when the selected endpointing owner has multiple finalizers", async () => {
-      const session = new VoiceAgentSession({
-        plugins: { sttA: {}, sttB: {} },
-        endpointingOwner: "provider_stt",
+      const session = createSession({ endpointingOwner: "provider_stt" }, {
+        sttA: new CapturingPlugin({ owner: "provider_stt" }),
+        sttB: new CapturingPlugin({ owner: "provider_stt" }),
       });
-      session.registerPlugin("sttA", new EndpointingPlugin({ owner: "provider_stt" }));
-      session.registerPlugin("sttB", new EndpointingPlugin({ owner: "provider_stt" }));
 
       await expect(session.start()).rejects.toThrow(
         "endpointingOwner=provider_stt requires exactly one registered provider_stt EOS finalizer; found 2",
       );
-      await closeSession(session);
     });
 
     it("drops duplicate eos.turn_complete for same contextId with eos.duplicate_dropped metric", async () => {
-      const session = new VoiceAgentSession({ plugins: {} });
-      const userInputs: UserInputPacket[] = [];
-      const duplicateMetrics: Array<{ name: string; value: string }> = [];
+      const session = await startSession();
+      const duplicateMetrics = collectMetricValues(session, "eos.duplicate_dropped");
+      const userInputs = collectPackets(session.bus, "user.input");
 
-      await session.start();
-      session.bus.on("user.input", (pkt) => {
-        userInputs.push(pkt as UserInputPacket);
-      });
-      session.bus.on("metric.conversation", (pkt) => {
-        const m = pkt as unknown as { name: string; value: string };
-        if (m.name === "eos.duplicate_dropped") {
-          duplicateMetrics.push({ name: m.name, value: m.value });
-        }
-      });
-
-      const eosPacket: EndOfSpeechPacket = {
+      const completion = {
         kind: "eos.turn_complete",
         contextId: "turn-dup",
         timestampMs: Date.now(),
         text: "once",
         transcripts: [],
       };
-      session.bus.push(Route.Main, eosPacket);
-      session.bus.push(Route.Main, eosPacket);
+      session.bus.push(Route.Main, completion);
+      session.bus.push(Route.Main, completion);
+      await sleep(20);
 
-      await new Promise((resolve) => setTimeout(resolve, 20));
-
-      expect(userInputs).toHaveLength(1);
-      expect(userInputs[0]!.text).toBe("once");
+      expect(textsOf(userInputs)).toEqual(["once"]);
       expect(duplicateMetrics).toEqual([{ name: "eos.duplicate_dropped", value: "1" }]);
-
-      await closeSession(session);
     });
   });
 });
@@ -4161,293 +1834,142 @@ describe("VoiceAgentSession", () => {
 describe("VoiceAgentSession.prewarm", () => {
   it("calls each plugin prewarm exactly once", async () => {
     const prewarm = vi.fn(async () => {});
-    const plugin: VoicePlugin = {
-      async initialize() {},
-      async close() {},
-      prewarm,
-    };
-    const session = new VoiceAgentSession({ plugins: { tts: {} } });
-    session.registerPlugin("tts", plugin);
-    await session.start();
+    const session = await startSession({}, { tts: stubPlugin({ prewarm }) });
     await session.prewarm();
     expect(prewarm).toHaveBeenCalledTimes(1);
-    await closeSession(session);
   });
 
-  it("skips plugins without prewarm", async () => {
-    const plugin: VoicePlugin = {
-      async initialize() {},
-      async close() {},
-    };
-    const session = new VoiceAgentSession({ plugins: { tts: {} } });
-    session.registerPlugin("tts", plugin);
-    await session.start();
+  it.each([
+    ["skips plugins without prewarm", {}],
+    ["does not throw when a plugin prewarm rejects", { prewarm: () => Promise.reject(new Error("warm failed")) }],
+  ])("%s", async (_name, overrides) => {
+    const session = await startSession({}, { tts: stubPlugin(overrides) });
     await expect(session.prewarm()).resolves.toBeUndefined();
-    await closeSession(session);
-  });
-
-  it("does not throw when a plugin prewarm rejects", async () => {
-    const plugin: VoicePlugin = {
-      async initialize() {},
-      async close() {},
-      prewarm: async () => {
-        throw new Error("warm failed");
-      },
-    };
-    const session = new VoiceAgentSession({ plugins: { tts: {} } });
-    session.registerPlugin("tts", plugin);
-    await session.start();
-    await expect(session.prewarm()).resolves.toBeUndefined();
-    await closeSession(session);
   });
 });
 
 describe("VoiceAgentSession — handler errors must not kill the call", () => {
   it("a throwing bus handler surfaces a recoverable pipeline.error and the session stays alive", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const errors: Array<{ stage: string }> = [];
-    const partials: Array<{ text: string }> = [];
-    await session.start();
-    session.on("error", (event) => {
-      errors.push(event);
-    });
-    session.on("user_input_partial", (event) => {
-      partials.push(event);
-    });
+    const session = await startSession();
+    const errors = collectEvents(session, "error");
+    const partials = collectEvents(session, "user_input_partial");
     session.bus.on("tts.text", () => {
       throw new Error("plugin bug: scripted batches missing");
     });
 
-    session.bus.push(Route.Main, {
-      kind: "tts.text",
-      contextId: "turn-boom",
-      timestampMs: Date.now(),
-      text: "speak this",
-    } satisfies TextToSpeechTextPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    pushPacket(session.bus, "tts.text", "turn-boom", { text: "speak this" });
+    await sleep(20);
+    expect(errors).toEqual([expect.objectContaining({ stage: "pipeline.error" })]);
 
-    expect(errors).toEqual([
-      expect.objectContaining({ stage: "pipeline.error" }),
-    ]);
-
-    session.bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: "turn-after",
-      timestampMs: Date.now(),
-      text: "still alive",
-    } satisfies SttInterimPacket);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(partials).toEqual([
-      expect.objectContaining({ text: "still alive" }),
-    ]);
-
-    await closeSession(session);
+    pushPacket(session.bus, "stt.interim", "turn-after", { text: "still alive" });
+    await sleep(20);
+    expect(textsOf(partials)).toEqual(["still alive"]);
   });
 });
 
 describe("VoiceAgentSession supersede + thinking-phase barge-in", () => {
+  async function startWithTurnStillPlaying(text: string) {
+    const session = await startSession();
+    const interruptTts = collectPackets(session.bus, "interrupt.tts");
+    const userInputs = collectPackets(session.bus, "user.input");
+    completeTurn(session, "turn-1", text);
+    await sleep(5);
+    pushAudio(session, "turn-1", new Uint8Array(16000));
+    await sleep(5);
+    return { session, interruptTts, userInputs };
+  }
+
   it("cancels a still-playing prior turn's TTS when a new turn completes (L1)", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const interruptTts: InterruptTtsPacket[] = [];
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => { interruptTts.push(pkt as InterruptTtsPacket); });
+    const { session, interruptTts } = await startWithTurnStillPlaying("one");
 
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete", contextId: "turn-1", timestampMs: Date.now(), text: "one", transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((r) => setTimeout(r, 5));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio", contextId: "turn-1", timestampMs: Date.now(),
-      audio: new Uint8Array(16000), sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((r) => setTimeout(r, 5));
+    completeTurn(session, "turn-2", "two");
+    await sleep(10);
 
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete", contextId: "turn-2", timestampMs: Date.now(), text: "two", transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((r) => setTimeout(r, 10));
-
-    expect(interruptTts.some((p) => p.contextId === "turn-1")).toBe(true);
-    expect(interruptTts.some((p) => p.contextId === "turn-2")).toBe(false);
-
-    await closeSession(session);
+    const interrupted = interruptTts.map((pkt) => pkt.contextId);
+    expect(interrupted).toContain("turn-1");
+    expect(interrupted).not.toContain("turn-2");
   });
 
   it("honors a client interrupt during the reasoner TTFT gap, before any audio (B3)", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const interruptLlm: InterruptLlmPacket[] = [];
-    await session.start();
-    session.bus.on("interrupt.llm", (pkt) => { interruptLlm.push(pkt as InterruptLlmPacket); });
+    const session = await startSession();
+    const interruptLlm = collectPackets(session.bus, "interrupt.llm");
 
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete", contextId: "turn-think", timestampMs: Date.now(), text: "q", transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((r) => setTimeout(r, 5));
-
+    completeTurn(session, "turn-think", "q");
+    await sleep(5);
     session.requestClientInterrupt("turn-think");
-    await new Promise((r) => setTimeout(r, 10));
+    await sleep(10);
 
-    expect(interruptLlm.some((p) => p.contextId === "turn-think")).toBe(true);
-
-    await closeSession(session);
+    expect(interruptLlm.map((pkt) => pkt.contextId)).toContain("turn-think");
   });
 
   it("drops a backchannel during the assistant's turn: no cancel, no second response (B4)", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const interruptTts: InterruptTtsPacket[] = [];
-    const userInputs: UserInputPacket[] = [];
-    await session.start();
-    session.bus.on("interrupt.tts", (pkt) => { interruptTts.push(pkt as InterruptTtsPacket); });
-    session.bus.on("user.input", (pkt) => { userInputs.push(pkt as UserInputPacket); });
+    const { session, interruptTts, userInputs } = await startWithTurnStillPlaying("here is the answer");
 
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete", contextId: "turn-1", timestampMs: Date.now(), text: "here is the answer", transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((r) => setTimeout(r, 5));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio", contextId: "turn-1", timestampMs: Date.now(), audio: new Uint8Array(16000), sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((r) => setTimeout(r, 5));
+    completeTurn(session, "turn-2", "uh-huh");
+    await sleep(10);
 
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete", contextId: "turn-2", timestampMs: Date.now(), text: "uh-huh", transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((r) => setTimeout(r, 10));
-
-    expect(interruptTts.some((p) => p.contextId === "turn-1")).toBe(false);
-    expect(userInputs.some((p) => p.contextId === "turn-2")).toBe(false);
-
-    await closeSession(session);
+    expect(interruptTts.map((pkt) => pkt.contextId)).not.toContain("turn-1");
+    expect(userInputs.map((pkt) => pkt.contextId)).not.toContain("turn-2");
   });
 });
 
 describe("VoiceAgentSession observability seams", () => {
   it("localizes infrastructure, conversation, and clean turns independently", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const localizations: TurnLocalizationPacket[] = [];
-    session.bus.on("turn.localization", (pkt) => { localizations.push(pkt as TurnLocalizationPacket); });
+    const session = createSession();
+    const localizations = collectPackets(session.bus, "turn.localization");
     await session.start();
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "infra-turn",
-      timestampMs: 0,
-    } satisfies VadSpeechEndedPacket);
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "infra-turn",
-      timestampMs: 0,
-      text: "hello",
-      transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "infra-turn",
-      timestampMs: 1000,
-      audio: new Uint8Array([1, 2]),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "infra-turn",
-      timestampMs: 1001,
-    } satisfies TextToSpeechEndPacket);
+    pushPacket(session.bus, "vad.speech_ended", "infra-turn", {}, 0);
+    completeTurn(session, "infra-turn", "hello", 0);
+    pushAudio(session, "infra-turn", new Uint8Array([1, 2]), 1000);
+    pushPacket(session.bus, "tts.end", "infra-turn", {}, 1001);
 
-    session.bus.push(Route.Background, {
-      kind: "metric.conversation",
-      contextId: "conversation-turn",
-      timestampMs: 2,
-      name: "outcome.failed",
-      value: "task_failure",
-    });
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "conversation-turn",
-      timestampMs: 3,
-    } satisfies TextToSpeechEndPacket);
-    session.bus.push(Route.Main, {
-      kind: "tts.end",
-      contextId: "clean-turn",
-      timestampMs: 4,
-    } satisfies TextToSpeechEndPacket);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    const failedOutcome = { name: "outcome.failed", value: "task_failure" };
+    pushBackground(session, "metric.conversation", "conversation-turn", failedOutcome, 2);
+    pushPacket(session.bus, "tts.end", "conversation-turn", {}, 3);
+    pushPacket(session.bus, "tts.end", "clean-turn", {}, 4);
+    await sleep(30);
 
     expect(localizations.map((event) => [event.contextId, event.value])).toEqual([
       ["infra-turn", "infrastructure"],
       ["conversation-turn", "conversation"],
       ["clean-turn", "none"],
     ]);
-    expect(localizations.find((event) => event.contextId === "conversation-turn")).toMatchObject({
-      infrastructureBreached: false,
-      conversationFlagged: true,
-    });
-
-    await closeSession(session);
+    expect(localizations[1]).toMatchObject({ infrastructureBreached: false, conversationFlagged: true });
   });
 
   it("emits distinct backchannel and interruption acoustic signals with conversation tags", async () => {
     const exporter = new InMemoryMetricsExporter();
-    const session = new VoiceAgentSession({ plugins: {}, metricsExporter: exporter });
-    const signals: AcousticSignalPacket[] = [];
-    session.bus.on("acoustic.signal", (pkt) => { signals.push(pkt as AcousticSignalPacket); });
+    const session = createSession({ metricsExporter: exporter });
+    const signals = collectPackets(session.bus, "acoustic.signal");
     await session.start();
 
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "assistant-turn",
-      timestampMs: 1,
-      audio: new Uint8Array(16000),
-      sampleRateHz: 16000,
-    } satisfies TextToSpeechAudioPacket);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    session.bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "backchannel-turn",
-      timestampMs: 2,
-      text: "yeah",
-      transcripts: [],
-    } satisfies EndOfSpeechPacket);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    session.bus.push(Route.Critical, {
-      kind: "interrupt.detected",
-      contextId: "assistant-turn",
-      timestampMs: 3,
-      source: "vad",
-    } satisfies InterruptionDetectedPacket);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    pushAudio(session, "assistant-turn", new Uint8Array(16000), 1);
+    await sleep(5);
+    completeTurn(session, "backchannel-turn", "yeah", 2);
+    await sleep(5);
+    pushPacket(session.bus, "interrupt.detected", "assistant-turn", { source: "vad" }, 3);
+    await sleep(30);
 
     expect(signals.map((signal) => signal.signal)).toEqual(["backchannel", "interruption"]);
-    expect(exporter.counters.filter((counter) => counter.name.startsWith("acoustic.")).map((counter) => counter.name)).toEqual([
-      "acoustic.backchannel",
-      "acoustic.interruption",
-    ]);
-    for (const counter of exporter.counters.filter((entry) => entry.name.startsWith("acoustic."))) {
+    const counters = exporter.counters.filter((counter) => counter.name.startsWith("acoustic."));
+    expect(counters.map((counter) => counter.name)).toEqual(["acoustic.backchannel", "acoustic.interruption"]);
+    for (const counter of counters) {
       expect(counter.tags).toMatchObject({ layer: "conversation" });
       expect(counter.tags).not.toHaveProperty("contextId");
     }
-
-    await closeSession(session);
   });
 });
 
 describe("VoiceAgentSession usage metering", () => {
   it("accumulates usage.recorded across turns and emits a session.usage manifest at close", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const manifests: Array<{ stages: readonly SessionStageUsage[] }> = [];
-    session.on("usage", (e) => manifests.push(e));
-    await session.start();
+    const session = await startSession();
+    const manifests = collectEvents(session, "usage");
 
-    session.bus.push(Route.Background, {
-      kind: "usage.recorded", contextId: "t1", timestampMs: Date.now(),
-      stage: "llm", inputTokens: 100, outputTokens: 40, totalTokens: 140,
-    });
-    session.bus.push(Route.Background, {
-      kind: "usage.recorded", contextId: "t2", timestampMs: Date.now(),
-      stage: "llm", inputTokens: 60, outputTokens: 20, totalTokens: 80,
-    });
-    await new Promise((r) => setTimeout(r, 10));
-
-    await closeSession(session);
+    pushBackground(session, "usage.recorded", "t1", { stage: "llm", inputTokens: 100, outputTokens: 40, totalTokens: 140 });
+    pushBackground(session, "usage.recorded", "t2", { stage: "llm", inputTokens: 60, outputTokens: 20, totalTokens: 80 });
+    await sleep(10);
+    await session.close();
 
     expect(manifests).toHaveLength(1);
     const llm = manifests[0]?.stages.find((s) => s.stage === "llm");
@@ -4456,25 +1978,18 @@ describe("VoiceAgentSession usage metering", () => {
 
   it("exports usage as counters with only low-cardinality tags (never contextId)", async () => {
     const exporter = new InMemoryMetricsExporter();
-    const session = new VoiceAgentSession({ plugins: {}, metricsExporter: exporter });
-    await session.start();
+    const session = await startSession({ metricsExporter: exporter });
 
-    session.bus.push(Route.Background, {
-      kind: "usage.recorded", contextId: "secret-session-42", timestampMs: Date.now(),
-      stage: "llm", provider: "openai", model: "gpt-4.1-mini", inputTokens: 10, outputTokens: 5, totalTokens: 15,
-    });
-    await new Promise((r) => setTimeout(r, 10));
-    await closeSession(session);
+    const source = { stage: "llm", provider: "openai", model: "gpt-4.1-mini" } as const;
+    const tokens = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+    pushBackground(session, "usage.recorded", "secret-session-42", { ...source, ...tokens });
+    await sleep(10);
+    await session.close();
 
     const usageCounters = exporter.counters.filter((c) => c.name.startsWith("usage."));
     expect(usageCounters.length).toBeGreaterThan(0);
     for (const c of usageCounters) {
-      expect(c.tags).toEqual({
-        stage: "llm",
-        provider: "openai",
-        model: "gpt-4.1-mini",
-        layer: "infrastructure",
-      });
+      expect(c.tags).toEqual({ ...source, layer: "infrastructure" });
       expect(c.tags).not.toHaveProperty("contextId");
       expect(Object.values(c.tags)).not.toContain("secret-session-42");
     }
@@ -4482,88 +1997,44 @@ describe("VoiceAgentSession usage metering", () => {
   });
 
   it("strips markdown from LLM text before it reaches tts.text (wiring, not just the fn)", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const spoken: string[] = [];
-    session.bus.on("tts.text", (pkt) => {
-      spoken.push((pkt as unknown as { text: string }).text);
-    });
-    await session.start();
+    const session = await startSession();
+    const ttsText = collectPackets(session.bus, "tts.text");
 
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "md-turn",
-      timestampMs: Date.now(),
+    pushPacket(session.bus, "llm.delta", "md-turn", {
       text: "Your **late add** deadline is on the [portal](https://x.edu).",
     });
-    await new Promise((r) => setTimeout(r, 10));
-    await closeSession(session);
+    await sleep(10);
+    await session.close();
 
-    expect(spoken.join(" ")).toContain("Your late add deadline is on the portal.");
-    expect(spoken.join(" ")).not.toContain("**");
-    expect(spoken.join(" ")).not.toContain("](http");
+    const spoken = textsOf(ttsText).join(" ");
+    expect(spoken).toContain("Your late add deadline is on the portal.");
+    expect(spoken).not.toContain("**");
+    expect(spoken).not.toContain("](http");
   });
 
   it("emits no usage manifest when no usage was recorded", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const manifests: unknown[] = [];
-    session.on("usage", (e) => manifests.push(e));
-    await session.start();
-    await closeSession(session);
+    const session = await startSession();
+    const manifests = collectEvents(session, "usage");
+    await session.close();
     expect(manifests).toHaveLength(0);
   });
 });
 
 describe("user transcript accumulation across STT finals (session)", () => {
   it("committed transcript spans every final in one turn", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
+    const session = await startSession();
     const ctx = "ctx-session-two-finals";
-    await session.start();
+    const segments = ["Does Biology 101 have a separate lab fee", "because that changes how I plan my payment."];
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: ctx,
-      timestampMs: 1000,
-      confidence: 0.99,
-    } satisfies VadSpeechStartedPacket);
+    startSpeech(session, ctx, 1000);
+    segments.forEach((text, i) => {
+      pushPacket(session.bus, "stt.interim", ctx, { text }, 1100 + i * 200);
+      pushPacket(session.bus, "stt.result", ctx, { text, confidence: 0.95 }, 1200 + i * 200);
+    });
+    await sleep(20);
 
-    session.bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: ctx,
-      timestampMs: 1100,
-      text: "Does Biology 101 have a separate lab fee",
-    } satisfies SttInterimPacket);
-    session.bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: ctx,
-      timestampMs: 1200,
-      text: "Does Biology 101 have a separate lab fee",
-      confidence: 0.95,
-    } satisfies SttResultPacket);
-
-    session.bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: ctx,
-      timestampMs: 1300,
-      text: "because that changes how I plan my payment.",
-    } satisfies SttInterimPacket);
-    session.bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: ctx,
-      timestampMs: 1400,
-      text: "because that changes how I plan my payment.",
-      confidence: 0.95,
-    } satisfies SttResultPacket);
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    const userText = session
-      .committedTranscript(ctx)
-      .filter((m) => m.role === "user")
-      .map((m) => m.text)
-      .join(" ");
+    const userText = textsOf(session.committedTranscript(ctx).filter((m) => m.role === "user")).join(" ");
     expect(userText).toContain("lab fee");
     expect(userText).toContain("payment");
-
-    await closeSession(session);
   });
 });

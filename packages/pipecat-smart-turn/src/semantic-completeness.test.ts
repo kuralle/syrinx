@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import {
   fuseEndpointDecision,
@@ -15,192 +13,114 @@ const fusionConfig: SemanticEndpointFusionConfig = {
   incompleteFallbackMs: 2000,
 };
 
-describe("scoreSemanticCompleteness", () => {
-  it("labels complete utterances as complete", () => {
-    for (const fixture of SEMANTIC_LABELED_UTTERANCES.filter((item) => item.category === "complete")) {
-      const score = scoreSemanticCompleteness(fixture.text);
-      expect(score.complete, fixture.id).toBe(true);
-      expect(score.label).toBe("complete");
-    }
-  });
+const COMPLETE = "What are your office hours?";
+const MID_THOUGHT = "I need to know";
+const WEAK = "I was wondering if I can still add biology";
 
-  it("labels mid-thought pauses as incomplete", () => {
-    for (const fixture of SEMANTIC_LABELED_UTTERANCES.filter(
-      (item) => item.category === "mid_thought_pause",
-    )) {
-      const score = scoreSemanticCompleteness(fixture.text);
-      expect(score.complete, fixture.id).toBe(false);
-      expect(score.label).toBe("incomplete");
+const labeled = (category: string) => {
+  const fixtures = SEMANTIC_LABELED_UTTERANCES.filter((item) => item.category === category);
+  expect(fixtures.length).toBeGreaterThan(0);
+  return fixtures;
+};
+
+const fuse = (
+  smartTurnComplete: boolean,
+  text: string,
+  overrides: Partial<SemanticEndpointFusionConfig> = {},
+  voicedMs = 0,
+) => fuseEndpointDecision(smartTurnComplete, scoreSemanticCompleteness(text), voicedMs, { ...fusionConfig, ...overrides });
+
+describe("scoreSemanticCompleteness", () => {
+  it.each([
+    ["complete utterances as complete", "complete", { complete: true, label: "complete" }],
+    ["mid-thought pauses as incomplete", "mid_thought_pause", { complete: false, label: "incomplete" }],
+    ["backchannels as complete turns", "backchannel", { complete: true, label: "backchannel" }],
+  ])("labels %s", (_name, category, expected) => {
+    for (const fixture of labeled(category)) {
+      expect(scoreSemanticCompleteness(fixture.text), fixture.id).toMatchObject(expected);
     }
   });
 
   it("does not treat word count alone as a complete turn", () => {
-    const score = scoreSemanticCompleteness("I was wondering if I can still add biology");
-    expect(score.complete).toBe(false);
-    expect(score.label).toBe("incomplete");
-  });
-
-  it("labels backchannels as complete turns", () => {
-    for (const fixture of SEMANTIC_LABELED_UTTERANCES.filter((item) => item.category === "backchannel")) {
-      const score = scoreSemanticCompleteness(fixture.text);
-      expect(score.complete, fixture.id).toBe(true);
-      expect(score.label).toBe("backchannel");
-    }
+    expect(scoreSemanticCompleteness(WEAK)).toMatchObject({ complete: false, label: "incomplete" });
   });
 });
 
 describe("fuseEndpointDecision", () => {
-  it("releases when Smart Turn and semantics agree on completion", () => {
-    const decision = fuseEndpointDecision(
-      true,
-      scoreSemanticCompleteness("What are your office hours?"),
-      0,
-      fusionConfig,
-    );
-    expect(decision).toEqual({
-      release: true,
-      requestFinalize: true,
-      finalizeDelayMs: 250,
-    });
-  });
+  const release = { release: true, requestFinalize: true, finalizeDelayMs: 250 };
+  const waitForFallback = { release: false, requestFinalize: false, finalizeDelayMs: 2000 };
 
-  it("defers when Smart Turn approves but semantics are incomplete", () => {
-    const decision = fuseEndpointDecision(
-      true,
-      scoreSemanticCompleteness("I need to know"),
-      0,
-      fusionConfig,
-    );
-    expect(decision).toEqual({
-      release: false,
-      requestFinalize: false,
-      finalizeDelayMs: 250,
-      deferReason: "semantic_incomplete",
-    });
-  });
-
-  it("shortcuts only high-confidence semantics when Smart Turn is uncertain", () => {
-    const decision = fuseEndpointDecision(
-      false,
-      scoreSemanticCompleteness("What are your office hours?"),
-      0,
-      fusionConfig,
-    );
-    expect(decision).toEqual({
-      release: true,
-      requestFinalize: true,
-      finalizeDelayMs: 50,
-      shortcutReason: "semantic_complete",
-    });
-  });
-
-  it("waits for fallback when semantics are weak and Smart Turn is uncertain", () => {
-    const decision = fuseEndpointDecision(
-      false,
-      scoreSemanticCompleteness("I was wondering if I can still add biology"),
-      0,
-      fusionConfig,
-    );
-    expect(decision).toEqual({
-      release: false,
-      requestFinalize: false,
-      finalizeDelayMs: 2000,
-    });
-  });
-
-  it("waits when both Smart Turn and semantics are incomplete", () => {
-    const decision = fuseEndpointDecision(
-      false,
-      scoreSemanticCompleteness("I need to know"),
-      0,
-      fusionConfig,
-    );
-    expect(decision).toEqual({
-      release: false,
-      requestFinalize: false,
-      finalizeDelayMs: 2000,
-    });
-  });
-
-  it("falls back to Smart Turn only when semantic endpointing is disabled", () => {
-    const decision = fuseEndpointDecision(
-      true,
-      scoreSemanticCompleteness("I need to know"),
-      0,
-      { ...fusionConfig, enabled: false },
-    );
-    expect(decision).toEqual({
-      release: true,
-      requestFinalize: true,
-      finalizeDelayMs: 250,
-    });
-  });
-
-  it("holds a complete endpoint below the configured minimum speech duration", () => {
-    const decision = fuseEndpointDecision(
-      true,
-      scoreSemanticCompleteness("What are your office hours?"),
-      99,
-      { ...fusionConfig, minSpeechMs: 100 },
-    );
-    expect(decision).toEqual({
-      release: false,
-      requestFinalize: false,
-      finalizeDelayMs: 2000,
-    });
-  });
-
-  it("releases a complete endpoint at the configured minimum speech duration", () => {
-    const decision = fuseEndpointDecision(
-      true,
-      scoreSemanticCompleteness("What are your office hours?"),
-      100,
-      { ...fusionConfig, minSpeechMs: 100 },
-    );
-    expect(decision).toEqual({
-      release: true,
-      requestFinalize: true,
-      finalizeDelayMs: 250,
-    });
-  });
-
-  it("keeps an unset minimum and an explicit zero minimum behavior-identical", () => {
-    const semantic = scoreSemanticCompleteness("What are your office hours?");
-    expect(fuseEndpointDecision(true, semantic, 0, fusionConfig)).toEqual(
-      fuseEndpointDecision(true, semantic, 0, { ...fusionConfig, minSpeechMs: 0 }),
-    );
+  it.each([
+    {
+      name: "releases when Smart Turn and semantics agree on completion",
+      actual: () => fuse(true, COMPLETE),
+      expected: release,
+    },
+    {
+      name: "defers when Smart Turn approves but semantics are incomplete",
+      actual: () => fuse(true, MID_THOUGHT),
+      expected: {
+        release: false,
+        requestFinalize: false,
+        finalizeDelayMs: 250,
+        deferReason: "semantic_incomplete",
+      },
+    },
+    {
+      name: "shortcuts only high-confidence semantics when Smart Turn is uncertain",
+      actual: () => fuse(false, COMPLETE),
+      expected: { ...release, finalizeDelayMs: 50, shortcutReason: "semantic_complete" },
+    },
+    {
+      name: "waits for fallback when semantics are weak and Smart Turn is uncertain",
+      actual: () => fuse(false, WEAK),
+      expected: waitForFallback,
+    },
+    {
+      name: "waits when both Smart Turn and semantics are incomplete",
+      actual: () => fuse(false, MID_THOUGHT),
+      expected: waitForFallback,
+    },
+    {
+      name: "falls back to Smart Turn only when semantic endpointing is disabled",
+      actual: () => fuse(true, MID_THOUGHT, { enabled: false }),
+      expected: release,
+    },
+    {
+      name: "holds a complete endpoint below the configured minimum speech duration",
+      actual: () => fuse(true, COMPLETE, { minSpeechMs: 100 }, 99),
+      expected: waitForFallback,
+    },
+    {
+      name: "releases a complete endpoint at the configured minimum speech duration",
+      actual: () => fuse(true, COMPLETE, { minSpeechMs: 100 }, 100),
+      expected: release,
+    },
+    {
+      name: "keeps an unset minimum and an explicit zero minimum behavior-identical",
+      actual: () => fuse(true, COMPLETE, { minSpeechMs: 0 }),
+      expected: release,
+    },
+  ])("$name", ({ actual, expected }) => {
+    expect(actual()).toEqual(expected);
   });
 });
 
 describe("labeled fusion outcomes vs Smart-Turn-only", () => {
   it("releases complete utterances earlier than Smart-Turn-only when acoustics are uncertain", () => {
-    const complete = SEMANTIC_LABELED_UTTERANCES.filter((item) => item.category === "complete");
-    for (const fixture of complete) {
-      const fused = fuseEndpointDecision(false, scoreSemanticCompleteness(fixture.text), 0, fusionConfig);
-      const smartTurnOnly = fuseEndpointDecision(
-        false,
-        scoreSemanticCompleteness(fixture.text),
-        0,
-        { ...fusionConfig, enabled: false },
-      );
-      expect(fused.release, fixture.id).toBe(true);
-      expect(smartTurnOnly.release, fixture.id).toBe(false);
+    for (const { id, text } of labeled("complete")) {
+      const fused = fuse(false, text);
+      expect(fused.release, id).toBe(true);
+      expect(fuse(false, text, { enabled: false }).release, id).toBe(false);
       expect(fused.finalizeDelayMs).toBeLessThan(fusionConfig.incompleteFallbackMs);
     }
   });
 
   it("defers mid-thought pauses when Smart Turn would have released", () => {
-    const midThought = SEMANTIC_LABELED_UTTERANCES.filter((item) => item.category === "mid_thought_pause");
-    for (const fixture of midThought) {
-      const fused = fuseEndpointDecision(true, scoreSemanticCompleteness(fixture.text), 0, fusionConfig);
-      const smartTurnOnly = fuseEndpointDecision(
-        true,
-        scoreSemanticCompleteness(fixture.text),
-        0,
-        { ...fusionConfig, enabled: false },
-      );
-      expect(fused.release, fixture.id).toBe(false);
-      expect(smartTurnOnly.release, fixture.id).toBe(true);
+    for (const { id, text } of labeled("mid_thought_pause")) {
+      const fused = fuse(true, text);
+      expect(fused.release, id).toBe(false);
+      expect(fuse(true, text, { enabled: false }).release, id).toBe(true);
       expect(fused.deferReason).toBe("semantic_incomplete");
     }
   });

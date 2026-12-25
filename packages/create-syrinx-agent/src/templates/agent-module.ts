@@ -1,11 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Emits src/agent.ts for the node runtime — the module the CLI's --agent
-// seam points at (`tsx scripts/dev-server.ts --agent ./src/agent.ts#createAgent`,
-// `syrinx turn --agent ./src/agent.ts#createAgent`). Mirrors
-// examples/02-hello-voice-headless/src/hello-voice-agent.ts (cascade) and
-// scripts/run-realtime-oneturn-smoke.ts (realtime).
-
 import type { ResolvedOptions } from "../options.js";
 import { STT_STAGE_PROVIDERS } from "../providers/stt.js";
 import { TTS_STAGE_PROVIDERS } from "../providers/tts.js";
@@ -32,7 +24,6 @@ function importLine(className: string, from: string): string {
   return `import { ${className} } from "${from}";`;
 }
 
-/** Merge `import { A } from "x"; import { B } from "x";` pairs sharing one module into one line. */
 function mergeImports(lines: readonly string[]): string[] {
   const IMPORT_RE = /^import \{ (.+) \} from "(.+)";$/;
   const sourceOrder: string[] = [];
@@ -43,9 +34,6 @@ function mergeImports(lines: readonly string[]): string[] {
     const names = match?.[1];
     const from = match?.[2];
     if (names === undefined || from === undefined) {
-      // Silently skipping here emits an agent module missing an import, which fails
-      // only in the GENERATED project — far from the cause. It happened: a two-line
-      // entry never matched this single-line-anchored regex and vanished.
       throw new Error(`agent-module: import line not in the expected shape: ${line}`);
     }
     let bucket = namesBySource.get(from);

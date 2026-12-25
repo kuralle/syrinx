@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { DurableObject } from "cloudflare:workers";
 import { CloudflareDOStorage } from "@mastra/cloudflare/do";
 import { Agent } from "@mastra/core/agent";
@@ -16,7 +14,6 @@ import { createSpikeMockModel, resetMockModelCalls } from "./mock-model.js";
 
 export interface Env {
   MASTRA_AGENT: DurableObjectNamespace;
-  /** When set, the agent uses a real OpenAI model (gpt-4.1-mini); else a deterministic stub (tests). */
   OPENAI_API_KEY?: string;
 }
 
@@ -83,7 +80,6 @@ function toMastraAgentLike(agent: Agent): MastraAgentLike {
 
 function createMastra(sql: SqlStorage, apiKey?: string): { mastra: Mastra; agent: Agent } {
   const storage = new CloudflareDOStorage({ sql });
-  // Real OpenAI model when a key is provided (live deploy); deterministic stub otherwise (tests).
   const model = apiKey
     ? (createOpenAI({ apiKey })("gpt-4.1-mini") as never)
     : (createSpikeMockModel(sql) as never);

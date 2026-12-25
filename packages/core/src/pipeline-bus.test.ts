@@ -1,175 +1,184 @@
-import { describe, it, expect, vi } from "vitest";
-import { PipelineBusImpl, Route, type PipelineBusConfig } from "../src/pipeline-bus.js";
-import type { VoicePacket, ConversationMetricPacket } from "../src/packets.js";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import {
+  PipelineBusImpl,
+  Route,
+  SLOW_HANDLER_WARN_MS,
+  VoiceAgentSession,
+  type ModeSwitchRequestedPacket,
+  type PipelineBus,
+  type PipelineBusConfig,
+  type SttResultPacket,
+  type VoicePacket,
+} from "./index.js";
+import { collectPackets, pushPacket } from "./testing.js";
+import { collectMetrics, settle } from "./test-helpers.js";
 
 function pkt(kind: string, contextId = "ctx-1"): VoicePacket {
   return { kind, contextId, timestampMs: Date.now() };
-}
-
-function createBus(config?: PipelineBusConfig): PipelineBusImpl {
-  return new PipelineBusImpl(config);
 }
 
 async function withBus(
   config: PipelineBusConfig | undefined,
   fn: (bus: PipelineBusImpl) => void | Promise<void>,
 ): Promise<void> {
-  const bus = createBus(config);
-  const startP = bus.start();
-  await new Promise((r) => setTimeout(r, 5));
+  const bus = new PipelineBusImpl(config);
+  const running = bus.start();
+  await settle(5);
   await fn(bus);
-  await new Promise((r) => setTimeout(r, 20));
+  await settle(20);
   bus.stop();
-  await startP;
+  await running;
 }
+
+function gate(): { opened: Promise<void>; open: () => void } {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("PipelineBusImpl", () => {
   describe("push and drain order", () => {
-    it("drains Critical before Main", async () => {
+    it("drains Critical before Main before Background", async () => {
       const processed: string[] = [];
       await withBus(undefined, (bus) => {
-        bus.on("critical.event", () => { processed.push("critical"); });
-        bus.on("main.event", () => { processed.push("main"); });
-        bus.push(Route.Main, pkt("main.event"));
-        bus.push(Route.Critical, pkt("critical.event"));
+        for (const kind of ["critical", "main", "bg"]) bus.on(kind, () => { processed.push(kind); });
+        bus.push(Route.Background, pkt("bg"));
+        bus.push(Route.Main, pkt("main"));
+        bus.push(Route.Critical, pkt("critical"));
       });
-      expect(processed).toEqual(["critical", "main"]);
+      expect(processed).toEqual(["critical", "main", "bg"]);
     });
 
-    it("drains Main before Background", async () => {
-      const processed: string[] = [];
-      await withBus(undefined, (bus) => {
-        bus.on("main.event", () => { processed.push("main"); });
-        bus.on("bg.event", () => { processed.push("bg"); });
-        bus.push(Route.Background, pkt("bg.event"));
-        bus.push(Route.Main, pkt("main.event"));
-      });
-      expect(processed).toEqual(["main", "bg"]);
-    });
-
-    it("batches Critical up to criticalBatchSize before yielding", async () => {
-      const processed: string[] = [];
+    it("delivers more Critical packets than one criticalBatchSize", async () => {
+      const handler = vi.fn();
       await withBus({ criticalBatchSize: 3 }, (bus) => {
-        bus.on("critical.event", () => { processed.push("c"); });
-        for (let i = 0; i < 5; i++) {
-          bus.push(Route.Critical, pkt("critical.event"));
-        }
+        bus.on("critical.event", handler);
+        for (let i = 0; i < 5; i++) bus.push(Route.Critical, pkt("critical.event"));
       });
-      expect(processed.length).toBeGreaterThanOrEqual(5);
+      expect(handler).toHaveBeenCalledTimes(5);
+    });
+
+    it("dispatches a Critical interrupt while a slow concurrent Main handler is still running (G10)", async () => {
+      const timeline: string[] = [];
+      const slow = gate();
+      await withBus(undefined, async (bus) => {
+        bus.on("eos.turn_complete", async () => {
+          timeline.push("slow-start");
+          await slow.opened;
+          timeline.push("slow-end");
+        }, { concurrent: true });
+        bus.on("interrupt.detected", () => { timeline.push("interrupt-dispatched"); });
+
+        bus.push(Route.Main, pkt("eos.turn_complete"));
+        await settle(20);
+        bus.push(Route.Critical, pkt("interrupt.detected"));
+        await settle(80);
+        expect(timeline).toEqual(["slow-start", "interrupt-dispatched"]);
+        slow.open();
+      });
+      expect(timeline).toEqual(["slow-start", "interrupt-dispatched", "slow-end"]);
+    });
+
+    it("delivers the first sentence to TTS while LLM generation is still in flight (G10)", async () => {
+      const timeline: string[] = [];
+      const session = new VoiceAgentSession({ plugins: { bridge: {}, tts: {} } });
+      session.registerPlugin("bridge", {
+        async initialize(bus) {
+          bus.on("eos.turn_complete", async ({ contextId }) => {
+            const tokens = ["Hello", " there.", " How", " are", " you?", " done."];
+            for (const text of tokens) {
+              await settle(60);
+              pushPacket(bus, "llm.delta", contextId, { text });
+            }
+            pushPacket(bus, "llm.done", contextId, { text: tokens.join("") });
+            timeline.push("generation-end");
+          }, { concurrent: true });
+        },
+        async close() {},
+      });
+      session.registerPlugin("tts", {
+        async initialize(bus) {
+          bus.on("tts.text", () => { timeline.push("tts.text"); });
+        },
+        async close() {},
+      });
+      await session.start();
+
+      pushPacket(session.bus, "eos.turn_complete", "turn-1", { text: "what time is it", transcripts: [] });
+      await settle(700);
+      await session.close();
+
+      expect(timeline).toContain("generation-end");
+      expect(timeline[0]).toBe("tts.text");
     });
   });
 
   describe("capacity and overflow", () => {
     it("drops oldest Background on overflow", async () => {
-      const dropped: VoicePacket[] = [];
-      const metrics: string[] = [];
-      await withBus(
-        { bgCapacity: 2, onBackgroundDrop: (d: VoicePacket) => { dropped.push(d); } },
-        (bus) => {
-          bus.on("metric.conversation", (pkt: any) => {
-            metrics.push(pkt.name);
-          });
-          bus.push(Route.Background, pkt("bg.1", "id-1"));
-          bus.push(Route.Background, pkt("bg.2", "id-2"));
-          bus.push(Route.Background, pkt("bg.3", "id-3"));
-        },
-      );
-      expect(dropped.length).toBeGreaterThanOrEqual(1);
-      if (dropped.length > 0) {
-        expect(dropped[0]!.contextId).toBe("id-1");
-      }
-      expect(metrics).toContain("pipeline.bus.background.dropped");
+      const dropped: string[] = [];
+      let metrics: Array<[string, string]> = [];
+      await withBus({ bgCapacity: 2, onBackgroundDrop: (d) => { dropped.push(d.contextId); } }, (bus) => {
+        metrics = collectMetrics(bus);
+        for (const id of ["id-1", "id-2", "id-3"]) bus.push(Route.Background, pkt("bg", id));
+      });
+      expect(dropped[0]).toBe("id-1");
+      expect(metrics.map(([name]) => name)).toContain("pipeline.bus.background.dropped");
     });
 
     it("drops oldest Main on overflow without throwing", async () => {
-      const dropped: VoicePacket[] = [];
-      const metrics: string[] = [];
-      const dispatched: string[] = [];
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-      const bus = createBus({
-        mainCapacity: 2,
-        onMainDrop: (d) => {
-          dropped.push(d);
-        },
-      });
-
-      let releaseMain!: () => void;
-      const mainGate = new Promise<void>((resolve) => {
-        releaseMain = resolve;
-      });
-
-      bus.on(
-        "llm.delta",
-        async (p) => {
+      const dropped: string[] = [];
+      const dispatched: string[] = [];
+      const main = gate();
+      await withBus({ mainCapacity: 2, onMainDrop: (d) => { dropped.push(d.contextId); } }, async (bus) => {
+        const metrics = collectMetrics(bus);
+        bus.on("llm.delta", async (p) => {
           dispatched.push(p.contextId);
-          await mainGate;
-        },
-        { serial: true },
-      );
-      bus.on("metric.conversation", (p) => {
-        metrics.push((p as ConversationMetricPacket).name);
+          await main.opened;
+        }, { serial: true });
+        bus.push(Route.Main, pkt("llm.delta", "pkt-1"));
+        await settle(20);
+
+        expect(() => {
+          for (const id of ["pkt-2", "pkt-3", "pkt-4"]) bus.push(Route.Main, pkt("llm.delta", id));
+        }).not.toThrow();
+        expect(dropped).toEqual(["pkt-2"]);
+        expect(errorSpy).toHaveBeenCalled();
+
+        main.open();
+        await settle(80);
+        expect(metrics.map(([name]) => name)).toContain("pipeline.bus.main.dropped");
+        expect(dispatched).toEqual(["pkt-1", "pkt-3", "pkt-4"]);
+
+        bus.push(Route.Main, pkt("llm.delta", "pkt-recovery"));
+        await settle(80);
+        expect(dispatched).toContain("pkt-recovery");
       });
-
-      const drain = bus.start();
-      bus.push(Route.Main, pkt("llm.delta", "pkt-1"));
-      await new Promise((r) => setTimeout(r, 20));
-
-      expect(() => {
-        bus.push(Route.Main, pkt("llm.delta", "pkt-2"));
-        bus.push(Route.Main, pkt("llm.delta", "pkt-3"));
-        bus.push(Route.Main, pkt("llm.delta", "pkt-4"));
-      }).not.toThrow();
-
-      expect(dropped.some((d) => d.contextId === "pkt-2")).toBe(true);
-      expect(dropped.length).toBeGreaterThanOrEqual(1);
-      expect(errorSpy).toHaveBeenCalled();
-
-      releaseMain();
-      await new Promise((r) => setTimeout(r, 80));
-
-      expect(metrics).toContain("pipeline.bus.main.dropped");
-
-      expect(dispatched).toContain("pkt-1");
-      expect(dispatched).toContain("pkt-3");
-      expect(dispatched).toContain("pkt-4");
-      expect(dispatched).not.toContain("pkt-2");
-
-      bus.push(Route.Main, pkt("llm.delta", "pkt-recovery"));
-      await new Promise((r) => setTimeout(r, 80));
-      expect(dispatched).toContain("pkt-recovery");
-
-      bus.stop();
-      await drain;
-      errorSpy.mockRestore();
     });
 
     it("logs a Main overflow episode once, not per dropped packet", () => {
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      const dropped: VoicePacket[] = [];
-      const bus = createBus({
-        mainCapacity: 1,
-        onMainDrop: (d) => {
-          dropped.push(d);
-        },
-      });
+      const onMainDrop = vi.fn();
+      const bus = new PipelineBusImpl({ mainCapacity: 1, onMainDrop });
 
       bus.push(Route.Main, pkt("llm.delta", "seed"));
       for (let i = 0; i < 25; i += 1) bus.push(Route.Main, pkt("llm.delta", `flood-${String(i)}`));
 
-      expect(dropped.length).toBe(25);
+      expect(onMainDrop).toHaveBeenCalledTimes(25);
       expect(errorSpy).toHaveBeenCalledTimes(1);
-
-      errorSpy.mockRestore();
     });
 
     it("Critical never overflows", async () => {
       const sent = Array.from({ length: 10_000 }, (_, i) => `c-${String(i)}`);
       const delivered: string[] = [];
       await withBus(undefined, async (bus) => {
-        bus.on("critical.event", (p) => {
-          delivered.push(p.contextId);
-        });
+        bus.on("critical.event", (p) => { delivered.push(p.contextId); });
         for (const contextId of sent) bus.push(Route.Critical, pkt("critical.event", contextId));
         await vi.waitFor(() => expect(delivered.length).toBe(sent.length));
       });
@@ -178,113 +187,146 @@ describe("PipelineBusImpl", () => {
   });
 
   describe("handler registration", () => {
-    it("calls matching handler for packet kind", async () => {
-      const fn = vi.fn();
+    it("fires every handler for the packet's kind and none for another kind", async () => {
+      const [first, second, other] = [vi.fn(), vi.fn(), vi.fn()];
       await withBus(undefined, (bus) => {
-        bus.on("test.event", fn);
+        bus.on("test.event", first);
+        bus.on("test.event", second);
+        bus.on("other.event", other);
         bus.push(Route.Main, pkt("test.event"));
       });
-      expect(fn).toHaveBeenCalledTimes(1);
-    });
-
-    it("does not call handler for different kind", async () => {
-      const fn = vi.fn();
-      await withBus(undefined, (bus) => {
-        bus.on("test.event", fn);
-        bus.push(Route.Main, pkt("other.event"));
-      });
-      expect(fn).not.toHaveBeenCalled();
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(other).not.toHaveBeenCalled();
     });
 
     it("unsubscribe removes handler", async () => {
-      const fn = vi.fn();
+      const handler = vi.fn();
       await withBus(undefined, (bus) => {
-        const unsub = bus.on("test.event", fn);
-        unsub();
+        bus.on("test.event", handler)();
         bus.push(Route.Main, pkt("test.event"));
       });
-      expect(fn).not.toHaveBeenCalled();
+      expect(handler).not.toHaveBeenCalled();
     });
 
-    it("multiple handlers for same kind all fire", async () => {
-      const fn1 = vi.fn();
-      const fn2 = vi.fn();
+    it("a throwing handler pushes pipeline.error and does not stop other handlers", async () => {
+      const [survivor, onError] = [vi.fn(), vi.fn()];
       await withBus(undefined, (bus) => {
-        bus.on("test.event", fn1);
-        bus.on("test.event", fn2);
+        bus.on("test.event", () => { throw new Error("boom"); });
+        bus.on("test.event", survivor);
+        bus.on("pipeline.error", onError);
         bus.push(Route.Main, pkt("test.event"));
       });
-      expect(fn1).toHaveBeenCalledTimes(1);
-      expect(fn2).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalled();
+      expect(survivor).toHaveBeenCalledTimes(1);
     });
   });
 
   describe("allPackets", () => {
     it("publishes every pushed packet with its route", async () => {
-      const bus = createBus();
+      const bus = new PipelineBusImpl();
       const reader = bus.allPackets.getReader();
       bus.push(Route.Main, pkt("main.event", "main-1"));
       bus.push(Route.Critical, pkt("critical.event", "critical-1"));
 
-      const first = await reader.read();
-      const second = await reader.read();
-      reader.releaseLock();
-
-      expect(first.value).toMatchObject({
+      expect((await reader.read()).value).toMatchObject({
         route: Route.Main,
         packet: { kind: "main.event", contextId: "main-1" },
       });
-      expect(second.value).toMatchObject({
+      expect((await reader.read()).value).toMatchObject({
         route: Route.Critical,
         packet: { kind: "critical.event", contextId: "critical-1" },
       });
     });
 
     it("does not retain packets when no reader is attached (drop-on-unread)", async () => {
-      const bus = createBus();
+      const bus = new PipelineBusImpl();
       for (let i = 0; i < 1000; i++) bus.push(Route.Main, pkt("main.event", `n-${i}`));
 
       const reader = bus.allPackets.getReader();
       bus.push(Route.Main, pkt("main.event", "after-reader"));
-      const next = await reader.read();
-      reader.releaseLock();
-      expect(next.value).toMatchObject({ packet: { contextId: "after-reader" } });
+      expect((await reader.read()).value).toMatchObject({ packet: { contextId: "after-reader" } });
     });
   });
 
-  describe("error handling", () => {
-    it("handler error pushes VoiceErrorPacket to Critical", async () => {
-      const errorHandler = vi.fn();
-      await withBus(undefined, (bus) => {
-        bus.on("test.event", () => { throw new Error("boom"); });
-        bus.on("pipeline.error", errorHandler);
-        bus.push(Route.Main, pkt("test.event"));
-      });
-      expect(errorHandler).toHaveBeenCalled();
+  it("accepts an audio packet pushed on Route.Main without a Node `process` global", () => {
+    vi.stubGlobal("process", undefined);
+    try {
+      const bus = new PipelineBusImpl();
+      expect(() => bus.push(Route.Main, pkt("tts.audio"))).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("slow non-concurrent handler guard", () => {
+  const defaultWaitMs = SLOW_HANDLER_WARN_MS * 2 + 60;
+
+  it.each([
+    ["warns when a serial handler holds the drain loop past the threshold", 40, { serial: true }, 1, defaultWaitMs, 1],
+    ["stays silent for a handler that returns within the threshold", null, { serial: true }, 1, defaultWaitMs, 0],
+    ["stays silent for a slow handler registered concurrent", 40, { concurrent: true }, 1, defaultWaitMs, 0],
+    ["warns once per kind, not once per packet", 20, { serial: true }, 3, SLOW_HANDLER_WARN_MS * 4 + 200, 1],
+  ] as const)("%s", async (_name, overThresholdMs, mode, packets, waitMs, warnings) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await withBus(undefined, async (bus) => {
+      const work = () => (overThresholdMs === null ? Promise.resolve() : settle(SLOW_HANDLER_WARN_MS + overThresholdMs));
+      bus.on("stt.result", work, mode);
+      for (let i = 0; i < packets; i += 1) bus.push(Route.Main, pkt("stt.result"));
+      await settle(waitMs);
     });
 
-    it("handler error does not stop other handlers", async () => {
-      const fn2 = vi.fn();
-      await withBus(undefined, (bus) => {
-        bus.on("test.event", () => { throw new Error("boom"); });
-        bus.on("test.event", fn2);
-        bus.push(Route.Main, pkt("test.event"));
-      });
-      expect(fn2).toHaveBeenCalledTimes(1);
-    });
+    expect(warn).toHaveBeenCalledTimes(warnings);
+    for (const [message] of warn.mock.calls) {
+      expect(message).toContain("stt.result");
+      expect(message).toContain("concurrent: true");
+    }
+  });
+});
+
+describe("PipelineBus.on dispatch-mode contract (type-level)", () => {
+  it("accepts a sync handler with no mode, and an async handler with exactly one mode", () => {
+    const bus: PipelineBus = new PipelineBusImpl();
+    const disposers = [
+      bus.on("stt.result", () => {}),
+      bus.on("stt.result", async () => {}, { concurrent: true }),
+      bus.on("stt.result", async () => {}, { serial: true }),
+      bus.on<SttResultPacket>("stt.result", async () => {}, { serial: true }),
+    ];
+    for (const dispose of disposers) expect(dispose).toBeTypeOf("function");
   });
 
-  describe("runtime without a Node `process` global", () => {
-    it("constructs and delivers an audio packet pushed on Route.Main", () => {
-      const delivered = vi.fn();
-      vi.stubGlobal("process", undefined);
-      try {
-        const bus = createBus();
-        bus.on("tts.audio", delivered);
-        expect(() => bus.push(Route.Main, pkt("tts.audio"))).not.toThrow();
-      } finally {
-        vi.unstubAllGlobals();
-      }
+  it("rejects a promise-returning handler with no mode or both modes — compile error, not a runtime throw", () => {
+    const bus = new PipelineBusImpl();
+    // @ts-expect-error
+    bus.on("stt.result", async () => {});
+    // @ts-expect-error
+    bus.on("stt.result", () => Promise.resolve());
+    // @ts-expect-error
+    bus.on("mode.switch_requested", async () => {});
+    // @ts-expect-error
+    bus.on<ModeSwitchRequestedPacket>("mode.switch_requested", async () => {});
+    // @ts-expect-error
+    bus.on("stt.result", async () => {}, { concurrent: true, serial: true });
+
+    const asInterface: PipelineBus = bus;
+    // @ts-expect-error
+    asInterface.on<SttResultPacket>("stt.result", async () => {});
+    // @ts-expect-error
+    asInterface.on("stt.result", async () => {});
+    bus.push(Route.Main, pkt("stt.result"), pkt("mode.switch_requested"));
+  });
+
+  it("infers the packet type from the kind", () => {
+    const bus = new PipelineBusImpl();
+    bus.on("stt.result", (packet) => {
+      packet.text satisfies string;
+    });
+    bus.on("acme.custom", (packet) => {
+      packet satisfies VoicePacket;
+      // @ts-expect-error
+      packet.text satisfies string;
     });
   });
 });

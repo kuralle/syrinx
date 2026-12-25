@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Builds .env.example naming exactly the keys the chosen combination needs
-// (LDT-21 requirement) — not a union of every provider's keys.
-
 import type { ResolvedOptions } from "../options.js";
 import { STT_STAGE_PROVIDERS } from "../providers/stt.js";
 import { TTS_STAGE_PROVIDERS } from "../providers/tts.js";

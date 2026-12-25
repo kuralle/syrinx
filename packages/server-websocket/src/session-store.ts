@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { VoiceAgentSession } from "@kuralle-syrinx/core";
 import type { TurnTimestampState } from "./turn-metrics.js";
 

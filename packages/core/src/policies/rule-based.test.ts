@@ -1,18 +1,15 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, it, expect } from "vitest";
+import type { InteractionDecision } from "../interaction-policy.js";
 import { PipelineBusImpl } from "../pipeline-bus.js";
 import { RuleBasedInteractionPolicy, type RuleBasedInteractionPolicyDeps } from "./rule-based.js";
 import { PrimarySpeakerGate } from "../primary-speaker-gate.js";
 import { TtsPlayoutClock } from "../tts-playout-clock.js";
+import { collectMetrics, settle } from "../test-helpers.js";
 
-async function createPolicy(
-  minInterruptionMs = 280,
-  opts?: {
-    pauseThenResolveBargeIn?: boolean;
-    backchannel?: RuleBasedInteractionPolicyDeps["backchannel"];
-  },
-) {
+const INTERRUPT: InteractionDecision = { kind: "interrupt", interruptedContextId: "assistant-turn" };
+const MM_HMM: InteractionDecision = { kind: "backchannel", cue: "mm_hmm" };
+
+function createPolicy(backchannel?: RuleBasedInteractionPolicyDeps["backchannel"]) {
   const bus = new PipelineBusImpl();
   void bus.start();
   const ttsPlayout = new TtsPlayoutClock();
@@ -20,315 +17,117 @@ async function createPolicy(
     bus,
     primarySpeakerGate: new PrimarySpeakerGate(),
     ttsPlayout,
-    minInterruptionMs,
-    pauseThenResolveBargeIn: opts?.pauseThenResolveBargeIn,
-    backchannel: opts?.backchannel,
+    minInterruptionMs: 280,
+    backchannel,
   });
-  return { bus, ttsPlayout, policy };
+  return {
+    policy,
+    ttsPlayout,
+    metrics: collectMetrics(bus),
+    startSpeech: (timestampMs: number, interruptedContextId = "assistant-turn") =>
+      policy.observe({ kind: "vad_speech_started", contextId: "user", timestampMs, confidence: 0.99, interruptedContextId }),
+    keepSpeaking: (timestampMs: number) =>
+      policy.observe({ kind: "vad_speech_activity", contextId: "user", timestampMs }),
+    endSpeech: (timestampMs: number, hasActiveTts: boolean) =>
+      policy.observe({ kind: "vad_speech_ended", contextId: "user", timestampMs, hasActiveTts }),
+    toolCall: (toolCallPhase: "started" | "delayed" | "complete", timestampMs: number, contextId = "turn-1") =>
+      policy.observe({ kind: "delegate_state", contextId, timestampMs, toolCallPhase }),
+  };
 }
 
-function metricNames(bus: PipelineBusImpl): string[] {
-  const names: string[] = [];
-  bus.on("metric.conversation", (pkt) => {
-    names.push((pkt as unknown as { name: string }).name);
-  });
-  return names;
-}
-
-async function drainBus(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
+function createSpeakingPolicy() {
+  const harness = createPolicy();
+  harness.ttsPlayout.noteAudio("assistant-turn", 100, 1000);
+  return harness;
 }
 
 describe("RuleBasedInteractionPolicy", () => {
-  it("parity vector: sustained speech commits interrupt at activity frame", async () => {
-    const { ttsPlayout, policy } = await createPolicy(280);
-    ttsPlayout.noteAudio("assistant-turn", 100, 1000);
+  it("parity vector: sustained speech commits interrupt at activity frame", () => {
+    const { startSpeech, keepSpeaking } = createSpeakingPolicy();
 
-    const t0 = 2000;
-    expect(
-      policy.observe({
-        kind: "vad_speech_started",
-        contextId: "user",
-        timestampMs: t0,
-        confidence: 0.99,
-        interruptedContextId: "assistant-turn",
-      }),
-    ).toEqual([]);
-
-    expect(
-      policy.observe({
-        kind: "vad_speech_activity",
-        contextId: "user",
-        timestampMs: t0 + 300,
-      }),
-    ).toEqual([{ kind: "interrupt", interruptedContextId: "assistant-turn" }]);
+    expect(startSpeech(2000)).toEqual([]);
+    expect(keepSpeaking(2300)).toEqual([INTERRUPT]);
   });
 
   it("suppresses short speech blip without interrupt decision", async () => {
-    const { bus, ttsPlayout, policy } = await createPolicy(280);
-    const metrics = metricNames(bus);
-    ttsPlayout.noteAudio("assistant-turn", 100, 1000);
+    const { metrics, startSpeech, keepSpeaking, endSpeech } = createSpeakingPolicy();
 
-    const t0 = 3000;
-    policy.observe({
-      kind: "vad_speech_started",
-      contextId: "user",
-      timestampMs: t0,
-      confidence: 0.99,
-      interruptedContextId: "assistant-turn",
-    });
-    policy.observe({
-      kind: "vad_speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 90,
-    });
-    const decisions = policy.observe({
-      kind: "vad_speech_ended",
-      contextId: "user",
-      timestampMs: t0 + 130,
-      hasActiveTts: true,
-    });
-    await drainBus();
+    startSpeech(3000);
+    keepSpeaking(3090);
+    expect(endSpeech(3130, true)).toEqual([]);
+    await settle();
 
-    expect(decisions).toEqual([]);
-    expect(metrics).toContain("interrupt.suppressed_short_speech");
+    expect(metrics.map(([name]) => name)).toContain("interrupt.suppressed_short_speech");
   });
 
   it("suppresses backchannel interim without interrupt decision", async () => {
-    const { bus, ttsPlayout, policy } = await createPolicy(280);
-    const metrics = metricNames(bus);
-    ttsPlayout.noteAudio("assistant-turn", 100, 1000);
+    const { policy, metrics, startSpeech, keepSpeaking } = createSpeakingPolicy();
 
-    policy.observe({
-      kind: "vad_speech_started",
-      contextId: "user",
-      timestampMs: 2000,
-      confidence: 0.99,
-      interruptedContextId: "assistant-turn",
-    });
-    policy.observe({
-      kind: "stt_partial",
-      contextId: "user",
-      timestampMs: 2050,
-      text: "uh huh",
-    });
-    const decisions = policy.observe({
-      kind: "vad_speech_activity",
-      contextId: "user",
-      timestampMs: 2300,
-    });
-    await drainBus();
+    startSpeech(2000);
+    policy.observe({ kind: "stt_partial", contextId: "user", timestampMs: 2050, text: "uh huh" });
+    expect(keepSpeaking(2300)).toEqual([]);
+    await settle();
 
-    expect(decisions).toEqual([]);
-    expect(metrics).toContain("interrupt.suppressed_backchannel");
+    expect(metrics.map(([name]) => name)).toContain("interrupt.suppressed_backchannel");
   });
 
-  it("IP-C3: emits no backchannel on VAD/user-pause observations", async () => {
-    const { policy } = await createPolicy();
+  it("reset clears pending state", () => {
+    const { policy, startSpeech, keepSpeaking } = createSpeakingPolicy();
 
-    expect(
-      policy.observe({
-        kind: "vad_speech_ended",
-        contextId: "user",
-        timestampMs: 5000,
-        hasActiveTts: false,
-      }),
-    ).toEqual([]);
-    expect(
-      policy.observe({
-        kind: "vad_speech_activity",
-        contextId: "user",
-        timestampMs: 5100,
-      }),
-    ).toEqual([]);
-  });
-
-  it("IP-C3: emits exactly one cue on started → delayed and clears on complete", async () => {
-    const { policy } = await createPolicy();
-
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      toolCallPhase: "started",
-    });
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-1",
-        timestampMs: 3000,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([{ kind: "backchannel", cue: "mm_hmm" }]);
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-1",
-        timestampMs: 3200,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([]);
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-1",
-      timestampMs: 4000,
-      toolCallPhase: "complete",
-    });
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-1",
-      timestampMs: 5000,
-      toolCallPhase: "started",
-    });
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-1",
-        timestampMs: 7000,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([{ kind: "backchannel", cue: "mm_hmm" }]);
-  });
-
-  it("IP-C3: suppresses backchannel when TTS is active or the user is speaking", async () => {
-    const { ttsPlayout, policy } = await createPolicy();
-    ttsPlayout.noteAudio("assistant-turn", 500, 1000);
-
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      toolCallPhase: "started",
-    });
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-1",
-        timestampMs: 3000,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([]);
-
-    ttsPlayout.release("assistant-turn");
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-2",
-      timestampMs: 4000,
-      toolCallPhase: "started",
-    });
-    policy.observe({
-      kind: "vad_speech_started",
-      contextId: "user",
-      timestampMs: 4100,
-      confidence: 0.9,
-      interruptedContextId: "",
-    });
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-2",
-        timestampMs: 6000,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([]);
-  });
-
-  it("IP-C3: reset clears delegate-gap backchannel state", async () => {
-    const { policy } = await createPolicy();
-
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      toolCallPhase: "started",
-    });
-    policy.reset("turn-1");
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-1",
-        timestampMs: 3000,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([]);
-  });
-
-  it("reset clears pending state", async () => {
-    const { ttsPlayout, policy } = await createPolicy(280);
-    ttsPlayout.noteAudio("assistant-turn", 100, 1000);
-
-    const t0 = 4000;
-    policy.observe({
-      kind: "vad_speech_started",
-      contextId: "user",
-      timestampMs: t0,
-      confidence: 0.99,
-      interruptedContextId: "assistant-turn",
-    });
+    startSpeech(4000);
     policy.reset("user");
 
-    const decisions = policy.observe({
-      kind: "vad_speech_activity",
-      contextId: "user",
-      timestampMs: t0 + 300,
-    });
-    expect(decisions).toEqual([]);
+    expect(keepSpeaking(4300)).toEqual([]);
   });
 
-  it("backchannel disabled returns empty decisions", async () => {
-    const { policy } = await createPolicy(280, { backchannel: { enabled: false } });
+  it("IP-C3: emits no backchannel on VAD/user-pause observations", () => {
+    const { keepSpeaking, endSpeech } = createPolicy();
 
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      toolCallPhase: "started",
-    });
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-1",
-        timestampMs: 3000,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([]);
+    expect(endSpeech(5000, false)).toEqual([]);
+    expect(keepSpeaking(5100)).toEqual([]);
   });
 
-  it("backchannel cue-set knob selects first cue", async () => {
-    const { policy } = await createPolicy(280, { backchannel: { cues: ["uh_huh"] } });
+  it("IP-C3: emits exactly one cue on started → delayed and clears on complete", () => {
+    const { toolCall } = createPolicy();
 
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      toolCallPhase: "started",
-    });
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-1",
-        timestampMs: 3000,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([{ kind: "backchannel", cue: "uh_huh" }]);
+    toolCall("started", 1000);
+    expect(toolCall("delayed", 3000)).toEqual([MM_HMM]);
+    expect(toolCall("delayed", 3200)).toEqual([]);
+
+    toolCall("complete", 4000);
+    toolCall("started", 5000);
+    expect(toolCall("delayed", 7000)).toEqual([MM_HMM]);
   });
 
-  it("default backchannel cue is mm_hmm", async () => {
-    const { policy } = await createPolicy();
+  it("IP-C3: suppresses backchannel when TTS is active or the user is speaking", () => {
+    const { ttsPlayout, startSpeech, toolCall } = createSpeakingPolicy();
 
-    policy.observe({
-      kind: "delegate_state",
-      contextId: "turn-1",
-      timestampMs: 1000,
-      toolCallPhase: "started",
-    });
-    expect(
-      policy.observe({
-        kind: "delegate_state",
-        contextId: "turn-1",
-        timestampMs: 3000,
-        toolCallPhase: "delayed",
-      }),
-    ).toEqual([{ kind: "backchannel", cue: "mm_hmm" }]);
+    toolCall("started", 1000);
+    expect(toolCall("delayed", 3000)).toEqual([]);
+
+    ttsPlayout.release("assistant-turn");
+    toolCall("started", 4000, "turn-2");
+    startSpeech(4100, "");
+    expect(toolCall("delayed", 6000, "turn-2")).toEqual([]);
+  });
+
+  it("IP-C3: reset clears delegate-gap backchannel state", () => {
+    const { policy, toolCall } = createPolicy();
+
+    toolCall("started", 1000);
+    policy.reset("turn-1");
+
+    expect(toolCall("delayed", 3000)).toEqual([]);
+  });
+
+  it.each([
+    ["disabled returns empty decisions", { enabled: false }, []],
+    ["cue-set knob selects first cue", { cues: ["uh_huh"] }, [{ kind: "backchannel", cue: "uh_huh" }]],
+  ])("backchannel %s", (_name, backchannel, expected) => {
+    const { toolCall } = createPolicy(backchannel);
+
+    toolCall("started", 1000);
+
+    expect(toolCall("delayed", 3000)).toEqual(expected);
   });
 });

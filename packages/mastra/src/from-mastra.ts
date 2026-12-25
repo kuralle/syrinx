@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 import type { Reasoner, ReasonerTurn, ReasonerMessage, ReasoningPart } from "@kuralle-syrinx/core";
 import { categorizeLlmError, isRecoverable } from "@kuralle-syrinx/core";
 

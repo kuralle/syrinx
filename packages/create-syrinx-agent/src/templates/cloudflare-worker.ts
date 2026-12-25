@@ -1,11 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Emits src/index.ts + wrangler.jsonc for --runtime cloudflare, mirroring
-// examples/03-cf-agent-voice/src/index.ts and packages/cf-agents/README.md's
-// `withVoice(Agent, { realtime | stt + tts, reasoner, transport })` peer-field shape. VAD/endpointing
-// sidecars are not wired here yet (see the generator's report) — passing
-// --vad/--endpointing with --runtime cloudflare is refused upstream.
-
 import type { ResolvedOptions, Transport } from "../options.js";
 import { STT_STAGE_PROVIDERS } from "../providers/stt.js";
 import { TTS_STAGE_PROVIDERS } from "../providers/tts.js";
@@ -32,7 +24,6 @@ function requireStage(provider: StageProvider | undefined, flag: string, value: 
   return provider;
 }
 
-/** `withVoice`'s documented `transport` option: "edge" | "twilio" | "telnyx" — no "smartpbx". */
 function cfTransport(transport: Transport): "edge" | "twilio" | "telnyx" {
   if (transport === "browser") return "edge";
   if (transport === "twilio" || transport === "telnyx") return transport;

@@ -1,20 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// The negotiated session parameters, as rows.
-//
-// A sample-rate or codec mismatch is a leading cause of silent-audio bugs and is
-// currently invisible: the server states all of it in its opening message and
-// nothing ever shows it. This is that, read-only and field for field.
-//
-// The one rule that matters here is absence. A field the server did not send must
-// read as *not stated*, never as `0 Hz`, `false` or an em dash — each of which
-// would be a measurement the studio invented. That distinction is also the point
-// of the panel as a runtime canary: "Cloudflare does not send this" and "Cloudflare
-// sends false" are different findings, and only one of them is a bug.
-//
-// Pure: a function of the config, so every row is checkable against a literal
-// `ready` message without a socket.
-
 import type { SessionConfig } from "@kuralle-syrinx/browser-client/record";
 
 import { formatMs } from "./format";
@@ -22,9 +5,7 @@ import { formatMs } from "./format";
 export interface SessionInfoRow {
   readonly key: string;
   readonly label: string;
-  /** `undefined` means the server did not state it. Never a placeholder value. */
   readonly value?: string;
-  /** Shown alongside the value: what it means, not what it is called. */
   readonly note?: string;
 }
 
@@ -33,7 +14,6 @@ const ENCODING_NOTE: Record<string, string> = {
   opus: "Opus, decoded in the browser",
 };
 
-/** True once the server has actually said something about this session. */
 export function hasSessionDetails(config: SessionConfig): boolean {
   return (
     config.sessionId !== undefined ||
@@ -85,7 +65,6 @@ export function sessionInfoRows(config: SessionConfig): readonly SessionInfoRow[
     {
       key: "rawBinaryInput",
       label: "Accepts raw binary uplink",
-      // `false` is a real answer and must not collapse into "not stated".
       value: config.rawBinaryInput === undefined ? undefined : config.rawBinaryInput ? "yes" : "no",
       note: "whether audio may be sent without the framing header",
     },

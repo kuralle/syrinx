@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,12 +96,10 @@ function readPcm16Mono16kWav(path: string): Int16Array {
 
 async function openSocket(url: string): Promise<WebSocket> {
   const socket = new WebSocket(url);
-  // Attach the `ready` listener SYNCHRONOUSLY at construction — the server sends `ready`
-  // immediately after upgrade, so awaiting `open` first and attaching afterward races it away.
   await new Promise<void>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("ready timeout")), 15_000);
     const onMessage = (data: WebSocket.RawData, isBinary: boolean): void => {
-      if (isBinary) return; // ws delivers TEXT frames as Buffer — gate on isBinary, not typeof string
+      if (isBinary) return;
       const message = JSON.parse(data.toString()) as { type?: string };
       if (message.type === "ready") {
         clearTimeout(timeout);
@@ -122,7 +118,7 @@ async function openSocket(url: string): Promise<WebSocket> {
 
 function captureMessages(socket: WebSocket, turnId: string, capture: TurnCapture): () => void {
   const onMessage = (data: WebSocket.RawData, isBinary: boolean): void => {
-    if (isBinary) return; // ws delivers TEXT frames as Buffer — gate on isBinary, not typeof string
+    if (isBinary) return;
     const message = JSON.parse(data.toString()) as Record<string, unknown>;
     if (typeof message.turnId === "string" && message.turnId !== turnId) return;
     if (message.type === "stt_output") {

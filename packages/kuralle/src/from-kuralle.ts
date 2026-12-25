@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { Reasoner, ReasonerTurn, ReasoningPart } from "@kuralle-syrinx/core";
 import { categorizeLlmError, isRecoverable } from "@kuralle-syrinx/core";
 
@@ -29,17 +27,7 @@ export interface KuralleMessageLike {
 export interface KuralleStoredSession {
   readonly id: string;
   messages: KuralleMessageLike[];
-  /**
-   * Durable-run bookkeeping the bridge reads for flow-resume. Optional and unknown-typed
-   * because kuralle owns its shape.
-   *
-   * This was a `[key: string]: unknown` catch-all, which made the interface unsatisfiable
-   * by any concrete type: a real `Session` has no index signature, so it could never be
-   * assigned here. Nothing caught that, because nothing type-checked the bridge against
-   * the real Runtime — see `real-runtime.compile-check.ts`. Only this one key is read.
-   */
   durableRuns?: unknown;
-  /** Working-memory blob the bridge inspects on resume. Kuralle owns its shape. */
   workingMemory?: unknown;
 }
 
@@ -59,32 +47,9 @@ export interface KuralleRunOptions {
   readonly userId?: string;
   readonly agentId?: string;
   readonly abortSignal?: AbortSignal;
-  /**
-   * Prior turns seeded into an empty kuralle session (G4 resume-by-seed).
-   *
-   * Deliberately narrower than it looks: the real `Runtime.run` takes `ModelMessage[]`,
-   * whose `role` is a union, so a `string` role here would be too wide to assign — and a
-   * mutable array, so `ReadonlyArray` would not assign either. The producer
-   * (`buildHistoryDeltaSeed`) already filters to user/assistant, so this only makes the
-   * declaration honest about what the code was doing.
-   *
-   * `real-runtime.compile-check.ts` pins this against the actual Runtime type.
-   */
   historyDelta?: Array<{ role: "user" | "assistant"; content: string }>;
 }
 
-/**
- * The slice of kuralle's `Runtime` this bridge calls, as a loose structural shape.
- *
- * Deliberately hand-written rather than `Pick<Runtime, ...>`. Deriving was tried and is
- * strictly worse here: it drags in `TurnHandle`, `HarnessStreamPart`, `Session` and
- * `RunOptions` wholesale, so every test fake and adapter would have to construct
- * full-fidelity kuralle objects to call a bridge whose whole point is loose coupling.
- *
- * The drift that freedom costs is contained by `real-runtime.compile-check.ts`, which
- * asserts the REAL `Runtime` still satisfies this shape. That check is what was missing —
- * not stricter types. It is the same pattern `cf-agents` uses for the agents SDK.
- */
 export interface KuralleRuntimeLike {
   run(opts: KuralleRunOptions): KuralleTurnHandle;
   getSession?(sessionId: string): Promise<KuralleStoredSession | null>;
@@ -124,11 +89,6 @@ async function buildKuralleRunOptions(
     const appended = await appendFlowResumeUserMessage(runtime, opts.sessionId, turn.userText);
     if (appended) return base;
   }
-  // G4 resume-by-seed: the BRIDGE owns history (reasoner seam §4.5). When the kuralle
-  // session is empty (fresh isolate / post-eviction) and the turn carries prior context,
-  // seed it once via historyDelta — kuralle appends it to the (empty) session, so the
-  // runtime resumes with the same context instead of restarting amnesiac. Never seeded
-  // into a non-empty session (that would double-apply history).
   return { ...base, input: turn.userText, ...seedHistoryDelta(session, turn.messages) };
 }
 
@@ -291,8 +251,6 @@ export async function* streamFromKuralle(
           };
           return;
         case "client-message":
-          // A kuralle tool's UI payload (card/link/form) — most likely origin of
-          // this variant per the seam decision. Not terminal: the run keeps going.
           yield { type: "client-message", payload: part.payload };
           break;
         case "done":

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { PluginConfig } from "@kuralle-syrinx/core";
 import { optionalStringConfig } from "@kuralle-syrinx/core";
 import {

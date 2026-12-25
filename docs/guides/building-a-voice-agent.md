@@ -31,7 +31,7 @@ A **university support voice agent** that can:
 - Remember the caller's name and program across turns (working memory).
 - Speak over the Syrinx cascade (Deepgram STT → kuralle → Cartesia/Deepgram TTS), or feel snappier with a realtime front model that delegates hard questions to kuralle.
 
-The working reference implementation lives in `examples/02-hello-voice-headless/src/university-agent-full.ts` (full kuralle stack) and `examples/02-hello-voice-headless/src/university-support-kuralle.ts` (voice wiring).
+The deployed reference is `packages/server-workers` (`src/live-session.ts` for voice wiring).
 
 ---
 
@@ -134,8 +134,6 @@ await handle;
 console.log(reply);
 ```
 
-See `examples/02-hello-voice-headless/scripts/run-kuralle-full-text-smoke.ts` for a multi-turn harness over the full university agent.
-
 ---
 
 ## Give it knowledge (RAG)
@@ -144,7 +142,7 @@ Install `@kuralle-agents/rag` and optionally `@kuralle-agents/vectorize-store` o
 
 ### Dev: in-memory store
 
-Pattern from `examples/02-hello-voice-headless/src/university-agent-full.ts`:
+Pattern:
 
 ```ts
 import {
@@ -244,7 +242,7 @@ Flows are node graphs: `defineFlow({ name, description, start, nodes })` with no
 
 For **voice**, prefer one utterance per user turn. The pattern that works in production is a single `reply` node per phase with tools and a `next(turn, state)` that inspects `turn.toolResults` and returns `'stay'` until the user speaks again.
 
-From `examples/02-hello-voice-headless/src/university-agent-full.ts` (booking flow):
+A booking flow:
 
 ```ts
 import { defineFlow, defineTool, buildToolSet, reply } from "@kuralle-agents/core";
@@ -315,7 +313,7 @@ With two or more flows and no explicit router-only agent, kuralle folds flow ent
 
 Skills bundle procedural text the model loads on demand (Anthropic-style: name + description in prompt, body via `load_skill`).
 
-From `examples/02-hello-voice-headless/src/university-agent-full.ts`:
+Example:
 
 ```ts
 import { defineSkill } from "@kuralle-agents/skills";
@@ -388,7 +386,7 @@ createRuntime({
 });
 ```
 
-Multi-turn recall is proven in `examples/02-hello-voice-headless/scripts/run-kuralle-memory-smoke.ts`: turn 1 states name and program; turn 2 asks "what's my name?" — kuralle answers from session memory keyed by `sessionId` + `userId`.
+Multi-turn recall: turn 1 states name and program; turn 2 asks "what's my name?" — kuralle answers from session memory keyed by `sessionId` + `userId`.
 
 ---
 
@@ -396,7 +394,7 @@ Multi-turn recall is proven in `examples/02-hello-voice-headless/scripts/run-kur
 
 Now connect kuralle to Syrinx. The adapter is **`fromKuralleRuntime(runtime, { sessionId, userId?, agentId? })`** → `Reasoner` (`packages/kuralle/src/from-kuralle.ts`). It calls `runtime.run({ input, sessionId, … })`, maps `handle.events` → `ReasoningPart`, and **ignores `turn.messages`** — kuralle owns history via `sessionId`.
 
-Full cascade from `examples/02-hello-voice-headless/src/university-support-kuralle.ts`:
+Full cascade:
 
 ```ts
 import { VoiceAgentSession } from "@kuralle-syrinx/core";
@@ -430,8 +428,6 @@ session.registerPlugin("tts", new CartesiaTTSPlugin());
 ```
 
 Pipeline: **mic → Deepgram STT → smart-turn EOS → `ReasoningBridge(fromKuralleRuntime(…))` → Cartesia TTS → speaker**.
-
-`createFullUniversityRuntime()` + the same bridge pattern is exercised in `examples/02-hello-voice-headless/scripts/run-kuralle-cascade-clean.ts`.
 
 On barge-in, Syrinx truncates **its** bridge history to the spoken prefix; kuralle may have persisted the full assistant turn — reconcile before production (`packages/kuralle/src/from-kuralle.ts` exports `reconcileSpokenPrefix` for abort paths).
 
@@ -491,7 +487,7 @@ on, exactly like a real call center.
 
 Cascade latency is often dominated by kuralle (RAG + tools + flow steps). **Bi-model** keeps a realtime **front** model on the audio loop and delegates factual work to kuralle via a tool.
 
-From `examples/02-hello-voice-headless/scripts/run-realtime-kuralle-bimodel-smoke.ts`:
+Example:
 
 ```ts
 import { VoiceAgentSession } from "@kuralle-syrinx/core";
@@ -708,7 +704,7 @@ CARTESIA_API_KEY=
 CARTESIA_VOICE_ID=
 ```
 
-Wire protocol: `docs/websocket-audio-protocol.md`.
+Wire format: `packages/core/src/audio-envelope.ts`.
 
 ### Node: WebSocket server
 
@@ -799,16 +795,13 @@ OpenAI's automatic prefix cache only helps when the stable prompt prefix is **�
 
 ### Bi-model delegate latency
 
-The front model can speak a lead-in while kuralle runs RAG/tools — measured delegate latency ~4s in university smokes, often hidden under lead-in audio (`packages/realtime/README.md`, `run-realtime-kuralle-bimodel-smoke.ts`).
+The front model can speak a lead-in while kuralle runs RAG/tools — measured delegate latency ~4s in live runs, often hidden under lead-in audio (`packages/realtime/README.md`).
 
 ---
 
 ## Next steps
 
-- Run text harness: `pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless run smoke:kuralle-full-text`
-- Run cascade voice: `smoke:kuralle-cascade-clean`
-- Run bi-model: `smoke:realtime-kuralle-bimodel`
-- Run memory: `smoke:kuralle-memory`
+- Run one turn: `pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless turn`
 - Local browser + mic UI: `dev:server` in the example package (`--agent <module>#<export>` for your own agent)
 
-For wire format and provider testing, see `docs/websocket-audio-protocol.md` and `PROVIDER-TESTING.md`.
+For wire format and provider testing, see `packages/core/src/audio-envelope.ts` and `PROVIDER-TESTING.md`.

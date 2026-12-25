@@ -1,28 +1,12 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
-import type { FinishReason, TextStreamPart, ToolSet } from "ai";
+import type { TextStreamPart, ToolSet } from "ai";
 import type { Reasoner, ReasonerTurn, ReasoningPart } from "@kuralle-syrinx/core";
-import { fromAiSdkAgent, fromStreamFactory, modelIdentity, type AiSdkAgentLike } from "./from-ai-sdk.js";
+import { finish, finishStep, streamOf, textDelta, toolCall, toolResult } from "./__tests__/test-helpers.js";
+import { fromAiSdkAgent, fromStreamFactory, modelIdentity } from "./from-ai-sdk.js";
 
-const ZERO_USAGE = {
-  inputTokens: 0,
-  inputTokenDetails: {
-    noCacheTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-  },
-  outputTokens: 0,
-  outputTokenDetails: {
-    textTokens: 0,
-    reasoningTokens: 0,
-  },
-  totalTokens: 0,
-};
-
-// What the finish ReasoningPart now carries, forwarded from totalUsage. Nested
-// detail fields (cache/reasoning) are not surfaced, so only the three top-level counts appear.
 const FINISH_USAGE = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+
+const sourcePart = (part: Record<string, unknown>) => part as unknown as TextStreamPart<ToolSet>;
 
 function baseTurn(): ReasonerTurn {
   return {
@@ -32,225 +16,112 @@ function baseTurn(): ReasonerTurn {
   };
 }
 
-function textDelta(text: string): TextStreamPart<ToolSet> {
-  return { type: "text-delta", id: "0", text, providerMetadata: undefined } as TextStreamPart<ToolSet>;
-}
-
-function finish(finishReason: FinishReason, rawFinishReason?: string): TextStreamPart<ToolSet> {
-  return {
-    type: "finish",
-    finishReason,
-    rawFinishReason,
-    totalUsage: ZERO_USAGE,
-    usage: ZERO_USAGE,
-    providerMetadata: undefined,
-    response: {},
-  } as TextStreamPart<ToolSet>;
-}
-
-function finishStep(finishReason: FinishReason, rawFinishReason?: string): TextStreamPart<ToolSet> {
-  return {
-    type: "finish-step",
-    finishReason,
-    rawFinishReason,
-    usage: ZERO_USAGE,
-    providerMetadata: undefined,
-    response: {},
-  } as TextStreamPart<ToolSet>;
-}
-
-function toolCall(toolCallId: string, toolName: string, input: Record<string, unknown>): TextStreamPart<ToolSet> {
-  return {
-    type: "tool-call",
-    toolCallId,
-    toolName,
-    input,
-  } as TextStreamPart<ToolSet>;
-}
-
-function toolResult(
-  toolCallId: string,
-  toolName: string,
-  output: unknown,
-): TextStreamPart<ToolSet> {
-  return {
-    type: "tool-result",
-    toolCallId,
-    toolName,
-    input: {},
-    output,
-  } as TextStreamPart<ToolSet>;
-}
-
-function errorPart(error: unknown): TextStreamPart<ToolSet> {
-  return { type: "error", error } as TextStreamPart<ToolSet>;
-}
-
-function toolErrorPart(toolCallId: string, toolName: string, error: unknown): TextStreamPart<ToolSet> {
-  return {
-    type: "tool-error",
-    toolCallId,
-    toolName,
-    input: {},
-    error,
-  } as TextStreamPart<ToolSet>;
-}
-
-function abortPart(reason: string): TextStreamPart<ToolSet> {
-  return { type: "abort", reason } as TextStreamPart<ToolSet>;
-}
-
-async function collectParts(reasoner: Reasoner, turn: ReasonerTurn): Promise<ReasoningPart[]> {
+async function collect(reasoner: Reasoner): Promise<ReasoningPart[]> {
   const parts: ReasoningPart[] = [];
-  for await (const part of reasoner.stream(turn)) {
-    parts.push(part);
-  }
+  for await (const part of reasoner.stream(baseTurn())) parts.push(part);
   return parts;
 }
 
+const collectFrom = (...parts: TextStreamPart<ToolSet>[]) => collect(fromStreamFactory(streamOf(...parts)));
+
 describe("from-ai-sdk adapters", () => {
   it("maps happy path: deltas, tool-call, tool-result, finish:stop", async () => {
-    const reasoner = fromStreamFactory(async function* () {
-      yield textDelta("Hello ");
-      yield textDelta("world.");
-      yield toolCall("tc-1", "get_weather", { city: "NYC" });
-      yield toolResult("tc-1", "get_weather", { temp: 72 });
-      yield finish("stop");
-    });
-
-    const parts = await collectParts(reasoner, baseTurn());
+    const parts = await collectFrom(
+      textDelta("Hello "),
+      textDelta("world."),
+      toolCall("tc-1", "get_weather", { city: "NYC" }),
+      toolResult("tc-1", "get_weather", { temp: 72 }),
+      finish("stop"),
+    );
 
     expect(parts).toEqual([
       { type: "text-delta", text: "Hello " },
       { type: "text-delta", text: "world." },
-      {
-        type: "tool-call",
-        toolId: "tc-1",
-        toolName: "get_weather",
-        args: { city: "NYC" },
-      },
-      {
-        type: "tool-result",
-        toolId: "tc-1",
-        toolName: "get_weather",
-        result: JSON.stringify({ temp: 72 }),
-      },
+      { type: "tool-call", toolId: "tc-1", toolName: "get_weather", args: { city: "NYC" } },
+      { type: "tool-result", toolId: "tc-1", toolName: "get_weather", result: JSON.stringify({ temp: 72 }) },
       { type: "finish", reason: "stop", text: "Hello world.", usage: FINISH_USAGE },
     ]);
   });
 
-  it("maps error part to terminal error", async () => {
-    const reasoner = fromStreamFactory(async function* () {
-      yield textDelta("partial");
-      yield errorPart(new Error("provider failed"));
-    });
+  it.each([
+    {
+      name: "error part",
+      source: [textDelta("partial"), sourcePart({ type: "error", error: new Error("provider failed") })],
+      before: [{ type: "text-delta", text: "partial" }],
+      cause: { message: "provider failed" },
+      recoverable: { recoverable: false },
+    },
+    {
+      name: "abort part (AbortError-named cause so downstream isAbortError guards swallow it)",
+      source: [textDelta("partial"), sourcePart({ type: "abort", reason: "This operation was aborted" })],
+      before: [{ type: "text-delta", text: "partial" }],
+      cause: { name: "AbortError" },
+    },
+    {
+      name: "tool-error part",
+      source: [
+        sourcePart({
+          type: "tool-error",
+          toolCallId: "tc-1",
+          toolName: "broken_tool",
+          input: {},
+          error: new Error("tool exploded"),
+        }),
+      ],
+      before: [],
+      cause: { message: "tool exploded" },
+    },
+    {
+      name: "finish-step(error)",
+      source: [finishStep("error", "MALFORMED_FUNCTION_CALL")],
+      before: [],
+      cause: { message: "AI SDK provider step failed: error (MALFORMED_FUNCTION_CALL)" },
+      recoverable: { recoverable: true },
+    },
+    {
+      name: "stream ending without finish",
+      source: [textDelta("no finish")],
+      before: [{ type: "text-delta", text: "no finish" }],
+      cause: { message: "AI SDK stream ended without a provider finish reason" },
+    },
+  ])("maps $name to terminal error", async ({ source, before, cause, recoverable }) => {
+    const parts = await collectFrom(...source);
+    const terminal = parts.at(-1);
 
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toHaveLength(2);
-    expect(parts[0]).toEqual({ type: "text-delta", text: "partial" });
-    expect(parts[1]?.type).toBe("error");
-    if (parts[1]?.type === "error") {
-      expect(parts[1].cause.message).toBe("provider failed");
-      expect(parts[1].recoverable).toBe(false);
-    }
-  });
-
-  it("maps an abort part to an AbortError-named cause so downstream isAbortError guards swallow it", async () => {
-    // Regression: a barge-in aborts the reasoner mid-delegate → the AI SDK emits an `abort`
-    // stream part. If the cause isn't named "AbortError", the realtime-bridge's isAbortError
-    // guard misses it and surfaces a fatal bridge.error/internal_fault (the native multi-turn crash).
-    const reasoner = fromStreamFactory(async function* () {
-      yield textDelta("partial");
-      yield abortPart("This operation was aborted");
-    });
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts[1]?.type).toBe("error");
-    if (parts[1]?.type === "error") {
-      expect(parts[1].cause.name).toBe("AbortError");
-      // The web/Node abort convention: err.name === "AbortError".
-      const isAbortError = (err: unknown): boolean => err instanceof Error && err.name === "AbortError";
-      expect(isAbortError(parts[1].cause)).toBe(true);
-    }
-  });
-
-  it("maps tool-error part to terminal error", async () => {
-    const reasoner = fromStreamFactory(async function* () {
-      yield toolErrorPart("tc-1", "broken_tool", new Error("tool exploded"));
-    });
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toHaveLength(1);
-    expect(parts[0]?.type).toBe("error");
-    if (parts[0]?.type === "error") {
-      expect(parts[0].cause.message).toBe("tool exploded");
-    }
-  });
-
-  it("maps finish-step(error) to terminal error", async () => {
-    const reasoner = fromStreamFactory(async function* () {
-      yield finishStep("error", "MALFORMED_FUNCTION_CALL");
-    });
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toHaveLength(1);
-    expect(parts[0]?.type).toBe("error");
-    if (parts[0]?.type === "error") {
-      expect(parts[0].cause.message).toBe(
-        "AI SDK provider step failed: error (MALFORMED_FUNCTION_CALL)",
-      );
-      expect(parts[0].recoverable).toBe(true);
-    }
+    expect(parts.slice(0, -1)).toEqual(before);
+    expect(terminal).toMatchObject({ type: "error", ...recoverable });
+    expect((terminal as { cause: unknown }).cause).toBeInstanceOf(Error);
+    expect((terminal as { cause: Error }).cause).toHaveProperty(...(Object.entries(cause)[0] as [string, string]));
   });
 
   it("extracts provider/model for cost attribution from a model object and a bare id", () => {
-    // Regression: the bridge emitted usage with EMPTY provider/model in production while a
-    // session-layer test that hand-supplied them stayed green. modelIdentity is the real
-    // extraction the bridge threads onto finish usage, so usage counters carry a model tag.
     const objectModel = { provider: "openai", modelId: "gpt-4.1-mini" } as never;
     expect(modelIdentity(objectModel)).toEqual({ provider: "openai", model: "gpt-4.1-mini" });
 
-    // A bare id string: the id IS the model; provider is unknown, so it's omitted (not "").
     expect(modelIdentity("openai/gpt-4.1-mini" as never)).toEqual({ model: "openai/gpt-4.1-mini" });
   });
 
   it("maps finish(length) to finish with accumulated text", async () => {
-    const reasoner = fromStreamFactory(async function* () {
-      yield textDelta("truncated");
-      yield finish("length", "MAX_TOKENS");
-    });
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toEqual([
+    expect(await collectFrom(textDelta("truncated"), finish("length", "MAX_TOKENS"))).toEqual([
       { type: "text-delta", text: "truncated" },
       { type: "finish", reason: "length", text: "truncated", usage: FINISH_USAGE },
     ]);
   });
 
-  it("drops reasoning-delta and tool-input-start parts", async () => {
-    const reasoner = fromStreamFactory(async function* () {
-      yield {
-        type: "reasoning-delta",
-        id: "r1",
-        text: "thinking...",
-        providerMetadata: undefined,
-      } as TextStreamPart<ToolSet>;
-      yield {
-        type: "tool-input-start",
-        id: "t1",
-        toolName: "search",
-        providerMetadata: undefined,
-      } as TextStreamPart<ToolSet>;
-      yield textDelta("answer");
-      yield finish("stop");
-    });
+  it("carries cached and reasoning token counts through finish usage", async () => {
+    const totalUsage = { inputTokens: 9, outputTokens: 5, totalTokens: 14, cachedInputTokens: 4, reasoningTokens: 2 };
+    expect(await collectFrom(sourcePart({ ...finish("stop"), totalUsage }))).toEqual([
+      { type: "finish", reason: "stop", text: "", usage: totalUsage },
+    ]);
+  });
 
-    const parts = await collectParts(reasoner, baseTurn());
+  it("drops reasoning-delta and tool-input-start parts", async () => {
+    const parts = await collectFrom(
+      sourcePart({ type: "reasoning-delta", id: "r1", text: "thinking...", providerMetadata: undefined }),
+      sourcePart({ type: "tool-input-start", id: "t1", toolName: "search", providerMetadata: undefined }),
+      textDelta("answer"),
+      finish("stop"),
+    );
 
     expect(parts).toEqual([
       { type: "text-delta", text: "answer" },
@@ -263,32 +134,16 @@ describe("from-ai-sdk adapters", () => {
     const gate = new Promise<void>((resolve) => {
       resolveGate = resolve;
     });
-
     const reasoner = fromStreamFactory(async function* () {
       yield textDelta("immediate");
       await gate;
     });
 
-    const iterator = reasoner.stream(baseTurn())[Symbol.asyncIterator]();
-    const first = await iterator.next();
+    const first = await reasoner.stream(baseTurn())[Symbol.asyncIterator]().next();
 
     expect(first.done).toBe(false);
     expect(first.value).toEqual({ type: "text-delta", text: "immediate" });
     resolveGate?.();
-  });
-
-  it("maps stream ending without finish to terminal error", async () => {
-    const reasoner = fromStreamFactory(async function* () {
-      yield textDelta("no finish");
-    });
-
-    const parts = await collectParts(reasoner, baseTurn());
-
-    expect(parts).toHaveLength(2);
-    expect(parts[1]?.type).toBe("error");
-    if (parts[1]?.type === "error") {
-      expect(parts[1].cause.message).toBe("AI SDK stream ended without a provider finish reason");
-    }
   });
 
   it("fromStreamFactory prewarm invokes factory with internal probe and drains terminal finish", async () => {
@@ -300,31 +155,17 @@ describe("from-ai-sdk adapters", () => {
       yield finish("stop");
     });
 
-    await reasoner.prewarm?.({
-      sessionId: "s1",
-      seedMessages: [{ role: "system", content: "policy" }],
-    });
+    await reasoner.prewarm?.({ sessionId: "s1", seedMessages: [{ role: "system", content: "policy" }] });
 
     expect(prewarmUserText).toBe("\u200b");
     expect(prewarmMessageCount).toBe(2);
   });
 
   it("fromAiSdkAgent maps agent fullStream through the same table", async () => {
-    const agent: AiSdkAgentLike = {
-      async stream() {
-        return {
-          fullStream: (async function* () {
-            yield textDelta("From ");
-            yield textDelta("agent");
-            yield finish("stop");
-          })(),
-        };
-      },
-    };
+    const fullStream = streamOf(textDelta("From "), textDelta("agent"), finish("stop"));
+    const agent = { stream: async () => ({ fullStream: fullStream({} as never) }) };
 
-    const parts = await collectParts(fromAiSdkAgent(agent), baseTurn());
-
-    expect(parts).toEqual([
+    expect(await collect(fromAiSdkAgent(agent))).toEqual([
       { type: "text-delta", text: "From " },
       { type: "text-delta", text: "agent" },
       { type: "finish", reason: "stop", text: "From agent", usage: FINISH_USAGE },

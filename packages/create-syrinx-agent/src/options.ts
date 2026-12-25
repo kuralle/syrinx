@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// The flag matrix, verified against packages/* — do not invent provider
-// names here. What's implemented per stage lives in the provider registries
-// in providers/*.ts, not here: this module only parses and validates shape.
-
 import { resolve } from "node:path";
 
 import { CliError, EXIT_CODES } from "./exit-codes.js";
@@ -26,7 +20,6 @@ export type EndpointingProvider = (typeof ENDPOINTING_PROVIDERS)[number];
 export type Transport = (typeof TRANSPORTS)[number];
 export type Runtime = (typeof RUNTIMES)[number];
 
-/** Flags as parsed off the command line — everything optional, everything a string. */
 export interface RawFlags {
   readonly stt?: string | undefined;
   readonly tts?: string | undefined;
@@ -44,7 +37,6 @@ export interface RawFlags {
   readonly "dry-run"?: boolean | undefined;
 }
 
-/** A resolved, valid selection — either cascade (stt+tts+reasoner) or speech-to-speech (realtime). */
 export type ResolvedOptions =
   | {
       readonly mode: "cascade";
@@ -56,7 +48,6 @@ export type ResolvedOptions =
       readonly transport: Transport;
       readonly runtime: Runtime;
       readonly name: string;
-      /** Absolute path the project is written to. NOT `name` — see resolveOptions. */
       readonly targetDir: string;
       readonly skipInstall: boolean;
       readonly dryRun: boolean;
@@ -67,7 +58,6 @@ export type ResolvedOptions =
       readonly transport: Transport;
       readonly runtime: Runtime;
       readonly name: string;
-      /** Absolute path the project is written to. NOT `name` — see resolveOptions. */
       readonly targetDir: string;
       readonly skipInstall: boolean;
       readonly dryRun: boolean;
@@ -81,8 +71,6 @@ interface Preset {
   readonly runtime?: Runtime;
 }
 
-// Presets are flag bundles, not a separate code path — every field here is
-// exactly a field an explicit flag can also set, and an explicit flag wins.
 const PRESETS: Readonly<Record<string, Preset>> = {
   phone: { stt: "deepgram", tts: "cartesia", reasoner: "aisdk", transport: "twilio", runtime: "node" },
 };
@@ -94,12 +82,6 @@ function memberOf<T extends readonly string[]>(list: T, value: string, flagName:
   return value as T[number];
 }
 
-/**
- * Merge a preset under explicit flags (explicit always wins), validate shape,
- * and refuse the one hard conflict: --realtime combined with --stt/--tts.
- * Missing required fields in cascade mode are a USAGE error — this generator
- * never prompts, see help.ts's documented contract.
- */
 export function resolveOptions(raw: RawFlags, positionals: readonly string[]): ResolvedOptions {
   if (raw.preset !== undefined && !(raw.preset in PRESETS)) {
     throw new CliError(EXIT_CODES.USAGE, `--preset must be one of: ${Object.keys(PRESETS).join(", ")} (got "${raw.preset}")`);
@@ -132,9 +114,6 @@ export function resolveOptions(raw: RawFlags, positionals: readonly string[]): R
   if (name === undefined || name.length === 0) {
     throw new CliError(EXIT_CODES.USAGE, "a target directory or --name is required, e.g. `create-syrinx-agent my-agent`");
   }
-  // Where the files actually go. Distinct from `name`, which is only what the
-  // project calls itself: writing to `./<name>` would silently ignore an absolute
-  // or nested target and scatter a project into whatever directory you ran from.
   const resolvedTarget = resolve(process.cwd(), targetDir ?? name);
 
   if (realtimeRaw !== undefined) {
@@ -163,7 +142,6 @@ export function resolveOptions(raw: RawFlags, positionals: readonly string[]): R
   return { mode: "cascade", stt, tts, reasoner, vad, endpointing, transport, runtime, name, targetDir: resolvedTarget, skipInstall, dryRun };
 }
 
-/** Non-fatal warnings for combinations that generate but aren't fully verified. */
 export function warningsFor(opts: ResolvedOptions): readonly string[] {
   const warnings: string[] = [];
   if (opts.runtime === "cloudflare" && opts.transport === "telnyx") {

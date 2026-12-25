@@ -27,7 +27,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./audio": "./src/audio/index.ts"
+    "./audio": "./src/audio/index.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -54,6 +55,10 @@
       "./audio": {
         "types": "./dist/audio/index.d.ts",
         "default": "./dist/audio/index.js"
+      },
+      "./testing": {
+        "types": "./dist/testing.d.ts",
+        "default": "./dist/testing.js"
       }
     }
   },

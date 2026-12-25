@@ -1,20 +1,10 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Google Cloud Speech-to-Text Plugin
-//
-// Uses Google Cloud Speech-to-Text v2 REST API for streaming recognition.
-// Wire protocol + lifecycle live in @kuralle-syrinx/stt-core; this file is
-// the Google connect/config/decode surface only.
-//
-// Reference: Rapida transformer/google/stt.go (GCP Speech-to-Text v2 API)
-// Reference: https://cloud.google.com/speech-to-text/v2/docs/streaming-recognize
-
 import {
-  Route,
   assertAudioFormat,
   optionalStringConfig,
+  readPlainObject,
   readProviderRetryConfig,
   requireStringConfig,
+  Route,
   type AudioFormat,
   type PipelineBus,
   type PluginConfig,
@@ -52,7 +42,6 @@ class GoogleSttWireProtocol implements SttWireProtocol {
     try {
       msg = JSON.parse(data) as { results?: unknown };
     } catch {
-      // Provider keepalives or malformed transient messages are ignored.
       return [];
     }
 
@@ -194,7 +183,6 @@ export class GoogleSTTPlugin implements VoicePlugin {
   }
 }
 
-/** Parse Google protobuf Duration JSON (`"1.250s"` or `{seconds,nanos}`) → seconds, or null. */
 function parseDurationSeconds(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
   if (typeof value === "string") {
@@ -225,13 +213,6 @@ function parseDurationSeconds(value: unknown): number | null {
     return total >= 0 ? total : null;
   }
   return null;
-}
-
-function readPlainObject(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return undefined;
 }
 
 function readStringList(value: unknown): string[] | undefined {

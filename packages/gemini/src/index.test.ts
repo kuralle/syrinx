@@ -1,14 +1,6 @@
-// SPDX-License-Identifier: MIT
-
-import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  PipelineBusImpl,
-  Route,
-  type TextToSpeechAudioPacket,
-  type TextToSpeechEndPacket,
-  type TtsErrorPacket,
-  type UsageRecordedPacket,
-} from "@kuralle-syrinx/core";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { PipelineBusImpl } from "@kuralle-syrinx/core";
+import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
 import { GeminiTTSPlugin } from "./index.js";
 
 const generateContent = vi.fn();
@@ -23,41 +15,40 @@ afterEach(() => {
   generateContent.mockReset();
 });
 
+function response(pcm = [1, 2, 3, 4]) {
+  const data = Buffer.from(pcm).toString("base64");
+  return { candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/pcm", data } }] } }] };
+}
+
+async function startTts(config: Record<string, unknown> = {}) {
+  const bus = new PipelineBusImpl();
+  const started = bus.start();
+  const plugin = new GeminiTTSPlugin();
+  onTestFinished(async () => {
+    await plugin.close();
+    bus.stop();
+    await started;
+  });
+  const packets = {
+    audio: collectPackets(bus, "tts.audio"),
+    ends: collectPackets(bus, "tts.end"),
+    errors: collectPackets(bus, "tts.error"),
+    usage: collectPackets(bus, "usage.recorded"),
+  };
+  await plugin.initialize(bus, { api_key: "test-gemini-key", ...config });
+  return { ...packets, bus, plugin };
+}
+
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 50));
+}
+
 describe("GeminiTTSPlugin", () => {
   it("emits tts.error for odd-length PCM16 without throwing into the bus pump", async () => {
-    generateContent.mockResolvedValue({
-      candidates: [{
-        content: {
-          parts: [{
-            inlineData: {
-              mimeType: "audio/pcm",
-              data: Buffer.from(new Uint8Array([1, 2, 3])).toString("base64"),
-            },
-          }],
-        },
-      }],
-    });
-
-    const bus = new PipelineBusImpl();
-    const started = bus.start();
-    const plugin = new GeminiTTSPlugin();
-    const audio: TextToSpeechAudioPacket[] = [];
-    const errors: TtsErrorPacket[] = [];
-    bus.on("tts.audio", (pkt) => {
-      audio.push(pkt as TextToSpeechAudioPacket);
-    });
-    bus.on("tts.error", (pkt) => {
-      errors.push(pkt as TtsErrorPacket);
-    });
-
-    await plugin.initialize(bus, { api_key: "test-gemini-key" });
-    bus.push(Route.Main, {
-      kind: "tts.done",
-      contextId: "turn-odd-pcm",
-      timestampMs: Date.now(),
-      text: "Hello.",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    generateContent.mockResolvedValue(response([1, 2, 3]));
+    const { bus, audio, errors } = await startTts();
+    pushPacket(bus, "tts.done", "turn-odd-pcm", { text: "Hello." });
+    await settle();
 
     expect(audio).toEqual([]);
     expect(errors).toEqual([
@@ -65,92 +56,39 @@ describe("GeminiTTSPlugin", () => {
         kind: "tts.error",
         contextId: "turn-odd-pcm",
         component: "tts",
-        cause: expect.objectContaining({
-          message: expect.stringMatching(/even number of bytes/i),
-        }),
+        cause: expect.objectContaining({ message: expect.stringMatching(/even number of bytes/i) }),
       }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
-  it("sends the raw text to Gemini by default (no hardcoded persona lead-in)", async () => {
-    generateContent.mockResolvedValue({
-      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/pcm", data: Buffer.from(new Uint8Array([1, 2, 3, 4])).toString("base64") } }] } }],
-    });
-    const bus = new PipelineBusImpl();
-    const started = bus.start();
-    const plugin = new GeminiTTSPlugin();
-    await plugin.initialize(bus, { api_key: "test-gemini-key" });
-    bus.push(Route.Main, { kind: "tts.done", contextId: "t1", timestampMs: Date.now(), text: "Add Biology 101." });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  it.each([
+    ["sends the raw text by default (no hardcoded persona lead-in)", {}, "Add Biology 101."],
+    [
+      "prepends a configured instruction lead-in",
+      { instruction: "Read aloud warmly" },
+      "Read aloud warmly: Add Biology 101.",
+    ],
+  ])("%s", async (_name, config, prompt) => {
+    generateContent.mockResolvedValue(response());
+    const { bus } = await startTts(config);
+    pushPacket(bus, "tts.done", "t1", { text: "Add Biology 101." });
+    await settle();
 
     expect(generateContent).toHaveBeenCalledTimes(1);
     const arg = generateContent.mock.calls[0]![0] as { contents: Array<{ parts: Array<{ text: string }> }> };
-    expect(arg.contents[0]!.parts[0]!.text).toBe("Add Biology 101.");
-
-    await plugin.close();
-    bus.stop();
-    await started;
-  });
-
-  it("prepends a configured instruction lead-in when provided", async () => {
-    generateContent.mockResolvedValue({
-      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/pcm", data: Buffer.from(new Uint8Array([1, 2, 3, 4])).toString("base64") } }] } }],
-    });
-    const bus = new PipelineBusImpl();
-    const started = bus.start();
-    const plugin = new GeminiTTSPlugin();
-    await plugin.initialize(bus, { api_key: "test-gemini-key", instruction: "Read aloud warmly" });
-    bus.push(Route.Main, { kind: "tts.done", contextId: "t2", timestampMs: Date.now(), text: "Hi." });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    const arg = generateContent.mock.calls[0]![0] as { contents: Array<{ parts: Array<{ text: string }> }> };
-    expect(arg.contents[0]!.parts[0]!.text).toBe("Read aloud warmly: Hi.");
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(arg.contents[0]!.parts[0]!.text).toBe(prompt);
   });
 
   it("honors voice_name, language_code, sample_rate, and generation_config on generateContent", async () => {
-    generateContent.mockResolvedValue({
-      candidates: [{
-        content: {
-          parts: [{
-            inlineData: {
-              mimeType: "audio/pcm",
-              data: Buffer.from(new Uint8Array([1, 2, 3, 4])).toString("base64"),
-            },
-          }],
-        },
-      }],
-    });
-
-    const bus = new PipelineBusImpl();
-    const started = bus.start();
-    const plugin = new GeminiTTSPlugin();
-    const audio: TextToSpeechAudioPacket[] = [];
-    bus.on("tts.audio", (pkt) => {
-      audio.push(pkt as TextToSpeechAudioPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test-gemini-key",
+    generateContent.mockResolvedValue(response());
+    const { bus, audio } = await startTts({
       voice_name: "Puck",
       language_code: "en-IN",
       sample_rate: 24000,
       generation_config: { temperature: 0.4 },
     });
-    bus.push(Route.Main, {
-      kind: "tts.done",
-      contextId: "turn-cfg",
-      timestampMs: Date.now(),
-      text: "Hello.",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    pushPacket(bus, "tts.done", "turn-cfg", { text: "Hello." });
+    await settle();
 
     expect(generateContent).toHaveBeenCalledTimes(1);
     const arg = generateContent.mock.calls[0]![0] as {
@@ -168,50 +106,14 @@ describe("GeminiTTSPlugin", () => {
     expect(arg.config.speechConfig.languageCode).toBe("en-IN");
     expect(arg.config.temperature).toBe(0.4);
     expect(audio[0]?.sampleRateHz).toBe(24000);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("emits usage.recorded with stage tts and characters equal to synthesized text length", async () => {
     const text = "Hello there.";
-    generateContent.mockResolvedValue({
-      candidates: [{
-        content: {
-          parts: [{
-            inlineData: {
-              mimeType: "audio/pcm",
-              data: Buffer.from(new Uint8Array([1, 2, 3, 4])).toString("base64"),
-            },
-          }],
-        },
-      }],
-    });
-
-    const bus = new PipelineBusImpl();
-    const started = bus.start();
-    const plugin = new GeminiTTSPlugin();
-    const ends: TextToSpeechEndPacket[] = [];
-    const usage: UsageRecordedPacket[] = [];
-    bus.on("tts.end", (pkt) => {
-      ends.push(pkt as TextToSpeechEndPacket);
-    });
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test-gemini-key",
-      model: "gemini-2.5-flash-preview-tts",
-    });
-    bus.push(Route.Main, {
-      kind: "tts.done",
-      contextId: "turn-usage",
-      timestampMs: Date.now(),
-      text,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    generateContent.mockResolvedValue(response());
+    const { bus, ends, usage } = await startTts({ model: "gemini-2.5-flash-preview-tts" });
+    pushPacket(bus, "tts.done", "turn-usage", { text });
+    await settle();
 
     expect(ends).toEqual([expect.objectContaining({ contextId: "turn-usage" })]);
     expect(usage).toEqual([
@@ -224,96 +126,32 @@ describe("GeminiTTSPlugin", () => {
         characters: text.length,
       }),
     ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("does not emit usage.recorded when synthesis is cancelled mid-flight", async () => {
-    let resolveGen!: (value: unknown) => void;
-    generateContent.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveGen = resolve;
-        }),
+    let finishSynthesis: (value: unknown) => void = () => {};
+    generateContent.mockReturnValue(
+      new Promise((resolve) => {
+        finishSynthesis = resolve;
+      }),
     );
-
-    const bus = new PipelineBusImpl();
-    const started = bus.start();
-    const plugin = new GeminiTTSPlugin();
-    const usage: UsageRecordedPacket[] = [];
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-
-    await plugin.initialize(bus, { api_key: "test-gemini-key" });
-    bus.push(Route.Main, {
-      kind: "tts.done",
-      contextId: "turn-cancel",
-      timestampMs: Date.now(),
-      text: "This will be cancelled.",
-    });
-    // Wait until generateContent is in-flight (controller registered).
-    for (let i = 0; i < 50 && !resolveGen; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    // Abort synchronously (same path as interrupt.tts handler) so it wins the race
-    // against a late generateContent resolution on the microtask queue.
+    const { bus, plugin, usage } = await startTts();
+    pushPacket(bus, "tts.done", "turn-cancel", { text: "This will be cancelled." });
+    await vi.waitFor(() => expect(generateContent).toHaveBeenCalled(), { timeout: 500, interval: 10 });
     plugin.flush();
-    resolveGen!({
-      candidates: [{
-        content: {
-          parts: [{
-            inlineData: {
-              mimeType: "audio/pcm",
-              data: Buffer.from(new Uint8Array([1, 2, 3, 4])).toString("base64"),
-            },
-          }],
-        },
-      }],
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    finishSynthesis(response());
+    await settle();
 
     expect(usage).toEqual([]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 
   it("does not emit usage.recorded when synthesis fails", async () => {
     generateContent.mockRejectedValue(new Error("upstream 500"));
-
-    const bus = new PipelineBusImpl();
-    const started = bus.start();
-    const plugin = new GeminiTTSPlugin();
-    const usage: UsageRecordedPacket[] = [];
-    const errors: TtsErrorPacket[] = [];
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-    bus.on("tts.error", (pkt) => {
-      errors.push(pkt as TtsErrorPacket);
-    });
-
-    await plugin.initialize(bus, {
-      api_key: "test-gemini-key",
-      max_attempts: 1,
-    });
-    bus.push(Route.Main, {
-      kind: "tts.done",
-      contextId: "turn-fail",
-      timestampMs: Date.now(),
-      text: "This will fail.",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const { bus, errors, usage } = await startTts({ max_attempts: 1 });
+    pushPacket(bus, "tts.done", "turn-fail", { text: "This will fail." });
+    await settle();
 
     expect(errors.length).toBeGreaterThanOrEqual(1);
     expect(usage).toEqual([]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
   });
 });

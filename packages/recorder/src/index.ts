@@ -1,9 +1,8 @@
-// SPDX-License-Identifier: MIT
-
 import { mkdir, writeFile } from "node:fs/promises";
 import { createWriteStream, type WriteStream } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  isRecord,
   Route,
   type PipelineBus,
   type PluginConfig,
@@ -16,8 +15,6 @@ import {
 } from "@kuralle-syrinx/core";
 import { interleaveStereoPcm16, pcm16ToWav } from "./wav.js";
 
-// Re-export the runtime-agnostic builders so Workers hosts can `@kuralle-syrinx/recorder/wav`
-// (no node:fs) without reaching through this Node-only entry point.
 export { interleaveStereoPcm16, pcm16ToWav } from "./wav.js";
 
 export interface VoiceSessionRecorderConfig {
@@ -104,11 +101,6 @@ export class VoiceSessionRecorder implements VoicePlugin {
   private userCursorBytes = 0;
   private assistantChunks: AudioChunk[] = [];
   private assistantCursorBytes = 0;
-  // Real playout-start wall-clock per context, from tts.playout_progress. Used to
-  // re-anchor each assistant turn onto the playout clock at finalize so the
-  // recording reflects what was heard, not when TTS generated it. Empty when no
-  // paced transport is wired (e.g. headless), in which case generation arrival
-  // positioning is kept.
   private assistantPlayoutStartMs = new Map<string, number>();
   private assistantSampleRateHz = 24000;
   private assistantSampleRateLocked = false;
@@ -287,10 +279,6 @@ export class VoiceSessionRecorder implements VoicePlugin {
     if (audio.byteLength === 0) return;
     if (!this.validatePcm16ByteLength(packet.kind, audio)) return;
     if (!this.acceptAssistantSampleRate(packet)) return;
-    // Anchor every chunk — including the first — at its wall-clock position. The
-    // assistant speaks after the user, so pinning the first chunk to offset 0
-    // strands a whole turn at the start of the recording for providers that emit
-    // one packet per turn (e.g. Gemini), overlapping the user's opening turn.
     const byteOffset = Math.max(this.assistantCursorBytes, this.currentAssistantWallOffsetBytes());
     const copy = Uint8Array.from(audio);
     this.assistantChunks.push({ byteOffset, data: copy, contextId: packet.contextId });
@@ -298,8 +286,6 @@ export class VoiceSessionRecorder implements VoicePlugin {
   }
 
   private recordPlayoutProgress(packet: TextToSpeechPlayoutProgressPacket): void {
-    // The first progress for a context fixes its playout-start: the wall-clock at
-    // which its audio began reaching the wire (timestamp minus what had played).
     if (this.assistantPlayoutStartMs.has(packet.contextId)) return;
     this.assistantPlayoutStartMs.set(packet.contextId, packet.timestampMs - packet.playedOutMs);
   }
@@ -323,9 +309,6 @@ export class VoiceSessionRecorder implements VoicePlugin {
 
   private async flushUserAudio(): Promise<Buffer> {
     const stream = this.userAudio;
-    // The persisted user track stays contiguous (speech only) for backward
-    // compatibility with downstream per-turn slicing. Wall-clock alignment (silence
-    // for inter-turn gaps) is applied only to the combined conversation.wav.
     const contiguous = this.userChunks.length > 0
       ? Buffer.concat(this.userChunks.map((chunk) => Buffer.from(chunk.data)))
       : Buffer.alloc(0);
@@ -426,13 +409,6 @@ export class VoiceSessionRecorder implements VoicePlugin {
     return bytes - (bytes % 2);
   }
 
-  // Re-lay each assistant turn contiguously from its real playout-start (when the
-  // transport reported audio reaching the wire) instead of TTS generation arrival.
-  // The generation byteOffsets are discarded for re-anchored turns: within one TTS
-  // context the audio plays back-to-back on the wire, so the recorder's own
-  // offsets — which start the first chunk at 0 and jump later chunks to bursty
-  // wall-clock positions — do not reflect what was heard. Turns without a playout
-  // signal keep their generation-arrival offset (the headless / no-pacer fallback).
   private reanchorAssistantToPlayout(): AudioChunk[] {
     if (this.assistantPlayoutStartMs.size === 0) return this.assistantChunks;
     const rate = this.assistantSampleRateHz;
@@ -613,7 +589,6 @@ class VoiceSessionRecorderWithDefaultConfig extends VoiceSessionRecorder {
 function readRecorderConfig(config: PluginConfig): VoiceSessionRecorderConfig {
   const baseDir = readString(config, "output_dir") ?? readString(config, "dir") ?? "recordings";
   const sessionId = readString(config, "session_id");
-  // Allow "" to disable; undefined means use default filename.
   const conversationFileRaw = config["conversation_file"];
   const conversationFile = typeof conversationFileRaw === "string" ? conversationFileRaw : "conversation.wav";
   return {
@@ -645,10 +620,6 @@ function isPositiveInteger(value: unknown): value is number {
 
 function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function pcm16DurationMs(byteLength: number, sampleRateHz: number): number {
@@ -777,7 +748,6 @@ function renderChunks(chunks: AudioChunk[]): { pcm: Buffer; bytes: number; count
   return { pcm: parts.length > 0 ? Buffer.concat(parts) : Buffer.alloc(0), bytes, count };
 }
 
-// Linear interpolation resampler for int16 mono PCM. Quality is sufficient for a recording artifact.
 function resampleLinear(src: Buffer, srcRate: number, dstRate: number): Buffer {
   if (srcRate === dstRate) return src;
   const srcSamples = src.byteLength >> 1;
@@ -797,25 +767,6 @@ function resampleLinear(src: Buffer, srcRate: number, dstRate: number): Buffer {
 }
 
 
-/**
- * Attach the recorder to a live session in one call.
- *
- * Wiring it by hand means three coordinated steps — construct the plugin, add a
- * matching `plugins` entry to the session config, and `registerPlugin` under the
- * same key — none of which is discoverable without reading this file. (I hit that
- * myself while profiling.) This does all three.
- *
- * ```ts
- * const session = new VoiceAgentSession({ plugins: { ... } });
- * const recording = attachRecorder(session, { outputDir: "./recordings" });
- * // ... run the conversation ...
- * await session.close();
- * console.log(recording.files?.conversationAudioPath);
- * ```
- *
- * Returns a handle rather than the plugin: the paths are what a caller wants, and
- * they are only final once the session closes.
- */
 export function attachRecorder(
   session: {
     registerPlugin: (name: string, plugin: VoicePlugin) => void;
@@ -827,7 +778,6 @@ export function attachRecorder(
   session.registerPlugin(options?.name ?? "recorder", recorder);
   return {
     recorder,
-    // `null` until the session initializes the plugin; final once it closes.
     get files(): VoiceSessionRecorderFiles | null {
       return recorder.files;
     },

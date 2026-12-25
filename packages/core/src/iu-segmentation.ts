@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Session-owned turn segmentation on the IU ledger.
-
 import type { IncrementalUnit, IncrementalUnitId } from "./incremental-unit.js";
 import {
   InMemoryIuLedger,
@@ -17,24 +13,8 @@ import {
 
 export type { TranscriptMessage, TranscriptViews } from "./transcript-views.js";
 
-/** PluginConfig key for injecting the session-owned ledger into consumers (e.g. ReasoningBridge). */
 export const IU_LEDGER_CONFIG_KEY = "iu_ledger";
 
-export function isIuLedger(value: unknown): value is IuLedger {
-  if (typeof value !== "object" || value === null) return false;
-  const candidate = value as Partial<IuLedger>;
-  return (
-    typeof candidate.add === "function" &&
-    typeof candidate.commit === "function" &&
-    typeof candidate.revoke === "function" &&
-    typeof candidate.get === "function"
-  );
-}
-
-/**
- * Records hypothesize → commit boundaries for user and assistant turns on one ledger
- * per session. ID scheme matches ReasoningBridge ({contextId, iuId, epoch}).
- */
 export class TurnSegmentation {
   readonly ledger: InMemoryIuLedger;
   private readonly epochByContext = new Map<string, number>();
@@ -78,7 +58,6 @@ export class TurnSegmentation {
     return this.backchannelContexts.has(contextId);
   }
 
-  /** Advance turn identity when a contextId is reused across turns. */
   beginTurn(contextId: string): void {
     this.turnEpochCounter += 1;
     this.epochByContext.set(contextId, this.turnEpochCounter);
@@ -104,12 +83,6 @@ export class TurnSegmentation {
 
   onSttResult(contextId: string): void {
     if (this.isBackchannel(contextId)) return;
-    // Both callers -- handleSttResult and handleTurnComplete -- run
-    // onSttPartial -> onSttResult -> recordUserTranscript(finalText), so the
-    // final text has not arrived yet. It supersedes the live interim rather
-    // than following it, so committing the interim here would double-count the
-    // segment. Mark the final as pending and let it land; the interim stays
-    // displayed until it does.
     this.userPendingFinalByKey.set(iuStorageKey(this.userIuId(contextId)), true);
     this.ledger.commit(this.userIuId(contextId));
   }
@@ -156,17 +129,10 @@ export class TurnSegmentation {
     return id;
   }
 
-  /** Test seam: total distinct IUs recorded (adds that created a new slot). */
   countEntries(): number {
     return this.entryCount;
   }
 
-  /**
-   * The turn's user transcript so far: every committed final plus the live
-   * interim. Emitters must send this rather than the single packet they are
-   * handling -- a consumer that keeps the last message it saw is then correct
-   * by construction, instead of holding only the last endpointed segment.
-   */
   userTranscript(contextId: string): string {
     return this.transcriptTextByKey.get(iuStorageKey(this.userIuId(contextId))) ?? "";
   }
@@ -202,16 +168,6 @@ export class TurnSegmentation {
     this.ensureTranscriptSequence(id);
   }
 
-  /**
-   * Commit the assistant IU to what the caller actually heard at barge-in.
-   *
-   * **Exact truncation** when `tts.word_timestamps` are present (Cartesia only
-   * today). **Estimated truncation** for all other TTS providers: playout ms is
-   * mapped to characters at ~15 chars/s (150 wpm) and cut at a word boundary;
-   * the session emits `heard_prefix.estimated` on Route.Background so
-   * approximate commits are observable. See `computeHeardAssistantPrefix` in
-   * `heard-assistant-prefix.ts` for the provider table.
-   */
   setAssistantHeardPrefix(contextId: string, heardText: string, playedMs: number): void {
     if (this.isBackchannel(contextId)) return;
     const id = this.assistantIuId(contextId);

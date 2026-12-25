@@ -1,71 +1,48 @@
-// SPDX-License-Identifier: MIT
-
 import type { Server as HttpServer } from "node:http";
-import { afterEach, beforeEach } from "vitest";
+import { afterEach } from "vitest";
 import WebSocket from "ws";
+import {
+  VoiceAgentSession,
+  type ConversationMetricPacket,
+  type RecordAssistantAudioPacket,
+  type UserAudioReceivedPacket,
+} from "@kuralle-syrinx/core";
+import { collectPackets } from "@kuralle-syrinx/core/testing";
+import type { ManagedSocket, SocketData } from "@kuralle-syrinx/ws";
 
-export const DEFAULT_CONDITION_TIMEOUT_MS = 5000;
-
+const DEFAULT_CONDITION_TIMEOUT_MS = 5000;
 const HTTP_SERVER_CLOSE_FALLBACK_MS = 500;
 
 function closeHttpServerBounded(httpServer: HttpServer): Promise<void> {
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(fallbackTimer);
-      resolve();
-    };
-
-    const fallbackTimer = setTimeout(finish, HTTP_SERVER_CLOSE_FALLBACK_MS);
-
-    if (typeof httpServer.closeAllConnections === "function") {
-      httpServer.closeAllConnections();
-    } else if (typeof httpServer.closeIdleConnections === "function") {
-      httpServer.closeIdleConnections();
-    }
-
-    httpServer.close(() => finish());
+  const closed = new Promise<void>((resolve) => {
+    httpServer.close(() => resolve());
   });
+  httpServer.closeAllConnections();
+  return Promise.race([closed, sleep(HTTP_SERVER_CLOSE_FALLBACK_MS)]);
 }
 
 interface ClosableServer {
   close(): Promise<void>;
 }
 
-let activeServers: ClosableServer[] = [];
-let activeHttpServers: HttpServer[] = [];
-let activeSockets: WebSocket[] = [];
+const activeServers: ClosableServer[] = [];
+const activeHttpServers: HttpServer[] = [];
+const activeSockets: WebSocket[] = [];
 
 export function registerServer<T extends ClosableServer>(server: T): T {
   activeServers.push(server);
   return server;
 }
 
-export interface LoopbackTransportHandle extends ClosableServer {
+interface LoopbackTransportHandle extends ClosableServer {
   address(): ReturnType<HttpServer["address"]>;
 }
 
-export interface StartedLoopbackTransport<T extends LoopbackTransportHandle> {
+interface StartedLoopbackTransport<T extends LoopbackTransportHandle> {
   readonly server: T;
   readonly port: number;
 }
 
-/**
- * Start a transport server on an ephemeral port bound to 127.0.0.1 explicitly —
- * never the dual-stack wildcard that `listen(0)` without a host produces. A
- * wildcard listener can be shadowed for 127.0.0.1 traffic by any other process
- * that binds the same port number on 127.0.0.1 specifically: the kernel allows
- * both to listen ([::]:P and 127.0.0.1:P) and routes loopback traffic to the more
- * specific address, so the client reaches the wrong server and the test sees
- * `Unexpected server response: 404` or `Socket closed before matching JSON
- * message` — flaky only under `pnpm -r test`, where sibling suites bind their own
- * loopback servers concurrently. A specific-address bind cannot be shadowed: a
- * second bind of 127.0.0.1:P fails with EADDRINUSE, so the client always reaches
- * the server it asked for. Production code must keep the wildcard default; only
- * tests, which dial 127.0.0.1, take the specific bind.
- */
 export async function startLoopbackTransportServer<
   Options extends { port?: number; host?: string },
   T extends LoopbackTransportHandle,
@@ -90,30 +67,17 @@ export function registerSocket(socket: WebSocket): WebSocket {
 }
 
 export function setupTransportTestCleanup(): void {
-  beforeEach(() => {
-    activeServers = [];
-    activeHttpServers = [];
-    activeSockets = [];
-  });
-
   afterEach(async () => {
-    await Promise.allSettled(activeSockets.map((socket) => {
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        socket.terminate();
-      }
-      return new Promise<void>((resolve) => {
-        if (socket.readyState === WebSocket.CLOSED) {
-          resolve();
-          return;
-        }
+    await Promise.all(activeSockets.splice(0).map((socket) => {
+      if (socket.readyState === WebSocket.CLOSED) return undefined;
+      const closed = new Promise<void>((resolve) => {
         socket.once("close", () => resolve());
       });
+      if (socket.readyState !== WebSocket.CLOSING) socket.terminate();
+      return closed;
     }));
-    await Promise.allSettled(activeServers.map((server) => server.close()));
-    await Promise.allSettled(activeHttpServers.map((httpServer) => closeHttpServerBounded(httpServer)));
-    activeServers = [];
-    activeHttpServers = [];
-    activeSockets = [];
+    await Promise.all(activeServers.splice(0).map((server) => server.close()));
+    await Promise.all(activeHttpServers.splice(0).map(closeHttpServerBounded));
   });
 }
 
@@ -126,136 +90,9 @@ export async function openSocket(url: string, options?: WebSocket.ClientOptions)
   return socket;
 }
 
-/**
- * Open a client socket with room to attach message/close listeners BEFORE the
- * connection opens. ws delivers every frame in a received chunk synchronously —
- * open, message, close — before any promise continuation runs, so a listener
- * attached after `await openSocket(...)` misses server-unsolicited frames that
- * coalesce with the handshake when the event loop stalls under `pnpm -r test`
- * load (observed: startup-timeout tests reading `Socket closed before matching
- * JSON message`). Tests that expect a message the server sends unprompted right
- * after accept must attach via this helper, then await `opened`.
- */
-export function connectSocket(url: string, options?: WebSocket.ClientOptions): { readonly socket: WebSocket; readonly opened: Promise<void> } {
-  const socket = registerSocket(new WebSocket(url, options));
-  const opened = new Promise<void>((resolveOpen, reject) => {
-    socket.once("open", resolveOpen);
-    socket.once("error", reject);
-  });
-  return { socket, opened };
-}
-
-export async function openSmartPbxSocket(url: string): Promise<WebSocket> {
-  const startedAt = Date.now();
-  let lastError: unknown;
-  while (Date.now() - startedAt < DEFAULT_CONDITION_TIMEOUT_MS) {
-    const socket = registerSocket(new WebSocket(url));
-    try {
-      await new Promise<void>((resolveOpen, reject) => {
-        const cleanup = (): void => {
-          socket.off("open", onOpen);
-          socket.off("error", onError);
-          socket.off("unexpected-response", onUnexpectedResponse);
-        };
-        const onOpen = (): void => {
-          cleanup();
-          resolveOpen();
-        };
-        const onError = (err: Error): void => {
-          cleanup();
-          reject(err);
-        };
-        const onUnexpectedResponse = (_request: unknown, response: { statusCode?: number; resume: () => void }): void => {
-          cleanup();
-          response.resume();
-          reject(new Error(`Unexpected server response: ${String(response.statusCode)}`));
-        };
-        socket.once("open", onOpen);
-        socket.once("error", onError);
-        socket.once("unexpected-response", onUnexpectedResponse);
-      });
-      return socket;
-    } catch (err) {
-      socket.terminate();
-      lastError = err;
-      if (!(err instanceof Error) || !err.message.includes("Unexpected server response: 404")) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
-export async function openBrowserSocketReady(url: string, options?: WebSocket.ClientOptions): Promise<WebSocket> {
-  const socket = registerSocket(new WebSocket(url, options));
-  await new Promise<void>((resolve, reject) => {
-    const onMessage = (data: WebSocket.RawData, isBinary: boolean): void => {
-      if (isBinary) return;
-      try {
-        const parsed = JSON.parse(data.toString()) as { type?: string };
-        if (parsed.type === "ready") {
-          socket.off("message", onMessage);
-          resolve();
-        }
-      } catch {
-        // Ignore non-JSON frames while waiting for ready.
-      }
-    };
-    socket.on("message", onMessage);
-    socket.once("error", reject);
-  });
-  return socket;
-}
-
-export async function openBrowserClientAndReadReady(
-  url: string,
-  options?: WebSocket.ClientOptions,
-): Promise<[WebSocket, any]> {
-  const socket = registerSocket(new WebSocket(url, options));
-  let readyMessage: any;
-  await new Promise<void>((resolve, reject) => {
-    const onMessage = (data: WebSocket.RawData, isBinary: boolean): void => {
-      if (isBinary) return;
-      try {
-        const parsed = JSON.parse(data.toString()) as { type?: string };
-        if (parsed.type === "ready") {
-          readyMessage = parsed;
-          socket.off("message", onMessage);
-          resolve();
-        }
-      } catch {
-        // Ignore non-JSON frames while waiting for ready.
-      }
-    };
-    socket.on("message", onMessage);
-    socket.once("error", reject);
-  });
-  return [socket, readyMessage];
-}
-
-export async function readJson(socket: WebSocket): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const cleanup = (): void => {
-      socket.off("message", onMessage);
-      socket.off("close", onClose);
-      socket.off("error", onError);
-    };
-    const onMessage = (data: WebSocket.RawData, isBinary: boolean): void => {
-      if (isBinary) return;
-      cleanup();
-      resolve(JSON.parse(data.toString()));
-    };
-    const onClose = (): void => {
-      cleanup();
-      reject(new Error("Socket closed before JSON message"));
-    };
-    const onError = (err: Error): void => {
-      cleanup();
-      reject(err);
-    };
-    socket.on("message", onMessage);
-    socket.once("close", onClose);
-    socket.once("error", onError);
-  });
+export async function openBrowserClientAndReadReady(url: string): Promise<[WebSocket, any]> {
+  const socket = registerSocket(new WebSocket(url));
+  return [socket, await readJsonMatching(socket, (message) => message.type === "ready")];
 }
 
 export async function readJsonMatching(
@@ -316,4 +153,100 @@ export function waitForClose(socket: WebSocket): Promise<number> {
     socket.on("close", (code) => finish(code));
     socket.on("error", () => finish(1006));
   });
+}
+
+type StartMessage = Record<string, unknown>;
+
+export function twilioStart(encoding = "audio/x-mulaw", sampleRate = 8000): StartMessage {
+  return {
+    event: "start",
+    streamSid: "MZ1",
+    start: { streamSid: "MZ1", callSid: "CA1", mediaFormat: { encoding, sampleRate, channels: 1 } },
+  };
+}
+
+export function telnyxStart(encoding = "PCMU", sampleRate = 8000): StartMessage {
+  return {
+    event: "start",
+    stream_id: "s1",
+    start: { stream_id: "s1", call_control_id: "cc1", media_format: { encoding, sample_rate: sampleRate, channels: 1 } },
+  };
+}
+
+export class FakeSocket implements ManagedSocket {
+  isOpen = true;
+  disposed = false;
+  bufferedAmount = 0;
+  closed: { readonly code: number; readonly reason: string } | null = null;
+  readonly sent: SocketData[] = [];
+  readonly #messageHandlers: Array<(data: SocketData, isBinary: boolean) => void> = [];
+  readonly #closeHandlers: Array<(code: number, reason: string) => void> = [];
+  readonly #errorHandlers: Array<(err: Error) => void> = [];
+
+  send(data: SocketData): void {
+    this.sent.push(data);
+  }
+  keepAlivePing(): void {}
+  async verify(): Promise<boolean> {
+    return this.isOpen;
+  }
+  dispose(): void {
+    this.disposed = true;
+    this.close(1000, "disposed");
+  }
+  close(code: number, reason: string): void {
+    if (!this.isOpen) return;
+    this.isOpen = false;
+    this.closed = { code, reason };
+    for (const handler of this.#closeHandlers) handler(code, reason);
+  }
+  onOpen(): void {}
+  onMessage(handler: (data: SocketData, isBinary: boolean) => void): void {
+    this.#messageHandlers.push(handler);
+  }
+  onClose(handler: (code: number, reason: string) => void): void {
+    this.#closeHandlers.push(handler);
+  }
+  onError(handler: (err: Error) => void): void {
+    this.#errorHandlers.push(handler);
+  }
+
+  emit(message: unknown): void {
+    const binary = message instanceof Uint8Array;
+    const data = binary || typeof message === "string" ? message : JSON.stringify(message);
+    for (const handler of this.#messageHandlers) handler(data as SocketData, binary);
+  }
+  fail(err = new Error("connection reset")): void {
+    for (const handler of this.#errorHandlers) handler(err);
+  }
+  json(name?: string): any[] {
+    return this.sent
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => JSON.parse(entry))
+      .filter((message) => name === undefined || message.event === name || message.type === name);
+  }
+  binary(): Uint8Array[] {
+    return this.sent.filter((entry): entry is Uint8Array => typeof entry !== "string");
+  }
+}
+
+export interface ObservedSession {
+  readonly session: VoiceAgentSession;
+  readonly received: UserAudioReceivedPacket[];
+  readonly metrics: ConversationMetricPacket[];
+  readonly recording: RecordAssistantAudioPacket[];
+}
+
+export function observedSession(): ObservedSession {
+  const session = new VoiceAgentSession({ plugins: {} });
+  return {
+    session,
+    received: collectPackets(session.bus, "user.audio_received"),
+    metrics: collectPackets(session.bus, "metric.conversation"),
+    recording: collectPackets(session.bus, "record.assistant_audio"),
+  };
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

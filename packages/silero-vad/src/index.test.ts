@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PipelineBusImpl, Route, type PluginConfig, type VoicePacket } from "@kuralle-syrinx/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PipelineBusImpl, type PluginConfig, type VoicePacket } from "@kuralle-syrinx/core";
 import { SileroVADPlugin } from "./index.js";
 import { frames, silence, speech } from "./__tests__/signals.js";
+import { pushPacket } from "@kuralle-syrinx/core/testing";
 
 type Emitted = VoicePacket & { readonly name?: string; readonly value?: string; readonly category?: string };
 
@@ -22,16 +23,23 @@ async function session(config: PluginConfig = {}) {
     plugin,
     emitted,
     hear: (audio: Uint8Array, contextId = "turn-1") =>
-      bus.push(Route.Media, { kind: "vad.audio", contextId, timestampMs: 0, audio }),
+      pushPacket(bus, "vad.audio", contextId, { audio }, 0),
     count: (kind: string) => emitted.filter((packet) => packet.kind === kind).length,
+    hearAll: (heard: Int16Array[]) => {
+      for (const frame of heard) pushPacket(bus, "vad.audio", "turn-1", { audio: bytes(frame) }, 0);
+    },
     metric: (name: string) => emitted.find((packet) => packet.name === name)?.value,
   };
 }
 
 describe("SileroVADPlugin", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("reports one utterance with ordered start, activity and end", async () => {
     const vad = await session();
-    for (const frame of [...frames(6, silence), ...frames(30, speech()), ...frames(30, silence)]) vad.hear(bytes(frame));
+    vad.hearAll([...frames(6, silence), ...frames(30, speech()), ...frames(30, silence)]);
 
     const lifecycle = vad.emitted.map((packet) => packet.kind).filter((kind) => kind.startsWith("vad."));
     expect(lifecycle[0]).toBe("vad.speech_started");
@@ -46,7 +54,7 @@ describe("SileroVADPlugin", () => {
 
   it("stays quiet on silence", async () => {
     const vad = await session();
-    for (const frame of frames(40, silence)) vad.hear(bytes(frame));
+    vad.hearAll(frames(40, silence));
     expect(vad.emitted).toEqual([]);
   });
 
@@ -77,44 +85,34 @@ describe("SileroVADPlugin", () => {
     const vad = await session();
     vad.hear(new Uint8Array(3), "bad");
     expect(vad.emitted).toMatchObject([{ kind: "vad.error", contextId: "bad", category: "invalid_input" }]);
-    for (const frame of frames(20, speech())) vad.hear(bytes(frame));
+    vad.hearAll(frames(20, speech()));
     expect(vad.count("vad.speech_started")).toBe(1);
   });
 
   it("stops listening once closed", async () => {
     const vad = await session();
     await vad.plugin.close();
-    for (const frame of frames(20, speech())) vad.hear(bytes(frame));
+    vad.hearAll(frames(20, speech()));
     await vad.plugin.processAudio(bytes(frames(1, speech())[0]!), "turn-1");
     expect(vad.emitted).toEqual([]);
   });
 
-  it("refuses a sample rate the model was not trained for", async () => {
-    await expect(session({ sample_rate: 8000 })).rejects.toThrow("16 kHz");
+  it.each([
+    ["a sample rate the model was not trained for", { sample_rate: 8000 }, "16 kHz"],
+    ["a wasm_module that is not a compiled module", { wasm_module: "not a module" }, TypeError],
+  ])("refuses %s", async (_name, config, error) => {
+    await expect(session(config)).rejects.toThrow(error);
   });
 
-  it("refuses a wasm_module that is not a compiled module", async () => {
-    await expect(session({ wasm_module: "not a module" })).rejects.toThrow(TypeError);
-  });
-
-  describe("model state resets", () => {
-    beforeEach(() => {
-      vi.useFakeTimers();
-      vi.setSystemTime(0);
-    });
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-
-    it("resets during prolonged speech and says so", async () => {
-      const vad = await session();
-      const talking = frames(36, speech());
-      for (const frame of talking.slice(0, 20)) vad.hear(bytes(frame));
-      expect(vad.count("vad.speech_started")).toBe(1);
-      expect(vad.metric("vad.state_reset_in_speech")).toBeUndefined();
-      vi.setSystemTime(13_000);
-      for (const frame of talking.slice(20)) vad.hear(bytes(frame));
-      expect(vad.metric("vad.state_reset_in_speech")).toBe("1");
-    });
+  it("resets the model during prolonged speech and says so", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const vad = await session();
+    const talking = frames(36, speech());
+    vad.hearAll(talking.slice(0, 20));
+    expect(vad.count("vad.speech_started")).toBe(1);
+    expect(vad.metric("vad.state_reset_in_speech")).toBeUndefined();
+    vi.setSystemTime(13_000);
+    vad.hearAll(talking.slice(20));
+    expect(vad.metric("vad.state_reset_in_speech")).toBe("1");
   });
 });

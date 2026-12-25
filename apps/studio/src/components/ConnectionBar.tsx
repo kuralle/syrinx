@@ -100,7 +100,6 @@ export function ConnectionBar({
               spellCheck={false}
             />
           ) : target === "hosted" ? (
-            // Editable: typing a hosted URL switches the target to custom so the value persists.
             <Input
               id="ws-url"
               value={resolvedUrl}

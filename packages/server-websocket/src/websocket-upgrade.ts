@@ -1,12 +1,15 @@
-// SPDX-License-Identifier: MIT
-
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Socket } from "node:net";
 import { WebSocketServer } from "ws";
-import {
-  rejectWebSocketAdmission,
-  type TransportAdmissionOptions,
-} from "./transport-host.js";
+
+export const TRANSPORT_ADMISSION_REJECTED_METRIC = "transport.admission_rejected";
+
+export interface TransportAdmissionOptions {
+  readonly maxConcurrentSessions?: number;
+  readonly maxConcurrentSessionsScope?: "path" | "server";
+  readonly onAdmissionRejected?: () => void;
+  readonly authorize?: (request: IncomingMessage) => boolean | Promise<boolean>;
+}
 
 export interface RoutedWebSocketServer {
   readonly wsServer: WebSocketServer;
@@ -50,6 +53,19 @@ function getOrCreateRouter(httpServer: HttpServer): HttpUpgradeRouter {
   return router;
 }
 
+function rejectWebSocketAdmission(
+  wsServer: WebSocketServer,
+  request: IncomingMessage,
+  socket: Socket,
+  head: Buffer,
+  code = 1013,
+  reason = "try again later",
+): void {
+  wsServer.handleUpgrade(request, socket, head, (websocket) => {
+    websocket.close(code, reason);
+  });
+}
+
 function requestPathname(request: IncomingMessage): string {
   try {
     return new URL(request.url ?? "/", "http://localhost").pathname;
@@ -91,7 +107,6 @@ export function createRoutedWebSocketServer(
       accept(request, socket, head);
       return;
     }
-    // Authorize before completing the upgrade; reject with 4401 on failure/throw.
     void Promise.resolve()
       .then(() => admission.authorize!(request))
       .then((ok) => {

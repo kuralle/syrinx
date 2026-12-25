@@ -1,22 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Conversation mode and the typed-turn composer. Most iteration is on prompts and
-// tools, which needs no audio — but every voice iteration pays transcription and
-// speech-synthesis latency and cost. Typing skips both.
-//
-// It skips them at a price, and this card is where that price is stated. Typing
-// replaces the *input* half only — verified live: a typed turn still synthesises and
-// returns speech. So nothing transcribes you and nothing decides when you stopped,
-// but the reply is spoken for real. A developer who only ever types has tested the
-// agent's thinking and its voice, and never tested it being heard.
-//
-// Design rule (syrinx-studio design doc): never packet names in the UI. Nothing
-// here names a message type; it says what the machine did, in words.
-//
-// The mode toggle lives here rather than in the connection bar on purpose — mode
-// decides whether the microphone is open, and the microphone's state is shown two
-// inches away from the control that changed it.
-
 import { useState } from "react";
 import { Mic, MicOff } from "lucide-react";
 
@@ -79,7 +60,7 @@ export function TextComposer({
           >
             Text
           </Button>
-          {/* A silently hot microphone is the failure this line exists to prevent. */}
+          {}
           <span
             className={cn(
               "ml-auto inline-flex items-center gap-1.5 text-xs",
@@ -122,7 +103,7 @@ export function TextComposer({
                 Send
               </Button>
             </div>
-            {/* Rule 5 of the design doc: text mode must state what it does not test. */}
+            {}
             <p
               className="rounded bg-amber-500/10 px-2 py-1.5 text-xs text-amber-900 dark:text-amber-200"
               data-testid="text-mode-trade"

@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Orchestrates file emission: builds the file map from a resolved combination,
-// then either lists it (--dry-run) or writes it and (unless skipped) installs.
-
 import { spawnSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -49,7 +44,6 @@ export async function writeProject(targetDir: string, files: readonly ProjectFil
   }
 }
 
-/** Runs `npm install` in targetDir. Errors surface to the caller (never swallowed). */
 export function runNpmInstall(targetDir: string): void {
   const result = spawnSync("npm", ["install"], { cwd: targetDir, stdio: "inherit" });
   if (result.error) throw result.error;

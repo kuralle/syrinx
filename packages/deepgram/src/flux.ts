@@ -1,7 +1,12 @@
 import {
-  Route,
+  applyQueryParams,
   categorizeSttError,
   isRecoverable,
+  optionalStringConfig,
+  readPlainObject,
+  readProviderRetryConfig,
+  requireStringConfig,
+  Route,
   type AudioCapabilities,
   type PipelineBus,
   type PluginConfig,
@@ -9,9 +14,6 @@ import {
   type SttReconfigure,
   type SttReconfigurePartial,
   type VoicePlugin,
-  optionalStringConfig,
-  readProviderRetryConfig,
-  requireStringConfig,
 } from "@kuralle-syrinx/core";
 import { deepgramAudioFormat } from "./audio-format.js";
 import {
@@ -277,27 +279,5 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
     await this.session?.dispose();
     this.session = null;
     this.bus = null;
-  }
-}
-
-function readPlainObject(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return undefined;
-}
-
-function applyQueryParams(params: URLSearchParams, extra: Record<string, unknown> | undefined): void {
-  if (!extra) return;
-  for (const [key, value] of Object.entries(extra)) {
-    if (value === undefined || value === null) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (item === undefined || item === null) continue;
-        params.append(key, String(item));
-      }
-      continue;
-    }
-    params.set(key, String(value));
   }
 }

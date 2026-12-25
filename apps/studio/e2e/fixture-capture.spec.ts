@@ -1,21 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// LDT-4's done-condition, without a human at a microphone.
-//
-// Chrome can substitute a WAV file for the microphone
-// (`--use-file-for-fake-audio-capture`), so getUserMedia, the capture graph, the
-// resampler, the recorder and the uplink all run for real — only the physical mic
-// is replaced. That makes this a STRONGER check than a person talking: the input
-// is byte-identical every run, so a transcript change means the code changed.
-//
-// The audio fed in is the same fixture `hello-voice-agent.ts` replays, so the
-// expected transcript is already known independently of this test.
-//
-// Requires a live dev:server on 4173 (which also serves the built studio):
-//   pnpm -C apps/studio build
-//   pnpm -C examples/02-hello-voice-headless dev:server
-//   pnpm -C apps/studio exec playwright test
-
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,14 +11,13 @@ const SPOKEN_WAV = join(
   "examples/02-hello-voice-headless/test/fixtures/university-cs-masters-deadline.wav",
 );
 
-/** What the fixture WAV says, per examples/02-hello-voice-headless/src/hello-voice-agent.ts. */
 const EXPECTED_PHRASE = /application deadline/i;
 
 test.use({
   launchOptions: {
     args: [
       "--use-fake-device-for-media-stream",
-      "--use-fake-ui-for-media-stream", // auto-grant, so no permission prompt to click
+      "--use-fake-ui-for-media-stream",
       `--use-file-for-fake-audio-capture=${SPOKEN_WAV}%noloop`,
       "--autoplay-policy=no-user-gesture-required",
     ],
@@ -55,19 +36,12 @@ test("captures a spoken turn and saves it as a replayable fixture", async ({ pag
   await page.goto("http://127.0.0.1:4173/");
   await page.getByRole("button", { name: "Connect" }).click();
 
-  // The fake device plays the WAV into the capture graph; the server's endpointer
-  // decides the turn ended. Wait for the transcript the agent actually heard rather
-  // than a fixed sleep — this is the same discipline as the unit tests.
   const userTurn = page.getByTestId("transcript-user").first();
   await expect(userTurn).toContainText(EXPECTED_PHRASE, { timeout: 60_000 });
 
-  // The save button must be enabled: audio was recorded and the turn was transcribed.
   const save = page.getByTestId("save-fixture").first();
   await expect(save).toBeEnabled();
 
-  // Two concurrent waitForEvent("download") calls both resolve with the FIRST
-  // download, so collect from the event instead — a fixture is a pair, and this
-  // has to prove both files arrived.
   const downloads: import("@playwright/test").Download[] = [];
   page.on("download", (d) => downloads.push(d));
   await save.click();
@@ -80,8 +54,6 @@ test("captures a spoken turn and saves it as a replayable fixture", async ({ pag
 
   const wavPath = await wavDownload!.path();
   const jsonPath = await jsonDownload!.path();
-  // Both halves must share a stem, or you cannot tell which sidecar belongs to
-  // which audio in a folder of captures.
   expect(wavDownload!.suggestedFilename().slice(0, -4)).toBe(
     jsonDownload!.suggestedFilename().slice(0, -5),
   );
@@ -95,15 +67,11 @@ test("captures a spoken turn and saves it as a replayable fixture", async ({ pag
     capture: { inputSampleRateHz?: number; wsUrl?: string };
   };
 
-  // The sidecar describes the WAV beside it.
   expect(sidecar.format).toBe("syrinx.fixture.v1");
   expect(sidecar.audioFile).toBe(wavDownload!.suggestedFilename());
   expect(sidecar.expectedTranscript).toMatch(EXPECTED_PHRASE);
   expect(sidecar.capture.inputSampleRateHz).toBe(16_000);
 
-  // The WAV is real, decodable, at the negotiated rate, and holds actual speech —
-  // not a header with silence behind it, which would pass a format check and fail
-  // every replay.
   expect(wav.subarray(0, 4).toString("ascii")).toBe("RIFF");
   expect(wav.subarray(8, 12).toString("ascii")).toBe("WAVE");
   expect(wav.readUInt32LE(24)).toBe(16_000);
@@ -124,9 +92,6 @@ test("captures a spoken turn and saves it as a replayable fixture", async ({ pag
   expect(peak, "captured audio must contain speech, not silence").toBeGreaterThan(500);
   expect(nonZero / samples.length, "most of the capture should be non-silent").toBeGreaterThan(0.1);
 
-  // Persist the pair where the replay step can find it. The round trip
-  // (capture -> replay -> same transcript) is LDT-4's actual done-condition, and it
-  // spans two processes, so the handoff has to be a real file.
   const outDir = join(REPO_ROOT, "runs", "captured-fixture");
   mkdirSync(outDir, { recursive: true });
   await wavDownload!.saveAs(join(outDir, "captured.wav"));

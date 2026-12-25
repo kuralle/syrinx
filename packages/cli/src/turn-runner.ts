@@ -1,19 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Provider-agnostic turn driver (LDT-20, revised). This module owns exactly one
-// thing: feeding audio into an ALREADY-CONSTRUCTED VoiceAgentSession and
-// capturing the transcript/reply/timings/artifacts — never how that session's
-// STT/TTS/reasoner plugins got built. The CLI itself must not depend on any
-// provider SDK (Deepgram, Cartesia, OpenAI, ...); the caller (the CLI's
-// --agent seam, or examples/02-hello-voice-headless's own hardcoded default
-// kernel) supplies the session.
-//
-// examples/02-hello-voice-headless/src/run-one-turn.ts is the other caller: it
-// keeps its own `runOneTurn(...)` with the hardcoded Deepgram+OpenAI+Cartesia+
-// Silero default (legitimate there — it's an example harness, not a shipped
-// CLI) and delegates the actual audio-feed/metrics/event-capture work to
-// `driveTurn` here, so there is exactly one implementation of that part.
-
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -28,6 +12,7 @@ import {
   type TextToSpeechEndPacket,
   type VoiceAgentSessionEvents,
 } from "@kuralle-syrinx/core";
+import { resamplePcm16 } from "@kuralle-syrinx/core/audio";
 
 const require = createRequire(import.meta.url);
 const { WaveFile } = require("wavefile") as typeof import("wavefile");
@@ -37,7 +22,6 @@ const DEFAULT_FIXTURE_PATH =
   "/Users/mithushancj/Documents/asyncdot/openscoped/voice-media-transport/research/agents/tests/test_realtime/hello_world.wav";
 const DEFAULT_TTS_END_TIMEOUT_MS = 120_000;
 
-/** A pre-built session, or a zero-arg factory producing one — the same contract examples/02-hello-voice-headless/scripts/dev-server.ts's `--agent` seam uses. */
 export type SessionFactory = () => VoiceAgentSession | Promise<VoiceAgentSession>;
 
 export interface PerTurnMetrics {
@@ -45,12 +29,6 @@ export interface PerTurnMetrics {
   readonly inputAudioMs: number;
   readonly speechEndToFinalTranscriptMs: number;
   readonly speechEndToFirstAudioMs: number;
-  /**
-   * What `speechEndToFirstAudioMs` is measured FROM. "speech_end" is the acoustic
-   * end of speech (VAD) and is the number a caller experiences; "eos" is the
-   * endpoint decision, which excludes endpointing entirely and is therefore
-   * smaller. Reporting a TTFA without its anchor conflates the two.
-   */
   readonly ttfaAnchor?: "speech_end" | "eos";
   readonly endpointingMs: number;
   readonly llmTtftMs: number;
@@ -77,16 +55,12 @@ export interface TurnResult {
 }
 
 export interface DriveTurnOptions {
-  /** An already-registered VoiceAgentSession, or a factory producing one. Built by the caller — this module never constructs providers. */
   readonly session: VoiceAgentSession | SessionFactory;
   readonly inputWavPath: string;
   readonly sessionDir: string;
-  /** Skips WAV read; must be mono 16 kHz PCM decoded samples. */
   readonly syntheticMono16kSamples?: Readonly<Int16Array>;
   readonly realtimePacing?: boolean;
-  /** Called once per fed audio frame (including the trailing silence pad), right after it is pushed onto the bus — for a VAD implementation (or a scripted test fake) that needs an explicit per-frame tick outside the bus event flow. */
   readonly onAudioFrame?: (contextId: string) => void;
-  /** Called once after all audio (including the silence pad) has been fed, before waiting for tts.end — for an STT implementation (or a scripted test fake) that finalizes on an explicit signal. */
   readonly onAudioFed?: (contextId: string) => void | Promise<void>;
   readonly ttsEndTimeoutMs?: number;
 }
@@ -108,7 +82,6 @@ export function readPcm16Mono16kWav(filePath: string): Int16Array {
   return fmt.sampleRate === 16000 ? mono : resamplePcm16(mono, fmt.sampleRate, 16000);
 }
 
-/** Resolves a WAV path, falling back to the repo's bundled demo fixture for the literal name "hello.wav" — a convenience inherited from the pre-move script, harmless (and inert) outside this monorepo. */
 export function resolveInputWavPath(path: string): string {
   const resolved = resolve(path);
   try {
@@ -118,21 +91,6 @@ export function resolveInputWavPath(path: string): string {
     if (basename(path) === "hello.wav") return DEFAULT_FIXTURE_PATH;
     throw new Error(`input WAV not found: ${resolved}`);
   }
-}
-
-function resamplePcm16(samples: Int16Array, fromHz: number, toHz: number): Int16Array {
-  if (fromHz <= 0 || toHz <= 0) throw new Error("invalid WAV sample rate");
-  const outLength = Math.max(1, Math.round((samples.length * toHz) / fromHz));
-  const out = new Int16Array(outLength);
-  const ratio = fromHz / toHz;
-  for (let i = 0; i < out.length; i += 1) {
-    const src = i * ratio;
-    const lo = Math.floor(src);
-    const hi = Math.min(samples.length - 1, lo + 1);
-    const frac = src - lo;
-    out[i] = Math.round(samples[lo]! * (1 - frac) + samples[hi]! * frac);
-  }
-  return out;
 }
 
 function pcmToBytes(samples: Readonly<Int16Array>): Uint8Array {
@@ -177,18 +135,7 @@ async function resolveSession(session: VoiceAgentSession | SessionFactory): Prom
   return typeof session === "function" ? session() : session;
 }
 
-/**
- * Feed one turn's worth of audio into an already-built session and report the
- * transcript, reply, per-stage timings, and written artifacts. This is the one
- * implementation of "drive a turn" — it knows nothing about which STT/TTS/
- * reasoner backends the session was assembled from.
- */
 export async function driveTurn(opts: DriveTurnOptions): Promise<TurnResult> {
-  // Resolve (and, if a factory, construct) the session before touching the
-  // filesystem: a caller's agent failing to construct is a different failure
-  // class (CONFIG) than a bad input file (USAGE/BACKEND), and should surface
-  // as itself rather than being masked by a WAV-read error that never got the
-  // chance to matter.
   const session = await resolveSession(opts.session);
 
   const sessionDir = resolve(opts.sessionDir);
@@ -237,20 +184,11 @@ export async function driveTurn(opts: DriveTurnOptions): Promise<TurnResult> {
     });
   });
 
-  // `await ttsEnd` sits far below, after the whole feed loop. Anything that throws
-  // before it is reached — a plugin failing to initialize, a provider erroring —
-  // leaves this promise rejected with nothing attached, and Node reports it as an
-  // unhandled rejection with a stack trace, on top of whatever the caller already
-  // printed. Marking it handled here changes nothing for `await ttsEnd`, which
-  // still observes the rejection: `.catch()` returns a new promise rather than
-  // consuming this one. (Same defect and same fix as driveText.)
   void ttsEnd.catch(() => {});
 
   const on = <K extends keyof VoiceAgentSessionEvents>(event: K, handler: VoiceAgentSessionEvents[K]): void => {
     session.on(event, handler);
   };
-  // The engine declares what its TTFA is anchored to; carry it out rather than
-  // letting a caller assume.
   let ttfaAnchor: "speech_end" | "eos" | undefined;
   on("turn_latency", (event) => { ttfaAnchor = event.anchor; });
   on("user_input_final", (event) => {

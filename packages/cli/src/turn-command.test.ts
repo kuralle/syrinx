@@ -1,80 +1,40 @@
-// SPDX-License-Identifier: MIT
-
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
-import { CliError, EXIT_CODES } from "./exit-codes.js";
+import { writeFile } from "node:fs/promises";
+import { describe, it } from "vitest";
+import { MISSING_AGENT, THROWING_AGENT, expectCliError, useTempDir } from "./__fixtures__/test-helpers.js";
+import { EXIT_CODES } from "./exit-codes.js";
 import { runTurnCommand } from "./turn-command.js";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const FIXTURES = join(HERE, "__fixtures__");
-const UNUSED_AGENT_SPEC = "unresolved-if-reached#nope"; // fixture validation must reject before this is ever imported
-
-let root: string;
-beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "syrinx-cli-turn-cmd-"));
-});
-afterEach(async () => {
-  await rm(root, { recursive: true, maxRetries: 3, force: true }).catch(() => {});
-});
+const temp = useTempDir();
 
 describe("runTurnCommand — fixture validation runs before agent resolution", () => {
-  it("refuses an unsupported fixture format as USAGE, without ever resolving --agent", async () => {
-    const p = join(root, "bad-format.json");
-    await writeFile(
-      p,
-      JSON.stringify({ format: "not.the.right.format", audioFile: "captured.wav", audio: { sampleRateHz: 16000, channels: 1, encoding: "pcm_s16le" } }),
+  it.each([
+    ["an unsupported fixture format", { format: "not.the.right.format" }, 16000, "unsupported fixture format"],
+    ["a capture-config mismatch", { format: "syrinx.fixture.v1" }, 24000, "mono 16 kHz"],
+    ["a missing fixture file", undefined, 16000, "fixture not found"],
+  ])("refuses %s as USAGE, without ever resolving --agent", async (_name, sidecar, sampleRateHz, message) => {
+    const inputPath = temp("fixture.json");
+    const audio = { sampleRateHz, channels: 1, encoding: "pcm_s16le" };
+    if (sidecar) await writeFile(inputPath, JSON.stringify({ ...sidecar, audioFile: "captured.wav", audio }));
+    await expectCliError(
+      () => runTurnCommand({ inputPath, agentSpec: "unresolved-if-reached#nope" }),
+      EXIT_CODES.USAGE,
+      message,
     );
-    const err = await runTurnCommand({ inputPath: p, agentSpec: UNUSED_AGENT_SPEC }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(CliError);
-    expect((err as CliError).exitCode).toBe(EXIT_CODES.USAGE);
-    expect((err as CliError).message).toContain("unsupported fixture format"); // proves the FIXTURE check fired, not agent resolution
-  });
-
-  it("refuses a capture-config mismatch as USAGE", async () => {
-    const p = join(root, "bad-rate.json");
-    await writeFile(
-      p,
-      JSON.stringify({
-        format: "syrinx.fixture.v1",
-        audioFile: "captured.wav",
-        audio: { sampleRateHz: 24000, channels: 1, encoding: "pcm_s16le" },
-        expectedTranscript: "hello there",
-      }),
-    );
-    const err = await runTurnCommand({ inputPath: p, agentSpec: UNUSED_AGENT_SPEC }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(CliError);
-    expect((err as CliError).exitCode).toBe(EXIT_CODES.USAGE);
-    expect((err as CliError).message).toContain("mono 16 kHz");
-  });
-
-  it("refuses a missing fixture file as USAGE", async () => {
-    const err = await runTurnCommand({ inputPath: join(root, "does-not-exist.json"), agentSpec: UNUSED_AGENT_SPEC }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(CliError);
-    expect((err as CliError).exitCode).toBe(EXIT_CODES.USAGE);
-    expect((err as CliError).message).toContain("fixture not found");
   });
 });
 
 describe("runTurnCommand — --agent resolution", () => {
-  it("refuses an unresolvable --agent module as USAGE once the fixture itself is fine", async () => {
-    const wavPath = join(root, "input.wav");
-    await writeFile(wavPath, Buffer.from([]));
-    const err = await runTurnCommand({ inputPath: wavPath, agentSpec: join(FIXTURES, "does-not-exist.mjs") }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(CliError);
-    expect((err as CliError).exitCode).toBe(EXIT_CODES.USAGE);
-  });
-
-  it("reports CONFIG when the --agent module resolves but throws constructing a session", async () => {
-    const wavPath = join(root, "input.wav");
-    await writeFile(wavPath, Buffer.from([]));
-    const err = await runTurnCommand({ inputPath: wavPath, agentSpec: join(FIXTURES, "throwing-agent.mjs") }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(CliError);
-    expect((err as CliError).exitCode).toBe(EXIT_CODES.CONFIG);
-    expect((err as CliError).message).toContain("FAKE_AGENT_API_KEY");
+  it.each([
+    ["USAGE for an unresolvable --agent module once the fixture itself is fine", MISSING_AGENT, EXIT_CODES.USAGE, []],
+    [
+      "CONFIG when the --agent module resolves but throws constructing a session",
+      THROWING_AGENT,
+      EXIT_CODES.CONFIG,
+      ["FAKE_AGENT_API_KEY"],
+    ],
+  ])("reports %s", async (_name, agentSpec, exitCode, named) => {
+    const inputPath = temp("input.wav");
+    await writeFile(inputPath, Buffer.from([]));
+    await expectCliError(() => runTurnCommand({ inputPath, agentSpec }), exitCode, ...named);
   });
 });

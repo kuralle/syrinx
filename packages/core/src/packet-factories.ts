@@ -57,22 +57,6 @@ import type { SttReconfigurePartial } from "./plugin-contract.js";
 
 const DTMF_DIGITS = new Set<DtmfDigit>(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#"]);
 
-export function parseDtmfDigit(raw: string): DtmfDigit | null {
-  const trimmed = raw.trim();
-  if (trimmed.length !== 1 || !DTMF_DIGITS.has(trimmed as DtmfDigit)) return null;
-  return trimmed as DtmfDigit;
-}
-
-export function dtmfReceived(
-  contextId: string,
-  timestampMs: number,
-  digit: DtmfDigit,
-  provider: DtmfReceivedPacket["provider"],
-  rawDigit: string,
-): DtmfReceivedPacket {
-  return { kind: "dtmf.received", contextId, timestampMs, digit, provider, rawDigit };
-}
-
 const DTMF_SEND_CHARS = /^[0-9*#wW]+$/;
 
 export function dtmfSend(contextId: string, timestampMs: number, digits: string): DtmfSendPacket {
@@ -142,14 +126,6 @@ export function turnLocalization(
   };
 }
 
-export function usageRecorded(
-  contextId: string,
-  fields: Omit<UsageRecordedPacket, "kind" | "contextId" | "timestampMs">,
-  timestampMs: number = Date.now(),
-): UsageRecordedPacket {
-  return { kind: "usage.recorded", contextId, timestampMs, ...fields };
-}
-
 export function turnBoundary(
   contextId: string,
   timestampMs: number,
@@ -200,17 +176,6 @@ export function sttAudio(
   encoding: AudioEncoding = "pcm_s16le",
 ): SpeechToTextAudioPacket {
   return { kind: "stt.audio", contextId, timestampMs, audio, ...(encoding === "pcm_s16le" ? {} : { encoding }) };
-}
-
-export function sttPartial(
-  contextId: string,
-  timestampMs: number,
-  text: string,
-  wordTimings?: readonly WordTiming[],
-): SttPartialPacket {
-  return wordTimings
-    ? { kind: "stt.partial", contextId, timestampMs, text, wordTimings }
-    : { kind: "stt.partial", contextId, timestampMs, text };
 }
 
 export function eosAudio(contextId: string, timestampMs: number, audio: Uint8Array): EndOfSpeechAudioPacket {
@@ -366,25 +331,6 @@ export function llmDelta(contextId: string, timestampMs: number, text: string): 
 
 export function llmDone(contextId: string, timestampMs: number, text: string): LlmResponseDonePacket {
   return { kind: "llm.done", contextId, timestampMs, text };
-}
-
-export function reasoningSuspended(
-  contextId: string,
-  timestampMs: number,
-  runId: string,
-  payload: unknown,
-  prompt?: string,
-): ReasoningSuspendedPacket {
-  return { kind: "reasoning.suspended", contextId, timestampMs, runId, prompt, payload };
-}
-
-export function reasoningResume(
-  contextId: string,
-  timestampMs: number,
-  runId: string,
-  data: unknown,
-): ReasoningResumePacket {
-  return { kind: "reasoning.resume", contextId, timestampMs, runId, data };
 }
 
 export function startIdleTimeout(contextId: string, timestampMs: number): StartIdleTimeoutPacket {

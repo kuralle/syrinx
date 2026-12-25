@@ -1,13 +1,8 @@
-// SPDX-License-Identifier: MIT
-
+import { isRecord } from "@kuralle-syrinx/core";
 export function parseJsonRecord(text: string, name: string): Record<string, unknown> {
   const parsed = JSON.parse(text) as unknown;
   if (!isRecord(parsed)) throw new Error(`${name} must be an object`);
   return parsed;
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function optionalRecord(value: unknown, name: string): Record<string, unknown> | undefined {

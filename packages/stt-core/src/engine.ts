@@ -1,10 +1,11 @@
 import {
-  RingBuffer,
-  Route,
   assertAudioPayload,
   audioBytesPerSample,
   categorizeSttError,
   isRecoverable,
+  RingBuffer,
+  Route,
+  toError,
   type AudioFormat,
   type SttErrorPacket,
   type SttInterimPacket,
@@ -429,8 +430,4 @@ class SttEngineImpl implements SttEngine {
     };
     this.deps.sink.push(Route.Critical, packet);
   }
-}
-
-function toError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err));
 }

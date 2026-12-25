@@ -1,20 +1,7 @@
-// SPDX-License-Identifier: MIT
-//
-// `syrinx doctor` — reports what is configured and what is missing. Never prints
-// key values, only presence. Always exits SUCCESS: this verb diagnoses, it does
-// not assert.
-//
-// This CLI has no fixed provider set — it never constructs an STT/TTS/reasoner
-// itself (see --agent, agent-resolve.ts). So doctor cannot claim "ready for
-// turn"/"ready for text" against a hardcoded key list; it reports well-known
-// provider keys as informational only, and — when given --agent — reports
-// whether that specific agent module resolves.
-
 import { resolveAgentFactory } from "./agent-resolve.js";
 import { CliError } from "./exit-codes.js";
 import { CLI_VERSION, CORE_PACKAGE_NAME, checkCoreVersionSkew, majorOf } from "./version.js";
 
-/** Commonly used in the Syrinx ecosystem — shown for convenience only. The CLI itself does not require any of these; whatever --agent resolves to owns its own provider requirements. */
 export const WELL_KNOWN_PROVIDER_KEYS = ["DEEPGRAM_API_KEY", "OPENAI_API_KEY", "CARTESIA_API_KEY", "GEMINI_API_KEY", "ELEVENLABS_API_KEY", "GROK_API_KEY"] as const;
 
 export type WellKnownProviderKey = (typeof WELL_KNOWN_PROVIDER_KEYS)[number];
@@ -37,7 +24,6 @@ export interface DoctorReport {
     readonly coreMajor: string | undefined;
     readonly majorMismatch: boolean;
   };
-  /** Informational only — presence, never the value. This CLI does not require any specific set; see `agent`. */
   readonly wellKnownProviderKeys: Readonly<Record<WellKnownProviderKey, boolean>>;
   readonly agent: DoctorAgentReport | null;
   readonly summary: string;
@@ -48,7 +34,6 @@ export interface RunDoctorOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly nodeVersion?: string;
   readonly platform?: string;
-  /** `--agent <module>#<export>` — when given, doctor resolves (imports + finds the callable export) but does not invoke it, so checking doesn't require live provider access. */
   readonly agentSpec?: string;
 }
 

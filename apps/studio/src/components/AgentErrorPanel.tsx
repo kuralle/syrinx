@@ -1,21 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Every error the server reported, kept for as long as the session lasts.
-//
-// Not a toast. A toast is exactly wrong here: the failure a developer needs is
-// usually the one that happened ninety seconds ago, while they were listening
-// rather than watching. So these persist, stay correlated to their turn, and are
-// still there when the session ends.
-//
-// A survivable blip and a crash must not look the same. The session's own rule is
-// that a non-recoverable error closes it, so that is the line drawn here — and
-// where the studio cannot re-derive the verdict it says "not known" rather than
-// colouring it in on a guess.
-//
-// Design rule 1 — never a packet name in the prose. The headline says which part
-// failed in words; the raw `component · category` stays as machine detail beside
-// it, the same way the event log keeps raw type strings inside a row.
-
 import type { SessionRecord } from "@kuralle-syrinx/browser-client/record";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,7 +5,6 @@ import { formatMs } from "@/lib/format";
 import { baseComponent, collectAgentErrors, type ErrorSeverity } from "@/lib/agent-errors";
 import { cn } from "@/lib/utils";
 
-/** What failed, in words. Anything unrecognised keeps its own name rather than becoming "something". */
 const SUBJECT: Record<string, string> = {
   stt: "Transcription failed",
   tts: "Speech synthesis failed",
@@ -38,7 +19,6 @@ const SUBJECT: Record<string, string> = {
   transport: "The connection rejected something",
 };
 
-/** Why, and what to do about it. */
 const CAUSE: Record<string, string> = {
   rate_limit: "The provider is rate limiting or the quota is used up. It will be retried.",
   network_timeout: "The connection to the provider timed out. It will be retried.",
@@ -72,8 +52,6 @@ const SEVERITY_BADGE: Record<ErrorSeverity, string> = {
 
 export function AgentErrorPanel({ record }: { record: SessionRecord }): React.JSX.Element | null {
   const errors = collectAgentErrors(record);
-  // No card on a clean session: an empty "no errors" panel would be a permanent
-  // fixture nobody reads, and this one has to earn attention when it appears.
   if (errors.length === 0) return null;
 
   const fatal = errors.filter((error) => error.severity === "fatal").length;
@@ -135,8 +113,7 @@ export function AgentErrorPanel({ record }: { record: SessionRecord }): React.JS
                   </p>
                 )}
 
-                {/* The server's own words, verbatim: it is the only part that names
-                    the actual failing call. */}
+                {}
                 <p className="text-xs" data-testid="agent-error-message">
                   {error.message}
                 </p>

@@ -1,10 +1,9 @@
-// SPDX-License-Identifier: MIT
-
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { StreamingPcm16Resampler, optionalStringConfig, type PluginConfig } from "@kuralle-syrinx/core";
+import { optionalStringConfig, type PluginConfig } from "@kuralle-syrinx/core";
+import { StreamingPcm16Resampler, closeStreamingResamplers } from "@kuralle-syrinx/core/audio";
 import {
   ZERO_VAP_PROBS,
   type VapPredictor,
@@ -117,11 +116,14 @@ export class LocalVapPredictor implements VapPredictor {
   }
 
   reset(contextId: string): void {
+    const context = this.contexts.get(contextId);
+    if (!context) return;
+    closeStreamingResamplers(context.resamplers);
     this.contexts.delete(contextId);
   }
 
   async close(): Promise<void> {
-    this.contexts.clear();
+    for (const contextId of [...this.contexts.keys()]) this.reset(contextId);
     this.mimiSession = null;
     this.projectionSession = null;
     this.backboneSession = null;

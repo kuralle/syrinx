@@ -25,7 +25,7 @@ import {
   encodePcm16ToMuLaw,
   StreamingPcm16Resampler,
 } from "../packages/core/src/audio/index.js";
-import { decodeStrictBase64 } from "../packages/server-websocket/src/transport-helpers.js";
+import { decodeStrictBase64 } from "../packages/server-websocket/src/base64.js";
 
 const args = process.argv.slice(2);
 function getNumArg(name: string, fallback: number): number {

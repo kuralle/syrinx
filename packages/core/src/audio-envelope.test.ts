@@ -10,7 +10,6 @@ import {
   encodeSyrinxAudioEnvelope,
   encodeSyrinxAudioEnvelopeInto,
   hasSyrinxAudioEnvelope,
-  stampSyrinxAudioHeader,
 } from "./audio-envelope.js";
 import type { AudioEncoding } from "./media-plane.js";
 
@@ -80,17 +79,6 @@ describe("syrinx.audio.v2 framing", () => {
     expect(audio.byteOffset % 16).toBe(0);
     expect(audio.buffer).toBe(encoded.buffer);
     expect(new Int16Array(audio.buffer, audio.byteOffset, audio.byteLength / 2)).toEqual(samples);
-  });
-
-  it("stamps a header into reserved headroom without moving the payload", () => {
-    const buffer = new Uint8Array(SYRINX_AUDIO_ENVELOPE_HEADER_BYTES + 8);
-    buffer.set([1, 2, 3, 4], SYRINX_AUDIO_ENVELOPE_HEADER_BYTES);
-
-    const framed = stampSyrinxAudioHeader(buffer, 4, { sampleRateHz: 16_000, sequence: 5 });
-
-    expect(framed.buffer).toBe(buffer.buffer);
-    expect(framed).toEqual(encodeSyrinxAudioEnvelope({ sampleRateHz: 16_000, sequence: 5 }, new Uint8Array([1, 2, 3, 4])));
-    expect(() => stampSyrinxAudioHeader(buffer, 10, { sampleRateHz: 16_000 })).toThrow(/needs 26 bytes/);
   });
 
   it("encodes into and decodes from caller-owned buffers, including at an offset", () => {

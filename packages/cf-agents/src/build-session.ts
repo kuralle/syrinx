@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import {
   VoiceAgentSession,
   type IdleTimeoutConfig,
@@ -12,40 +10,21 @@ import {
 import { RealtimeBridge, type RealtimeAdapter } from "@kuralle-syrinx/realtime";
 import { ReasoningBridge } from "@kuralle-syrinx/aisdk";
 
-/** Per-session context handed to every pipeline factory. */
 export interface VoicePipelineContext {
   readonly sessionId: string;
-  /**
-   * G4 resume state for the session, present when durable history is on. The
-   * `realtime()` factory wires it into the adapter: `resumeHistory: ctx.resume.history`
-   * on replay providers (OpenAI), `sessionResumptionHandle: ctx.resume.providerHandle`
-   * on native-resume providers (Gemini — do NOT also replay, R6).
-   */
   readonly resume?: {
-    /** Live view of the durable transcript (call again on reconnect for the current state). */
     readonly history: () => readonly { readonly role: "user" | "assistant"; readonly content: string }[];
-    /** Latest provider-native resume handle, when one was issued. */
     readonly providerHandle?: string;
   };
 }
 
-/** Host wiring (withVoice) threaded into the assembled session. */
 export interface VoiceSessionWiring {
-  /** G4: durable store for the cascaded ReasoningBridge's conversation history. */
   readonly reasonerSessionStore?: ReasonerSessionStore;
-  /** G4: prior-context provider for realtime delegate turns (live view of durable history). */
   readonly contextProvider?: () => readonly ReasonerMessage[];
-  /** G3: ms before a pending tool call fires its "delayed" (still-working) cue. */
   readonly delayCueAfterMs?: number;
-  /**
-   * Idle-timeout override. Defaults to the 15s telephony re-engagement. Browser/edge
-   * hosts pass `{ durationMs: 0 }` to disable it — a playground/demo user granting mic
-   * or reading the UI should never be nagged ("Are you still there?") or disconnected.
-   */
   readonly idleTimeout?: Partial<IdleTimeoutConfig>;
 }
 
-/** A cascaded-stage plugin plus its `VoiceAgentSession` plugin config. */
 export interface CascadedStage {
   readonly plugin: VoicePlugin;
   readonly config?: PluginConfig;
@@ -53,61 +32,22 @@ export interface CascadedStage {
 
 export type CascadedEndpointingOwner = "provider_stt" | "smart_turn";
 
-/**
- * Peer fields describing the voice shape. Populate `realtime` for a realtime front,
- * `stt` + `tts` for a cascade, or `realtime` + `tts` for a half-cascade (a text-only
- * realtime front paired with a local TTS plugin). The shape is derived from which
- * fields are populated (see `resolveVoiceShape`), never selected via a mode literal.
- */
 export interface VoicePipelineFields<Env> {
-  /** Realtime (speech-to-speech) front. Present ⇒ the front owns input; with `tts` ⇒ half-cascade. */
   readonly realtime?: (env: Env, ctx: VoicePipelineContext) => RealtimeAdapter;
   readonly stt?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
   readonly tts?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
   readonly vad?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
-  /** Optional EOS stage. Returning `undefined` is equivalent to omitting the stage. */
   readonly eos?: (env: Env, ctx: VoicePipelineContext) => CascadedStage | undefined;
-  /** Name of the front-model tool routed to the reasoner. @default "consult_knowledge" */
   readonly delegateToolName?: string;
-  /**
-   * How the delegate answer reaches the front model (G1): `"envelope"` (default) wraps
-   * it as a `DelegateResultEnvelope` (`response_text` + `require_repeat_verbatim`);
-   * `"string"` injects the raw answer.
-   */
   readonly toolResultFormat?: "envelope" | "string";
-  /** Optional `render` directive included in the envelope, e.g. `"translate_faithfully"`. */
   readonly renderDirective?: string;
-  /**
-   * Which component owns end-of-speech. @default "provider_stt". Set to
-   * "smart_turn" when supplying an `eos` stage. May be a static literal or an
-   * `(env) => owner` factory for per-request selection (e.g. smart_turn only
-   * when Workers AI is bound).
-   */
   readonly endpointingOwner?: CascadedEndpointingOwner | ((env: Env) => CascadedEndpointingOwner);
-  /**
-   * Fallback timeout (ms) before the engine force-finalizes a turn when the STT provider's own
-   * endpointing/finalize never fires. Maps to `VoiceAgentSession`'s `sttForceFinalizeTimeoutMs`
-   * (engine default 7000). Set it when a provider-endpointed cascade tunes this (e.g. Deepgram at 3500).
-   */
   readonly sttForceFinalizeTimeoutMs?: number;
-  /**
-   * Speculative generation: start the reasoner on an eager end-of-turn signal
-   * (`eos.interim` — Deepgram Flux `eager_eot_threshold`, smart-turn interim) and
-   * commit/discard when the endpoint confirms. Trades extra LLM calls for
-   * parallelizing LLM TTFT with endpoint confirmation. @default false
-   */
   readonly speculative?: boolean;
 }
 
 export type VoiceShape = "realtime" | "half_cascade" | "cascade";
 
-/**
- * Derives the voice shape from which peer fields are populated (ADR 0007 — behaviour
- * follows populated fields, never a mode selector). `realtime` alone is a realtime
- * front; `realtime` + `tts` is a half-cascade (text-only front, local TTS); `stt` +
- * `tts` is a cascade. Any other combination is a contradiction or an omission and
- * throws, naming exactly the field at fault.
- */
 const CASCADE_ONLY_FIELDS = ["vad", "eos", "endpointingOwner", "sttForceFinalizeTimeoutMs", "speculative"] as const;
 const REALTIME_ONLY_FIELDS = ["delegateToolName", "toolResultFormat", "renderDirective"] as const;
 
@@ -144,11 +84,6 @@ export function resolveVoiceShape<Env>(fields: VoicePipelineFields<Env>): VoiceS
   return shape;
 }
 
-/**
- * Assemble a `VoiceAgentSession` for the configured voice shape. This is the single
- * place that maps the peer-field config onto Syrinx's plugin slots, so the realtime,
- * half-cascade, and cascade shapes stay first-class instead of mode-flagged.
- */
 export function buildVoiceSession<Env>(
   fields: VoicePipelineFields<Env>,
   env: Env,

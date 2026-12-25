@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Versioned price catalog: usage.recorded quantities → USD.
-// Unknown provider/model keys yield unpriced (never silent 0 for real providers).
-// Declared local/self-hosted models are explicitly zero-cost.
-
 import type { UsageRecordedPacket } from "./packets.js";
 
 export interface SttPrice {
@@ -23,7 +17,6 @@ export interface TtsPrice {
 export interface PriceCatalog {
   readonly source: string;
   readonly version: string;
-  /** Keys: `provider/model` (e.g. `deepgram/nova-3`). */
   readonly stt: Readonly<Record<string, SttPrice>>;
   readonly llm: Readonly<Record<string, LlmPrice>>;
   readonly tts: Readonly<Record<string, TtsPrice>>;
@@ -38,10 +31,6 @@ function catalogKey(provider: string | undefined, model: string | undefined): st
   return `${provider}/${model}`;
 }
 
-/**
- * Public list prices stamped into DEFAULT_PRICE_CATALOG.source.
- * STT $/audio-second from $/min ÷ 60. TTS is $/1M characters. LLM is $/1M tokens.
- */
 export const DEFAULT_PRICE_CATALOG: PriceCatalog = {
   source:
     "voice-prices@3 | deepgram.com/pricing PAYG Nova-3 streaming monolingual $0.0077/min → $0.000128333/s; " +
@@ -59,14 +48,11 @@ export const DEFAULT_PRICE_CATALOG: PriceCatalog = {
     "deepgram/nova-3": { usdPerAudioSecond: 0.0077 / 60 },
     "deepgram/nova-2": { usdPerAudioSecond: 0.0077 / 60 },
     "deepgram/flux-general-en": { usdPerAudioSecond: 0.0077 / 60 },
-    // Google Cloud Speech-to-Text V2 standard streaming recognition list rate.
     "google/latest_long": { usdPerAudioSecond: 0.016 / 60 },
     "google/latest_short": { usdPerAudioSecond: 0.016 / 60 },
     "google/chirp_2": { usdPerAudioSecond: 0.016 / 60 },
-    // ElevenLabs Scribe v2 Realtime — public list $0.39/hour.
     "elevenlabs/scribe_v2_realtime": { usdPerAudioSecond: 0.39 / 3600 },
     "local/whisper": { usdPerAudioSecond: 0 },
-    // grok/stt: no public list price — omit so costOf → unpriced
   },
   llm: {
     "openai/gpt-4.1-mini": {
@@ -84,18 +70,15 @@ export const DEFAULT_PRICE_CATALOG: PriceCatalog = {
     "openai/gpt-4o-mini-tts": { usdPer1MCharacters: 0.6 },
     "openai/tts-1": { usdPer1MCharacters: 15 },
     "deepgram/aura-2-thalia-en": { usdPer1MCharacters: 30 },
-    // Gemini TTS preview models — Gemini API TTS text input list rate.
     "gemini/gemini-3.1-flash-tts-preview": { usdPer1MCharacters: 0.5 },
     "gemini/gemini-2.5-flash-preview-tts": { usdPer1MCharacters: 0.5 },
     "gemini/gemini-2.5-pro-preview-tts": { usdPer1MCharacters: 0.5 },
-    // ElevenLabs public list — Flash/Turbo $0.05/1k, Multilingual $0.10/1k.
     "elevenlabs/eleven_flash_v2_5": { usdPer1MCharacters: 50 },
     "elevenlabs/eleven_flash_v2": { usdPer1MCharacters: 50 },
     "elevenlabs/eleven_turbo_v2_5": { usdPer1MCharacters: 50 },
     "elevenlabs/eleven_turbo_v2": { usdPer1MCharacters: 50 },
     "elevenlabs/eleven_multilingual_v2": { usdPer1MCharacters: 100 },
     "local/tts": { usdPer1MCharacters: 0 },
-    // grok/* voice keys + epsilon/epsilon-tts: no public list — omit → unpriced
   },
 };
 
@@ -123,7 +106,6 @@ export function costOf(usage: UsageRecordedPacket, catalog: PriceCatalog): CostR
       const output = usage.outputTokens ?? 0;
       const cached = usage.cachedInputTokens ?? 0;
       const cachedRate = price.usdPer1MCachedInputTokens ?? price.usdPer1MInputTokens;
-      // Prefer charging cached tokens at the cached rate when present; non-cached input is the remainder.
       const nonCachedInput = Math.max(0, input - cached);
       const usd =
         (nonCachedInput / 1_000_000) * price.usdPer1MInputTokens +

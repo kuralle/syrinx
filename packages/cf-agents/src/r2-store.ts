@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// ObjectStore over the R2 Workers binding. Thin by design: the binding already does
-// what the interface asks, so this only adapts names and shapes.
-
 import type { ObjectPutOptions, ObjectStore, UploadedPart } from "./object-store.js";
 
 export class R2ObjectStore implements ObjectStore {
@@ -11,8 +6,6 @@ export class R2ObjectStore implements ObjectStore {
   #opts(o?: ObjectPutOptions): Record<string, unknown> {
     return {
       ...(o?.contentType !== undefined ? { httpMetadata: { contentType: o.contentType } } : {}),
-      // Omitted entirely when unset so the bucket default applies, rather than being
-      // silently forced to "Standard".
       ...(o?.storageClass !== undefined ? { storageClass: o.storageClass } : {}),
       ...(o?.customMetadata !== undefined ? { customMetadata: o.customMetadata } : {}),
     };

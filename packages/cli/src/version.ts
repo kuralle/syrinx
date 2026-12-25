@@ -1,11 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Version-skew check (LDT-20 decision #2). On start, resolve the *project's*
-// installed @kuralle-syrinx/core from the nearest node_modules relative to cwd —
-// not the CLI's own bundled version. If the major differs from the CLI's own
-// major, warn loudly to stderr (never stdout — stdout must stay parseable) and
-// keep going. Warn; do not refuse.
-
 import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
@@ -20,17 +12,10 @@ export interface ResolvedPackageVersion {
   readonly packageJsonPath: string;
 }
 
-/** First path component of a semver string, e.g. "4.3.0" -> "4". Not validated against full semver — good enough for a major-version skew check. */
 export function majorOf(version: string): string {
   return version.split(".")[0] ?? version;
 }
 
-/**
- * Resolve `pkgName`'s installed version by walking node_modules resolution from
- * `fromDir` (normally the invoking project's cwd), then walking up from the
- * resolved entry file to the package's own package.json. Returns undefined when
- * the package cannot be resolved at all (not installed in this project).
- */
 export function resolveInstalledPackageVersion(pkgName: string, fromDir: string): ResolvedPackageVersion | undefined {
   const anchor = join(resolvePath(fromDir), "package.json");
   const require = createRequire(anchor);
@@ -52,7 +37,6 @@ export function resolveInstalledPackageVersion(pkgName: string, fromDir: string)
           return { version: parsed.version, packageJsonPath: candidate };
         }
       } catch {
-        // Malformed package.json on the walk — keep climbing.
       }
     }
     const parent = dirname(dir);
@@ -78,7 +62,6 @@ export function checkCoreVersionSkew(fromDir: string): VersionSkewCheck {
   return { cliVersion: CLI_VERSION, coreVersion: resolved.version, coreResolved: true, mismatch };
 }
 
-/** Prints a loud warning to stderr when the CLI's major and the project's installed core major differ. Never writes to stdout. */
 export function warnOnVersionSkew(fromDir: string): VersionSkewCheck {
   const check = checkCoreVersionSkew(fromDir);
   if (check.mismatch) {

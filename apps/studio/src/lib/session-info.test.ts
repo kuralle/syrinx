@@ -1,5 +1,6 @@
-import { buildSessionRecord } from "@kuralle-syrinx/browser-client/record";
 import { describe, expect, it } from "vitest";
+
+import { recordFrom } from "@/test/test-helpers";
 
 import { hasSessionDetails, sessionInfoRows } from "./session-info";
 
@@ -23,55 +24,47 @@ const NODE_READY = {
   },
 } as const;
 
+const { targetFrameDurationMs: _nodeOnly, ...SHARED_AUDIO } = NODE_READY.audio;
+
 const WORKERS_READY = {
-  type: "ready",
+  ...NODE_READY,
   sessionId: "cf-session-1",
-  turnId: "ctx-1",
-  resumed: false,
   resumeWindowMs: 30_000,
   maxSessionDurationMs: 600_000,
   audio: {
-    inputSampleRateHz: 16_000,
+    ...SHARED_AUDIO,
     outputSampleRateHz: 24_000,
     encoding: "pcm_s16le",
     supportedInputCodecs: ["pcm_s16le"],
-    channels: 1,
-    binaryEnvelope: "syrinx.audio.v2",
     rawBinaryInput: true,
-    maxInboundMessageBytes: 1_048_576,
   },
 } as const;
 
-const configFrom = (ready: unknown, wsUrl: string) =>
-  buildSessionRecord([{ message: ready as never, atMs: 0 }], { wsUrl }).config;
+const configFrom = (ready: unknown, wsUrl: string) => recordFrom([ready], { wsUrl }).config;
 
 const valueOf = (rows: readonly { key: string; value?: string }[], key: string) =>
   rows.find((row) => row.key === key)?.value;
 
 describe("sessionInfoRows", () => {
-  it("matches the Node host's ready message field for field", () => {
-    const rows = sessionInfoRows(configFrom(NODE_READY, "ws://127.0.0.1:4173/ws"));
-    expect(valueOf(rows, "sessionId")).toBe("node-session-1");
-    expect(valueOf(rows, "target")).toBe("ws://127.0.0.1:4173/ws");
-    expect(valueOf(rows, "inputSampleRateHz")).toBe("16000 Hz");
-    expect(valueOf(rows, "outputSampleRateHz")).toBe("48000 Hz");
-    expect(valueOf(rows, "encoding")).toBe("opus");
-    expect(valueOf(rows, "binaryEnvelope")).toBe("syrinx.audio.v2");
-    expect(valueOf(rows, "rawBinaryInput")).toBe("no");
-    expect(valueOf(rows, "resumeWindowMs")).toBe("60.00s");
-  });
-
-  it("matches the Cloudflare host's ready message field for field", () => {
-    const rows = sessionInfoRows(configFrom(WORKERS_READY, "wss://worker.test/ws"));
-    expect(valueOf(rows, "sessionId")).toBe("cf-session-1");
-    expect(valueOf(rows, "target")).toBe("wss://worker.test/ws");
-    expect(valueOf(rows, "inputSampleRateHz")).toBe("16000 Hz");
-    expect(valueOf(rows, "outputSampleRateHz")).toBe("24000 Hz");
-    expect(valueOf(rows, "encoding")).toBe("pcm_s16le");
-    expect(valueOf(rows, "binaryEnvelope")).toBe("syrinx.audio.v2");
-    expect(valueOf(rows, "rawBinaryInput")).toBe("yes");
-    expect(valueOf(rows, "resumeWindowMs")).toBe("30.00s");
-  });
+  it.each([
+    ["Node", NODE_READY, "ws://127.0.0.1:4173/ws", "node-session-1", "48000 Hz", "opus", "no", "60.00s"],
+    ["Cloudflare", WORKERS_READY, "wss://worker.test/ws", "cf-session-1", "24000 Hz", "pcm_s16le", "yes", "30.00s"],
+  ])(
+    "matches the %s host's ready message field for field",
+    (_host, ready, target, sessionId, outputSampleRateHz, encoding, rawBinaryInput, resumeWindowMs) => {
+      const rows = sessionInfoRows(configFrom(ready, target));
+      expect(Object.fromEntries(rows.map((row) => [row.key, row.value]))).toMatchObject({
+        sessionId,
+        target,
+        inputSampleRateHz: "16000 Hz",
+        outputSampleRateHz,
+        encoding,
+        binaryEnvelope: "syrinx.audio.v2",
+        rawBinaryInput,
+        resumeWindowMs,
+      });
+    },
+  );
 
   it("shows which fields one runtime states and the other does not", () => {
     const node = sessionInfoRows(configFrom(NODE_READY, "ws://a/ws"));
@@ -98,10 +91,6 @@ describe("sessionInfoRows", () => {
 
   it("leaves a field the server never sent absent, rather than zero", () => {
     const rows = sessionInfoRows({ wsUrl: "ws://a/ws" });
-    expect(valueOf(rows, "inputSampleRateHz")).toBeUndefined();
-    expect(valueOf(rows, "outputSampleRateHz")).toBeUndefined();
-    expect(valueOf(rows, "resumeWindowMs")).toBeUndefined();
-    expect(valueOf(rows, "endpointingOwner")).toBeUndefined();
     expect(rows.map((row) => row.value).filter((v) => v !== undefined)).toEqual(["ws://a/ws"]);
   });
 

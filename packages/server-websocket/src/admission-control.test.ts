@@ -1,6 +1,5 @@
-// SPDX-License-Identifier: MIT
-
-import { createServer } from "node:http";
+import { createServer, type Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { VoiceAgentSession } from "@kuralle-syrinx/core";
@@ -9,254 +8,128 @@ import {
   createTelnyxMediaStreamServer,
   createTwilioMediaStreamServer,
   createVoiceWebSocketServer,
+  type VoiceWebSocketServer,
+  type VoiceWebSocketServerOptions,
 } from "./index.js";
-import { TRANSPORT_ADMISSION_REJECTED_METRIC } from "./transport-host.js";
+import { TRANSPORT_ADMISSION_REJECTED_METRIC } from "./websocket-upgrade.js";
 import {
-  startLoopbackTransportServer,
-  openBrowserSocketReady,
+  openBrowserClientAndReadReady,
   openSocket,
   registerHttpServer,
   registerServer,
   registerSocket,
   setupTransportTestCleanup,
+  startLoopbackTransportServer,
   waitForClose,
   waitForCondition,
 } from "./test-helpers.js";
 
 setupTransportTestCleanup();
 
-function websocketUrl(port: number): string {
-  return `ws://127.0.0.1:${port}/ws`;
+type SharedOptions = Pick<
+  VoiceWebSocketServerOptions,
+  "server" | "createSession" | "maxConcurrentSessions" | "maxConcurrentSessionsScope" | "onTransportMetric"
+>;
+type CreateServer = (options: SharedOptions) => Promise<VoiceWebSocketServer>;
+
+const createSession = (): VoiceAgentSession => new VoiceAgentSession({ plugins: {} });
+
+async function startBrowserServer(options: Partial<VoiceWebSocketServerOptions>) {
+  const { server, port } = await startLoopbackTransportServer(createVoiceWebSocketServer, { createSession, ...options });
+  return { server, url: `ws://127.0.0.1:${String(port)}/ws` };
+}
+
+async function shareHttpServer(
+  creators: readonly CreateServer[],
+  options: Partial<SharedOptions> = {},
+): Promise<{ httpServer: HttpServer; origin: string }> {
+  const httpServer = registerHttpServer(createServer());
+  for (const create of creators) registerServer(await create({ server: httpServer, createSession, ...options }));
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(0, "127.0.0.1", resolve);
+  });
+  return { httpServer, origin: `ws://127.0.0.1:${String((httpServer.address() as AddressInfo).port)}` };
+}
+
+async function openReady(url: string): Promise<WebSocket> {
+  const [socket] = await openBrowserClientAndReadReady(url);
+  return socket;
 }
 
 describe("WT-08 admission control and upgrade routing", () => {
   it("rejects connections beyond maxConcurrentSessions with 1013 and transport.admission_rejected", async () => {
     const metrics: string[] = [];
-    const { server, port } = await startLoopbackTransportServer(createVoiceWebSocketServer, {
+    const { server, url } = await startBrowserServer({
       maxConcurrentSessions: 2,
       onTransportMetric: (name) => metrics.push(name),
-      createSession: () => new VoiceAgentSession({ plugins: {} }),
     });
-
-    const first = await openBrowserSocketReady(websocketUrl(port));
-    const second = await openBrowserSocketReady(websocketUrl(port));
+    await openReady(url);
+    await openReady(url);
     expect(server.wsServer.clients.size).toBe(2);
 
-    const rejected = registerSocket(new WebSocket(websocketUrl(port)));
-    await new Promise<void>((resolveOpen, reject) => {
-      rejected.once("open", resolveOpen);
-      rejected.once("error", reject);
-    });
-    const closeCode = await waitForClose(rejected);
-
-    expect(closeCode).toBe(1013);
+    expect(await waitForClose(await openSocket(url))).toBe(1013);
     expect(metrics).toContain(TRANSPORT_ADMISSION_REJECTED_METRIC);
-
-    first.close();
-    second.close();
-    await server.close();
   });
 
   it("allows a new connection after an admitted session disconnects", async () => {
-    const { server, port } = await startLoopbackTransportServer(createVoiceWebSocketServer, {
-      maxConcurrentSessions: 1,
-      createSession: () => new VoiceAgentSession({ plugins: {} }),
-    });
-
-    const first = await openBrowserSocketReady(websocketUrl(port));
+    const { server, url } = await startBrowserServer({ maxConcurrentSessions: 1 });
+    const first = await openReady(url);
     first.close();
     await waitForCondition(() => server.wsServer.clients.size === 0);
-
-    const second = await openBrowserSocketReady(websocketUrl(port));
-    expect(second.readyState).toBe(WebSocket.OPEN);
-
-    second.close();
-    await server.close();
+    expect((await openReady(url)).readyState).toBe(WebSocket.OPEN);
   });
 
   it("rejects an unauthorized upgrade with 4401 and admits an authorized one", async () => {
-    const { server, port } = await startLoopbackTransportServer(createVoiceWebSocketServer, {
+    const { url } = await startBrowserServer({
       authorize: (request) => new URL(request.url ?? "/", "http://x").searchParams.get("token") === "secret",
-      createSession: () => new VoiceAgentSession({ plugins: {} }),
     });
-
-    const rejected = registerSocket(new WebSocket(`${websocketUrl(port)}?token=wrong`));
-    await new Promise<void>((resolve, reject) => {
-      rejected.once("open", resolve);
-      rejected.once("error", reject);
-    });
-    expect(await waitForClose(rejected)).toBe(4401);
-
-    const authorized = await openBrowserSocketReady(`${websocketUrl(port)}?token=secret`);
-    expect(authorized.readyState).toBe(WebSocket.OPEN);
-
-    authorized.close();
-    await server.close();
+    expect(await waitForClose(await openSocket(`${url}?token=wrong`))).toBe(4401);
+    expect((await openReady(`${url}?token=secret`)).readyState).toBe(WebSocket.OPEN);
   });
 
   it("destroys sockets on unmatched upgrade paths when this router is the sole upgrade handler", async () => {
-    const httpServer = registerHttpServer(createServer());
-    const server = registerServer(await createVoiceWebSocketServer({
-      server: httpServer,
-      createSession: () => new VoiceAgentSession({ plugins: {} }),
-    }));
-    await new Promise<void>((resolveListen, reject) => {
-      httpServer.once("error", reject);
-      httpServer.listen(0, "127.0.0.1", () => {
-        httpServer.off("error", reject);
-        resolveListen();
-      });
-    });
-    const address = httpServer.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP address");
-
-    const unknownPathClient = registerSocket(
-      new WebSocket(`ws://127.0.0.1:${String(address.port)}/unknown-path`),
-    );
-    const closeCode = await waitForClose(unknownPathClient);
-    expect(closeCode).toBe(1006);
-
-    const registered = await openBrowserSocketReady(websocketUrl(address.port));
-    expect(registered.readyState).toBe(WebSocket.OPEN);
-
-    registered.close();
-    await server.close();
-    await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()));
+    const { origin } = await shareHttpServer([createVoiceWebSocketServer]);
+    expect(await waitForClose(registerSocket(new WebSocket(`${origin}/unknown-path`)))).toBe(1006);
+    expect((await openReady(`${origin}/ws`)).readyState).toBe(WebSocket.OPEN);
   });
 
   it("leaves unmatched upgrade paths for co-registered upgrade listeners on a shared HTTP server", async () => {
-    const httpServer = registerHttpServer(createServer());
-    const server = registerServer(await createVoiceWebSocketServer({
-      server: httpServer,
-      createSession: () => new VoiceAgentSession({ plugins: {} }),
-    }));
-    const foreignPath = "/foreign-ws";
+    const { httpServer, origin } = await shareHttpServer([createVoiceWebSocketServer]);
     const foreignConnections: WebSocket[] = [];
-    const foreignListener = (
-      request: import("node:http").IncomingMessage,
-      socket: import("node:net").Socket,
-      head: Buffer,
-    ): void => {
-      if (new URL(request.url ?? "/", "http://localhost").pathname !== foreignPath) return;
-      const foreignServer = new WebSocketServer({ noServer: true });
-      foreignServer.handleUpgrade(request, socket, head, (websocket) => {
-        foreignConnections.push(websocket);
-        foreignServer.emit("connection", websocket, request);
-      });
-    };
-    httpServer.on("upgrade", foreignListener);
-    await new Promise<void>((resolveListen, reject) => {
-      httpServer.once("error", reject);
-      httpServer.listen(0, "127.0.0.1", () => {
-        httpServer.off("error", reject);
-        resolveListen();
-      });
+    const foreignServer = new WebSocketServer({ noServer: true });
+    httpServer.on("upgrade", (request, socket, head) => {
+      if (request.url !== "/foreign-ws") return;
+      foreignServer.handleUpgrade(request, socket, head, (websocket) => foreignConnections.push(websocket));
     });
-    const address = httpServer.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP address");
 
-    const foreignClient = await openSocket(`ws://127.0.0.1:${String(address.port)}${foreignPath}`, {
-      perMessageDeflate: false,
-    });
+    const foreignClient = await openSocket(`${origin}/foreign-ws`);
     expect(foreignClient.readyState).toBe(WebSocket.OPEN);
     expect(foreignConnections).toHaveLength(1);
-
-    foreignClient.close();
-    await server.close();
-    httpServer.off("upgrade", foreignListener);
-    await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()));
   });
 
   it("routes multiple provider websocket paths on a shared HTTP server without handshake cross-talk", async () => {
-    const httpServer = registerHttpServer(createServer());
-    const [twilio, telnyx, smartpbx] = await Promise.all([
-      registerServer(await createTwilioMediaStreamServer({
-        server: httpServer,
-        createSession: () => new VoiceAgentSession({ plugins: {} }),
-      })),
-      registerServer(await createTelnyxMediaStreamServer({
-        server: httpServer,
-        createSession: () => new VoiceAgentSession({ plugins: {} }),
-      })),
-      registerServer(await createSmartPbxMediaStreamServer({
-        server: httpServer,
-        createSession: () => new VoiceAgentSession({ plugins: {} }),
-      })),
+    const { origin } = await shareHttpServer([
+      createTwilioMediaStreamServer,
+      createTelnyxMediaStreamServer,
+      createSmartPbxMediaStreamServer,
     ]);
-    await new Promise<void>((resolveListen, reject) => {
-      httpServer.once("error", reject);
-      httpServer.listen(0, "127.0.0.1", () => {
-        httpServer.off("error", reject);
-        resolveListen();
-      });
-    });
-    const address = httpServer.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP address");
-
-    const clients = await Promise.all([
-      openSocket(`ws://127.0.0.1:${String(address.port)}/twilio`, { perMessageDeflate: false }),
-      openSocket(`ws://127.0.0.1:${String(address.port)}/telnyx`, { perMessageDeflate: false }),
-      openSocket(`ws://127.0.0.1:${String(address.port)}/media-stream`, { perMessageDeflate: false }),
-    ]);
-    expect(clients.map((client) => client.readyState)).toEqual([
-      WebSocket.OPEN,
-      WebSocket.OPEN,
-      WebSocket.OPEN,
-    ]);
-
-    const scanner = registerSocket(
-      new WebSocket(`ws://127.0.0.1:${String(address.port)}/random-scanner-path`),
-    );
-    expect(await waitForClose(scanner)).toBe(1006);
-
-    for (const client of clients) client.close();
-    await Promise.all([twilio.close(), telnyx.close(), smartpbx.close()]);
-    await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()));
+    const clients = await Promise.all(["twilio", "telnyx", "media-stream"].map((path) => openSocket(`${origin}/${path}`)));
+    expect(clients.map((client) => client.readyState)).toEqual([WebSocket.OPEN, WebSocket.OPEN, WebSocket.OPEN]);
+    expect(await waitForClose(registerSocket(new WebSocket(`${origin}/random-scanner-path`)))).toBe(1006);
   });
 
   it("enforces a global shared-server cap when maxConcurrentSessionsScope is server", async () => {
-    const httpServer = registerHttpServer(createServer());
     const metrics: string[] = [];
-    const [twilio, telnyx] = await Promise.all([
-      registerServer(await createTwilioMediaStreamServer({
-        server: httpServer,
-        maxConcurrentSessions: 1,
-        maxConcurrentSessionsScope: "server",
-        onTransportMetric: (name) => metrics.push(name),
-        createSession: () => new VoiceAgentSession({ plugins: {} }),
-      })),
-      registerServer(await createTelnyxMediaStreamServer({
-        server: httpServer,
-        maxConcurrentSessions: 1,
-        maxConcurrentSessionsScope: "server",
-        onTransportMetric: (name) => metrics.push(name),
-        createSession: () => new VoiceAgentSession({ plugins: {} }),
-      })),
-    ]);
-    await new Promise<void>((resolveListen, reject) => {
-      httpServer.once("error", reject);
-      httpServer.listen(0, "127.0.0.1", () => {
-        httpServer.off("error", reject);
-        resolveListen();
-      });
+    const { origin } = await shareHttpServer([createTwilioMediaStreamServer, createTelnyxMediaStreamServer], {
+      maxConcurrentSessions: 1,
+      maxConcurrentSessionsScope: "server",
+      onTransportMetric: (name) => metrics.push(name),
     });
-    const address = httpServer.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP address");
-
-    const first = await openSocket(`ws://127.0.0.1:${String(address.port)}/twilio`, { perMessageDeflate: false });
+    const first = await openSocket(`${origin}/twilio`);
     expect(first.readyState).toBe(WebSocket.OPEN);
 
-    const second = registerSocket(new WebSocket(`ws://127.0.0.1:${String(address.port)}/telnyx`));
-    await new Promise<void>((resolveOpen, reject) => {
-      second.once("open", resolveOpen);
-      second.once("error", reject);
-    });
-    const closeCode = await waitForClose(second);
-    expect(closeCode).toBe(1013);
+    expect(await waitForClose(await openSocket(`${origin}/telnyx`))).toBe(1013);
     expect(metrics).toContain(TRANSPORT_ADMISSION_REJECTED_METRIC);
-
-    first.close();
-    await Promise.all([twilio.close(), telnyx.close()]);
-    await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()));
   });
 });

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 export const EXIT_CODES = {
   SUCCESS: 0,
   INTERNAL: 1,
@@ -8,7 +6,6 @@ export const EXIT_CODES = {
 
 export type ExitCode = (typeof EXIT_CODES)[keyof typeof EXIT_CODES];
 
-/** A typed error carrying the exit code the process should terminate with. */
 export class CliError extends Error {
   readonly exitCode: ExitCode;
 

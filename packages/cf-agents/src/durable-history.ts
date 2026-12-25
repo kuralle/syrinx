@@ -1,12 +1,5 @@
-// SPDX-License-Identifier: MIT
-//
-// G4 (RFC bimodel-delegate-seam) — durable reasoner session state over the
-// Agent's DO-SQLite. Survives Durable Object eviction/hibernation, replacing
-// consumer-side module-global memory stores (the SLIIT "F8" finding).
-
 import type { ReasonerMessage, ReasonerSessionStore } from "@kuralle-syrinx/core";
 
-/** The agents-SDK `Agent.sql` tagged-template surface (synchronous in the DO). */
 export type SqlTag = <T = Record<string, unknown>>(
   strings: TemplateStringsArray,
   ...values: (string | number | boolean | null)[]
@@ -22,10 +15,6 @@ interface HandleRow {
   handle: string;
 }
 
-/**
- * `ReasonerSessionStore` backed by the Agent's SQLite. Also persists the latest
- * provider-native resume handle (Gemini `sessionResumption`) per session.
- */
 export class SqliteReasonerSessionStore implements ReasonerSessionStore {
   constructor(private readonly sql: SqlTag) {
     this.sql`CREATE TABLE IF NOT EXISTS syrinx_reasoner_history (

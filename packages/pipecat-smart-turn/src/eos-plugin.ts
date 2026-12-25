@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Edge-safe Pipecat Smart Turn EOS plugin.
-// Consumes an injected SmartTurnPredictor — does NOT import LocalSmartTurnV3
-// or onnxruntime-node. Workers hosts import this subpath (`/eos`).
-
 import {
   fuseEndpointDecision,
   latestTranscript,
@@ -29,13 +23,12 @@ import {
   type VoicePlugin,
 } from "@kuralle-syrinx/core";
 import { pcm16BytesToSamples } from "@kuralle-syrinx/core/audio";
-import type { SmartTurnPredictor } from "./smart-turn-types.js";
+import { readNonNegativeNumber, type SmartTurnPredictor } from "./smart-turn-types.js";
 
 export type { SmartTurnPredictor } from "./smart-turn-types.js";
 
 const SAMPLE_RATE = 16000;
 const MAX_AUDIO_SAMPLES = SAMPLE_RATE * 8;
-/** Grace added to the estimated playout end before the fallback lock-release fires. */
 const LOCK_RELEASE_GRACE_MS = 500;
 
 interface TurnState {
@@ -55,7 +48,6 @@ interface TurnState {
   sttQuietTimer: ReturnType<typeof setTimeout> | null;
   maxTimer: ReturnType<typeof setTimeout> | null;
   deferTimer: ReturnType<typeof setTimeout> | null;
-  /** Absolute per-turn cap; never cleared by clearTurnTimers (survives speech restarts). */
   absoluteTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -77,13 +69,6 @@ export class PipecatEOSPlugin implements VoicePlugin {
   private probabilityThreshold = 0.5;
   private readonly lockedContextIds = new Set<string>();
   private readonly lockedContextsWithAssistantAudio = new Set<string>();
-  /**
-   * Playout estimate + fallback release timer for locked contexts that produced assistant
-   * audio. The lock is normally released by `tts.playout_progress {complete}` (a client
-   * signal), but some clients (e.g. the browser studio) never emit it — without this
-   * fallback the lock persists and the NEXT turn stalls forever. We estimate when the
-   * assistant audio should have finished playing (from the emitted bytes) and release then.
-   */
   private readonly lockedPlayout = new Map<
     string,
     { audioMs: number; firstAudioAtMs: number; timer: ReturnType<typeof setTimeout> | null }
@@ -259,10 +244,6 @@ export class PipecatEOSPlugin implements VoicePlugin {
     await this.analyzeBoundary(state);
   }
 
-  // Shared end-of-speech boundary analysis: used by the VAD speech_ended path
-  // and by the STT-quiet fallback (when the provider transcript has gone quiet
-  // but the VAD never closed the segment — e.g. model state saturation on long
-  // telephony audio). The turn must never be held hostage by a wedged VAD.
   private async analyzeBoundary(state: TurnState): Promise<void> {
     state.speechActive = false;
     const sequence = ++state.analysisSequence;
@@ -337,7 +318,6 @@ export class PipecatEOSPlugin implements VoicePlugin {
     return state;
   }
 
-  // Armed once at turn onset; never rescheduled so continuous noise cannot starve the ceiling.
   private scheduleAbsoluteCap(state: TurnState): void {
     if (state.finalized || state.absoluteTimer || this.maxTurnDurationMs <= 0) return;
     state.absoluteTimer = setTimeout(() => {
@@ -479,9 +459,6 @@ export class PipecatEOSPlugin implements VoicePlugin {
       this.releaseContextLock(pkt.contextId);
       return;
     }
-    // The lock is released by `tts.playout_progress {complete}` when the client sends it.
-    // Fallback for clients that never do: release once the assistant audio should have
-    // finished playing (estimated from the emitted bytes), so the next turn isn't stalled.
     const contextId = pkt.contextId;
     const playout = this.lockedPlayout.get(contextId);
     const remainingMs = playout
@@ -557,11 +534,6 @@ function clearTurnTimers(state: TurnState): void {
 function readBooleanConfig(value: unknown, fallback: boolean): boolean {
   if (typeof value === "boolean") return value;
   return fallback;
-}
-
-function readNonNegativeNumber(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.floor(value));
 }
 
 function readProbability(value: unknown, fallback: number): number {

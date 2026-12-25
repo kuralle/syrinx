@@ -1,18 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// What went wrong with the connection, in words, with the next action.
-//
-// A dead server, a wrong path and a crashed agent used to render as one bare
-// "error". They are three different problems: start the server, fix the path,
-// read the startup error. So each gets its own name, its own likely cause and
-// its own next step — and the one case the studio genuinely cannot tell apart
-// says that, instead of picking the likeliest and sounding sure.
-//
-// The rejected-upgrade case teaches the Cloudflare route shape and names the
-// Durable Object classes the workspace actually declares (design rule 6 — never
-// hardcode an agent route). Those classes are read from `wrangler.jsonc` at build
-// time; when none was readable the shape is taught without naming a class.
-
 import { useEffect, useState } from "react";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -56,8 +41,6 @@ function ResumeWindow({
   readonly resumeWindowMs?: number;
   readonly disconnectedAtMs?: number;
 }): React.JSX.Element | null {
-  // The window drains whether or not a message arrives, so re-render on a timer —
-  // a countdown frozen at the moment of the drop would be a lie within a second.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 500);
@@ -94,16 +77,11 @@ export function ConnectionDiagnostics({
   onUseUrl,
 }: {
   readonly failure?: ConnectionFailure;
-  /** From the server's own `ready`. Absent means there is no window to report. */
   readonly resumeWindowMs?: number;
   readonly disconnectedAtMs?: number;
-  /** Read from `wrangler.jsonc` at build time. Empty when none was readable. */
   readonly declaredDurableObjects?: readonly { readonly worker: string; readonly className: string }[];
-  /** Applying a suggested route is the next action, so it is one click. */
   readonly onUseUrl?: (url: string) => void;
 }): React.JSX.Element | null {
-  // Nothing failed and nothing dropped — there is nothing to report, and an
-  // empty "no problems" card would be noise on every healthy session.
   if (!failure && disconnectedAtMs === undefined) return null;
 
   const candidates = failure?.kind === "upgrade-rejected" || failure?.kind === "unclassified"
@@ -136,8 +114,6 @@ export function ConnectionDiagnostics({
             </p>
 
             {failure.serverError && (
-              // The startup error is the whole answer for an agent that failed to
-              // build, so it is shown verbatim rather than summarised.
               <div
                 className="rounded bg-destructive/10 px-2 py-1.5 text-xs"
                 data-testid="connection-failure-server-error"
@@ -189,8 +165,6 @@ export function ConnectionDiagnostics({
                     ))}
                   </ul>
                 ) : (
-                  // Naming a class we did not read would be a guess. Say what is
-                  // missing and where the answer lives instead.
                   <p className="text-xs text-muted-foreground" data-testid="agent-route-unknown">
                     No worker config was readable when this studio was built, so there is no class to
                     name here. Take the class from the Durable Object binding in your

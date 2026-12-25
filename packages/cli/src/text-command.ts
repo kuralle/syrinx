@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// `syrinx text "<message>" --agent <module>#<export>` — resolves the caller's
-// own agent and drives one typed turn through it. The CLI brings no reasoner.
-
 import { resolveAgentFactory } from "./agent-resolve.js";
 import { CliError, EXIT_CODES } from "./exit-codes.js";
 import { driveText, type TextTurnResult } from "./text-turn.js";

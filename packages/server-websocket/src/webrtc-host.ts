@@ -1,11 +1,8 @@
-import {
-  TurnEpochMap,
-  type VoiceAgentSession,
-  type VoiceAgentSessionEvents,
-} from "@kuralle-syrinx/core";
+import { TurnEpochMap, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import { closeStreamingResamplers, type StreamingPcm16Resampler } from "@kuralle-syrinx/core/audio";
 import { applyControlMessage, parseClientMessage } from "./client-message.js";
 import { resampleAudioBytes } from "./inbound-audio.js";
+import { forwardSessionEvents, sendInterruption } from "./session-events.js";
 import { announceTurnEpoch } from "./turn-epoch.js";
 import { TurnMetricsTracker } from "./turn-metrics.js";
 import { onUserTurnEnd } from "./user-turn-end.js";
@@ -66,7 +63,7 @@ export class WebRtcSessionHost implements WebRtcSessionHandle {
     this.outputSampleRateHz = opts.outputSampleRateHz ?? DEFAULT_SAMPLE_RATE_HZ;
     this.currentContextId = this.newContextId();
     this.wireTurns();
-    this.wireTranscripts();
+    forwardSessionEvents(session, this.disposers, (message) => this.send(message));
     this.wireAssistantAudio();
     new TurnMetricsTracker(session, (message) => this.send(message), new Map(), { finalizeOnTtsEnd: true }).wire(
       this.disposers,
@@ -139,38 +136,9 @@ export class WebRtcSessionHost implements WebRtcSessionHandle {
         this.currentContextId = contextId;
         this.announce(contextId);
       }),
-      onUserTurnEnd(this.session.bus, ({ contextId, text }) => {
+      onUserTurnEnd(this.session.bus, ({ contextId }) => {
         this.interruptedContextIds.delete(contextId);
-        this.send({
-          type: "turn_complete",
-          turnId: contextId,
-          transcript: this.committedText(contextId, "user") ?? text,
-        });
       }),
-    );
-  }
-
-  private wireTranscripts(): void {
-    this.on("user_started_speaking", ({ turnId }) => this.send({ type: "speech_started", turnId }));
-    this.on("user_stopped_speaking", ({ turnId }) => this.send({ type: "speech_ended", turnId }));
-    this.on("user_input_partial", ({ turnId, text }) => this.send({ type: "stt_chunk", turnId, transcript: text }));
-    this.on("user_input_final", ({ turnId, text, confidence }) => {
-      if (text.trim()) this.send({ type: "stt_output", turnId, transcript: text, confidence });
-    });
-    this.on("agent_text_delta", ({ turnId, delta }) => this.send({ type: "agent_chunk", turnId, text: delta }));
-    this.on("agent_finished", ({ turnId }) => this.send({ type: "agent_end", turnId }));
-    this.on("agent_client_message", ({ turnId, payload }) => this.send({ type: "client_message", turnId, payload }));
-    this.on("agent_tool_call", ({ turnId, id, name, args }) =>
-      this.send({ type: "agent_tool_call", turnId, id, name, args }),
-    );
-    this.on("agent_tool_result", ({ turnId, id, result }) =>
-      this.send({ type: "agent_tool_result", turnId, id, result }),
-    );
-    this.on("tool_call_cue", ({ phase, turnId, toolId, toolName, afterMs }) =>
-      this.send({ type: `tool_call_${phase}`, turnId, toolId, toolName, afterMs }),
-    );
-    this.on("error", ({ stage, category, message }) =>
-      this.send({ type: "error", component: stage, category, message }),
     );
   }
 
@@ -191,13 +159,7 @@ export class WebRtcSessionHost implements WebRtcSessionHandle {
       bus.on("interrupt.tts", ({ contextId }) => {
         this.interruptedContextIds.add(contextId);
         this.peer.clearAudio?.(contextId);
-        this.send({ type: "audio_clear", turnId: contextId, reason: "barge_in" });
-        this.send({
-          type: "agent_interrupted",
-          turnId: contextId,
-          reason: "barge_in",
-          text: this.committedText(contextId, "assistant"),
-        });
+        sendInterruption(this.session, contextId, (message) => this.send(message));
       }),
     );
   }
@@ -207,16 +169,6 @@ export class WebRtcSessionHost implements WebRtcSessionHandle {
       this.send(message);
       return true;
     });
-  }
-
-  private committedText(contextId: string, role: "user" | "assistant"): string | undefined {
-    const messages = this.session.committedTranscript(contextId).filter((message) => message.role === role);
-    return messages.at(-1)?.text || undefined;
-  }
-
-  private on<K extends keyof VoiceAgentSessionEvents>(event: K, handler: VoiceAgentSessionEvents[K]): void {
-    this.session.on(event, handler);
-    this.disposers.push(() => this.session.off(event, handler));
   }
 
   private send(message: object): void {

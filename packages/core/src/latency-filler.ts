@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// VE-03 / G24 — latency-hiding dual-track filler (DDTSR direction).
-// Emits a short discourse connective at endpoint while the main LLM spins up.
-
 export const LATENCY_FILLER_CONNECTIVES = [
   "So,",
   "Well,",

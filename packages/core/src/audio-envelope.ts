@@ -155,17 +155,6 @@ export function encodeSyrinxAudioEnvelopeInto(
   return out.byteLength === total ? out : out.subarray(0, total);
 }
 
-export function stampSyrinxAudioHeader(
-  bufWith16BHeadroom: Uint8Array,
-  payloadByteLength: number,
-  header: SyrinxAudioEnvelopeHeader,
-): Uint8Array {
-  const total = SYRINX_AUDIO_ENVELOPE_HEADER_BYTES + payloadByteLength;
-  assertRoomFor(bufWith16BHeadroom, total);
-  writeHeader(viewOf(bufWith16BHeadroom), header, payloadByteLength);
-  return bufWith16BHeadroom.byteLength === total ? bufWith16BHeadroom : bufWith16BHeadroom.subarray(0, total);
-}
-
 export function hasSyrinxAudioEnvelope(data: Uint8Array): boolean {
   return data[0] === 0x53 && data[1] === 0x58 && data[2] === 0x41 && data[3] === 0x32;
 }

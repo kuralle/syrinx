@@ -1,13 +1,5 @@
-// SPDX-License-Identifier: MIT
-
 import type { RealtimeEvent } from "./realtime-adapter.js";
 
-/**
- * Single-consumer async-iterable queue of realtime provider events. Producers call
- * `push()` / `close()`; the consumer drains it with `for await`. Events queue until
- * consumed (no backpressure). Shared by every realtime adapter so the iteration and
- * close semantics cannot drift between providers.
- */
 export class RealtimeEventStream implements AsyncIterable<RealtimeEvent> {
   private readonly queue: RealtimeEvent[] = [];
   private readonly waiters: Array<(result: IteratorResult<RealtimeEvent>) => void> = [];

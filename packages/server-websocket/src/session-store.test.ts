@@ -1,24 +1,22 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it, vi } from "vitest";
-import { Route, VoiceAgentSession } from "@kuralle-syrinx/core";
+import { VoiceAgentSession } from "@kuralle-syrinx/core";
 import { createVoiceWebSocketServer } from "./index.js";
+import { InMemorySessionStore, type ManagedSession } from "./session-store.js";
+import { TurnMetricsTracker, type BrowserMetricsMessage } from "./turn-metrics.js";
 import {
-  InMemorySessionStore,
-  type ManagedSession,
-  type SessionStore,
-} from "./session-store.js";
-import { TurnMetricsTracker } from "./turn-metrics.js";
-import {
-  startLoopbackTransportServer,
   openBrowserClientAndReadReady,
   setupTransportTestCleanup,
+  sleep,
+  startLoopbackTransportServer,
   waitForCondition,
 } from "./test-helpers.js";
+import { pushPacket } from "@kuralle-syrinx/core/testing";
 
 setupTransportTestCleanup();
 
-function createManagedSession(id: string): ManagedSession {
+const ID = "session-a";
+
+function createManagedSession(id = ID): ManagedSession {
   return {
     id,
     session: new VoiceAgentSession({ plugins: {} }),
@@ -31,205 +29,136 @@ function createManagedSession(id: string): ManagedSession {
   };
 }
 
+async function leaseSession() {
+  const store = new InMemorySessionStore();
+  const create = vi.fn(async () => createManagedSession());
+  const { managed, resumed } = await store.lease(ID, create);
+  return { store, create, managed, resumed, close: vi.spyOn(managed.session, "close") };
+}
+
 describe("InMemorySessionStore", () => {
   it("leases a new session when none exists", async () => {
-    const store = new InMemorySessionStore();
-    const create = vi.fn(async () => createManagedSession("session-a"));
-
-    const leased = await store.lease("session-a", create);
-
+    const { store, create, managed, resumed } = await leaseSession();
     expect(create).toHaveBeenCalledTimes(1);
-    expect(leased.resumed).toBe(false);
-    expect(leased.managed.id).toBe("session-a");
-    expect(await store.get("session-a")).toBe(leased.managed);
+    expect(resumed).toBe(false);
+    expect(managed.id).toBe(ID);
+    expect(await store.get(ID)).toBe(managed);
   });
 
   it("resumes an existing session within the retention window", async () => {
-    const store = new InMemorySessionStore();
-    const create = vi.fn(async () => createManagedSession("session-a"));
-    const first = await store.lease("session-a", create);
-    first.managed.connectionCount = 0;
-    await store.release("session-a", 200);
+    const { store, create, managed } = await leaseSession();
+    managed.connectionCount = 0;
+    await store.release(ID, 200);
 
-    const second = await store.lease("session-a", create);
-
+    const second = await store.lease(ID, create);
     expect(create).toHaveBeenCalledTimes(1);
     expect(second.resumed).toBe(true);
-    expect(second.managed).toBe(first.managed);
+    expect(second.managed).toBe(managed);
     expect(second.managed.connectionCount).toBe(1);
     expect(second.managed.closeTimer).toBeNull();
   });
 
   it("creates a fresh session after the retention window expires", async () => {
-    const store = new InMemorySessionStore();
-    const create = vi.fn(async () => createManagedSession("session-a"));
-    const first = await store.lease("session-a", create);
-    const firstSession = first.managed.session;
-    first.managed.connectionCount = 0;
-    await store.release("session-a", 10);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    const { store, create, managed } = await leaseSession();
+    managed.connectionCount = 0;
+    await store.release(ID, 10);
+    await sleep(30);
 
-    const second = await store.lease("session-a", create);
-
+    const second = await store.lease(ID, create);
     expect(create).toHaveBeenCalledTimes(2);
     expect(second.resumed).toBe(false);
-    expect(second.managed.session).not.toBe(firstSession);
-    expect(await store.get("session-a")).toBe(second.managed);
+    expect(second.managed.session).not.toBe(managed.session);
+    expect(await store.get(ID)).toBe(second.managed);
   });
 
   it("closes immediately when retainMs is zero", async () => {
-    const store = new InMemorySessionStore();
-    const managed = createManagedSession("session-a");
-    const closeSpy = vi.spyOn(managed.session, "close");
-    await store.lease("session-a", async () => managed);
+    const { store, managed, close } = await leaseSession();
     managed.connectionCount = 0;
-    await store.release("session-a", 0);
-
-    expect(closeSpy).toHaveBeenCalledTimes(1);
-    expect(await store.get("session-a")).toBeNull();
+    await store.release(ID, 0);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(await store.get(ID)).toBeNull();
   });
 
   it("does not release while connections remain active", async () => {
-    const store = new InMemorySessionStore();
-    const managed = createManagedSession("session-a");
-    const closeSpy = vi.spyOn(managed.session, "close");
-    await store.lease("session-a", async () => managed);
-
-    await store.release("session-a", 10);
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    expect(closeSpy).not.toHaveBeenCalled();
-    expect(await store.get("session-a")).toBe(managed);
+    const { store, managed, close } = await leaseSession();
+    await store.release(ID, 10);
+    await sleep(30);
+    expect(close).not.toHaveBeenCalled();
+    expect(await store.get(ID)).toBe(managed);
   });
 
   it("serializes concurrent leases so only one session is created", async () => {
     const store = new InMemorySessionStore();
-    let createCount = 0;
     const create = vi.fn(async () => {
-      createCount += 1;
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      return createManagedSession("session-a");
+      await sleep(30);
+      return createManagedSession();
     });
-
-    const [first, second] = await Promise.all([
-      store.lease("session-a", create),
-      store.lease("session-a", create),
-    ]);
-
+    const [first, second] = await Promise.all([store.lease(ID, create), store.lease(ID, create)]);
     expect(create).toHaveBeenCalledTimes(1);
-    expect(createCount).toBe(1);
     expect(first.managed).toBe(second.managed);
     expect(first.resumed).toBe(false);
     expect(second.resumed).toBe(true);
   });
 
   it("release with retainMs zero evicts immediately even when a retention timer is active", async () => {
-    const store = new InMemorySessionStore();
-    const managed = createManagedSession("session-a");
-    const closeSpy = vi.spyOn(managed.session, "close");
-    await store.lease("session-a", async () => managed);
+    const { store, managed, close } = await leaseSession();
     managed.connectionCount = 0;
-    await store.release("session-a", 200);
+    await store.release(ID, 200);
     expect(managed.closeTimer).not.toBeNull();
 
-    await store.release("session-a", 0);
-
+    await store.release(ID, 0);
     expect(managed.closeTimer).toBeNull();
-    expect(closeSpy).toHaveBeenCalledTimes(1);
-    expect(await store.get("session-a")).toBeNull();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(await store.get(ID)).toBeNull();
   });
 
   it("persists turn metrics state across resumed connections", async () => {
-    const store = new InMemorySessionStore();
-    const managed = createManagedSession("session-a");
-    const session = managed.session;
-    await store.lease("session-a", async () => managed);
-
-    const emitted: unknown[] = [];
-    const firstTracker = new TurnMetricsTracker(session, (message) => emitted.push(message), managed.turnMetricsTurns);
-    const disposers: Array<() => void> = [];
-    firstTracker.wire(disposers);
+    const { session, turnMetricsTurns } = createManagedSession();
+    const track = () => {
+      const emitted: BrowserMetricsMessage[] = [];
+      const disposers: Array<() => void> = [];
+      new TurnMetricsTracker(session, (message) => emitted.push(message), turnMetricsTurns).wire(disposers);
+      return { emitted, dispose: () => disposers.forEach((dispose) => dispose()) };
+    };
+    const first = track();
     void session.start();
+    pushPacket(session.bus, "vad.speech_ended", "turn-resume", {}, 100);
+    pushPacket(session.bus, "stt.result", "turn-resume", { text: "hello", confidence: 0.99 }, 200);
+    pushPacket(session.bus, "llm.delta", "turn-resume", { text: "hi there." }, 300);
+    await sleep(10);
+    pushPacket(session.bus, "tts.audio", "turn-resume", { audio: new Uint8Array(640), sampleRateHz: 16000 }, 500);
+    await waitForCondition(() => turnMetricsTurns.get("turn-resume")?.turnLatency !== undefined);
+    first.dispose();
 
-    session.bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-resume",
-      timestampMs: 100,
-    });
-    session.bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-resume",
-      timestampMs: 200,
-      text: "hello",
-      confidence: 0.99,
-    });
-    session.bus.push(Route.Main, {
-      kind: "llm.delta",
-      contextId: "turn-resume",
-      timestampMs: 300,
-      text: "hi there.",
-    });
-    // Let the Main-route llm.delta land before the Media-route tts.audio below —
-    // Media drains on its own loop and can otherwise race ahead of a same-tick
-    // Main backlog, leaving the session's turn_latency short its llmTtftMs stage.
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "turn-resume",
-      timestampMs: 500,
-      audio: new Uint8Array(640),
-      sampleRateHz: 16000,
-    });
-    await waitForCondition(() => managed.turnMetricsTurns.get("turn-resume")?.turnLatency !== undefined);
-
-    for (const dispose of disposers.splice(0)) dispose();
-
-    const resumedEmitted: unknown[] = [];
-    const resumedTracker = new TurnMetricsTracker(session, (message) => resumedEmitted.push(message), managed.turnMetricsTurns);
-    const resumedDisposers: Array<() => void> = [];
-    resumedTracker.wire(resumedDisposers);
-
-    session.bus.push(Route.Main, {
-      kind: "tts.playout_progress",
-      contextId: "turn-resume",
-      timestampMs: 700,
-      playedOutMs: 20,
-      complete: true,
-    });
-    await waitForCondition(() => resumedEmitted.length === 1);
-    expect(resumedEmitted[0]).toMatchObject({
+    const resumed = track();
+    pushPacket(session.bus, "tts.playout_progress", "turn-resume", { playedOutMs: 20, complete: true }, 700);
+    await waitForCondition(() => resumed.emitted.length === 1);
+    expect(resumed.emitted[0]).toMatchObject({
       type: "metrics",
       turnId: "turn-resume",
       speechEndMs: 100,
       llmTtftMs: 200,
       ttsTtfbMs: 200,
     });
-
-    for (const dispose of resumedDisposers.splice(0)) dispose();
+    resumed.dispose();
+    await session.close();
   });
 
   it("update applies mutations through the store seam", async () => {
-    const store = new InMemorySessionStore();
-    const managed = createManagedSession("session-a");
-    await store.lease("session-a", async () => managed);
-
-    store.update("session-a", (session) => {
+    const { store } = await leaseSession();
+    store.update(ID, (session) => {
       session.currentContextId = "turn-updated";
       session.inputSequence.lastSequence = 7;
     });
-
-    const loaded = await store.get("session-a");
+    const loaded = await store.get(ID);
     expect(loaded?.currentContextId).toBe("turn-updated");
     expect(loaded?.inputSequence.lastSequence).toBe(7);
   });
 
   it("lists and clears all sessions", async () => {
-    const store = new InMemorySessionStore();
-    await store.lease("session-a", async () => createManagedSession("session-a"));
+    const { store } = await leaseSession();
     await store.lease("session-b", async () => createManagedSession("session-b"));
-
-    expect((await store.listAll()).map((session) => session.id).sort()).toEqual(["session-a", "session-b"]);
-
+    expect((await store.listAll()).map((session) => session.id).sort()).toEqual([ID, "session-b"]);
     await store.clear();
     expect(await store.listAll()).toEqual([]);
   });
@@ -237,53 +166,29 @@ describe("InMemorySessionStore", () => {
 
 describe("createVoiceWebSocketServer sessionStore seam", () => {
   it("routes resume through an injected SessionStore", async () => {
-    const calls: Array<{ method: "lease" | "release" | "get"; sessionId: string; retainMs?: number }> = [];
-    const backing = new InMemorySessionStore();
-    const sessionStore: SessionStore = {
-      lease: async (sessionId, create) => {
-        calls.push({ method: "lease", sessionId });
-        return backing.lease(sessionId, create);
-      },
-      release: async (sessionId, retainMs) => {
-        calls.push({ method: "release", sessionId, retainMs });
-        await backing.release(sessionId, retainMs);
-      },
-      update: (sessionId, mutate) => backing.update(sessionId, mutate),
-      get: async (sessionId) => {
-        calls.push({ method: "get", sessionId });
-        return backing.get(sessionId);
-      },
-      listAll: () => backing.listAll(),
-      clear: () => backing.clear(),
-    };
-
-    let created = 0;
+    const sessionStore = new InMemorySessionStore();
+    const lease = vi.spyOn(sessionStore, "lease");
+    const release = vi.spyOn(sessionStore, "release");
     const session = new VoiceAgentSession({ plugins: {} });
-    const { server, port } = await startLoopbackTransportServer(createVoiceWebSocketServer, {
+    const createSession = vi.fn(() => session);
+    const { port } = await startLoopbackTransportServer(createVoiceWebSocketServer, {
       resumeWindowMs: 200,
       sessionStore,
-      createSession: () => {
-        created += 1;
-        return session;
-      },
+      createSession,
       contextId: () => "turn-test",
     });
 
-    const sessionUrl = `ws://127.0.0.1:${String(port)}/ws?sessionId=fake-store-test`;
-    const [first, firstReady] = await openBrowserClientAndReadReady(sessionUrl);
-    expect(firstReady).toMatchObject({ sessionId: "fake-store-test", resumed: false });
+    const sessionId = "fake-store-test";
+    const url = `ws://127.0.0.1:${String(port)}/ws?sessionId=${sessionId}`;
+    const [first, firstReady] = await openBrowserClientAndReadReady(url);
+    expect(firstReady).toMatchObject({ sessionId, resumed: false });
     first.close();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sleep(20);
 
-    const [, secondReady] = await openBrowserClientAndReadReady(sessionUrl);
-    expect(secondReady).toMatchObject({ sessionId: "fake-store-test", resumed: true });
-    expect(created).toBe(1);
-    expect(calls.filter((call) => call.method === "lease").map((call) => call.sessionId)).toEqual([
-      "fake-store-test",
-      "fake-store-test",
-    ]);
-    expect(calls.some((call) => call.method === "release" && call.sessionId === "fake-store-test" && call.retainMs === 200)).toBe(true);
-
-    await server.close();
+    const [, secondReady] = await openBrowserClientAndReadReady(url);
+    expect(secondReady).toMatchObject({ sessionId, resumed: true });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(lease.mock.calls.map(([id]) => id)).toEqual([sessionId, sessionId]);
+    expect(release).toHaveBeenCalledWith(sessionId, 200);
   });
 });

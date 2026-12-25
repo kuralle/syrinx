@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createGeminiTranslateSession } from "./gemini-translate.js";
@@ -19,64 +17,42 @@ vi.mock("@google/genai", () => ({
   Modality: { AUDIO: "AUDIO" },
 }));
 
-const FRAME_BYTES = 640;
+const frame = (byte: number): Uint8Array => new Uint8Array(640).fill(byte);
 
-function frame(byte: number): Uint8Array {
-  return new Uint8Array(FRAME_BYTES).fill(byte);
+const openTranslate = () =>
+  createGeminiTranslateSession({ apiKey: "test-key", targetLanguageCode: "es", onAudio: () => {} });
+
+function sentAudio(call: number): Buffer {
+  const arg = sendRealtimeInput.mock.calls[call]![0] as { audio: { data: string } };
+  return Buffer.from(arg.audio.data, "base64");
 }
 
 afterEach(() => {
-  sendRealtimeInput.mockClear();
-  closeSession.mockClear();
-  liveConnect.mockClear();
+  vi.clearAllMocks();
 });
 
 describe("createGeminiTranslateSession", () => {
   it("coalesces 20ms frames into 100ms chunks before sendRealtimeInput", async () => {
-    const session = await createGeminiTranslateSession({
-      apiKey: "test-key",
-      targetLanguageCode: "es",
-      onAudio: () => {},
-    });
-
-    for (let i = 0; i < 5; i += 1) {
-      session.sendAudio(frame(i));
-    }
-
+    const session = await openTranslate();
+    for (let i = 0; i < 5; i += 1) session.sendAudio(frame(i));
     expect(sendRealtimeInput).toHaveBeenCalledTimes(1);
-    const arg = sendRealtimeInput.mock.calls[0]![0] as { audio: { data: string } };
-    const chunk = Buffer.from(arg.audio.data, "base64");
-    expect(chunk.byteLength).toBe(3200);
-    expect(chunk[0]).toBe(0);
-    expect(chunk[639]).toBe(0);
-    expect(chunk[640]).toBe(1);
-    expect(chunk[3199]).toBe(4);
+    expect(sentAudio(0)).toEqual(Buffer.concat([0, 1, 2, 3, 4].map(frame)));
   });
 
   it("flushes remainder on signalAudioStreamEnd and close", async () => {
-    const session = await createGeminiTranslateSession({
-      apiKey: "test-key",
-      targetLanguageCode: "es",
-      onAudio: () => {},
-    });
-
-    session.sendAudio(frame(9));
-    session.sendAudio(frame(9));
-    session.sendAudio(frame(9));
+    const session = await openTranslate();
+    for (let i = 0; i < 3; i += 1) session.sendAudio(frame(9));
     expect(sendRealtimeInput).toHaveBeenCalledTimes(0);
 
     session.signalAudioStreamEnd();
     expect(sendRealtimeInput).toHaveBeenCalledTimes(2);
-    const streamEndArg = sendRealtimeInput.mock.calls[0]![0] as { audio: { data: string } };
-    expect(Buffer.from(streamEndArg.audio.data, "base64").byteLength).toBe(1920);
+    expect(sentAudio(0).byteLength).toBe(1920);
     expect(sendRealtimeInput.mock.calls[1]![0]).toEqual({ audioStreamEnd: true });
 
-    sendRealtimeInput.mockClear();
     session.sendAudio(frame(7));
     await session.close();
-    expect(sendRealtimeInput).toHaveBeenCalledTimes(1);
-    const closeArg = sendRealtimeInput.mock.calls[0]![0] as { audio: { data: string } };
-    expect(Buffer.from(closeArg.audio.data, "base64").byteLength).toBe(640);
+    expect(sendRealtimeInput).toHaveBeenCalledTimes(3);
+    expect(sentAudio(2).byteLength).toBe(640);
     expect(closeSession).toHaveBeenCalledTimes(1);
   });
 });

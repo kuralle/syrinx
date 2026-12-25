@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { ClientTransport, ClientTransportHandlers } from "./transport.js";
 
 export interface WebSocketClientTransportOptions {

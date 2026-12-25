@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +7,6 @@ import { FakeBridge, FakeSTT, FakeTTS, FakeVAD } from "@kuralle-syrinx/test";
 import { describe, expect, it } from "vitest";
 
 import {
-  coerceGoogleGenAiKey,
   ensureRepoRootDotenv,
   listMissingVoiceHeadlessEnvKeys,
   runOneTurn,
@@ -103,11 +100,10 @@ describe.runIf(process.env["RUN_LIVE"] === "1")("runOneTurn LIVE", () => {
       const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
       ensureRepoRootDotenv();
-      coerceGoogleGenAiKey();
       const missing = listMissingVoiceHeadlessEnvKeys();
       expect(missing, `missing env for RUN_LIVE=1 (${missing.join(", ")})`).toStrictEqual([]);
 
-      const fixturePath = join(pkgRoot, "public", "fixtures", "hello.wav");
+      const fixturePath = join(pkgRoot, "test", "fixtures", "university-cs-masters-deadline.wav");
       const outRoot = await mkdtemp(join(tmpdir(), "vmt-hvh-live-"));
 
       try {

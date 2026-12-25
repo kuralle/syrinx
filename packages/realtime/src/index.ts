@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 export type {
   RealtimeAdapter,
   RealtimeEvent,

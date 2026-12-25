@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 
 import {
@@ -7,7 +5,8 @@ import {
   estimateHistoryTokens,
   safeCompactionBoundary,
 } from "./history-compaction.js";
-import type { Reasoner, ReasonerMessage, ReasonerTurn, ReasoningPart } from "./reasoner.js";
+import type { ReasonerMessage } from "./reasoner.js";
+import { ScriptedReasoner } from "./test-helpers.js";
 
 describe("estimateHistoryTokens", () => {
   it("estimates roughly chars/4 across all messages", () => {
@@ -42,11 +41,8 @@ describe("safeCompactionBoundary", () => {
       { role: "tool", content: "$10", toolCallId: "call-1" },
       { role: "assistant", content: "The fee is $10." },
     ];
-    // Desired boundary of 3 lands between the call (index 2) and its result (index 3).
     expect(safeCompactionBoundary(history, 3)).toBe(2);
-    // Landing exactly on the call itself is equally unsafe — must retreat further.
     expect(safeCompactionBoundary(history, 2)).toBe(2);
-    // A boundary already past both halves, or entirely before both, is untouched.
     expect(safeCompactionBoundary(history, 4)).toBe(4);
     expect(safeCompactionBoundary(history, 1)).toBe(1);
   });
@@ -58,8 +54,6 @@ describe("safeCompactionBoundary", () => {
       { role: "tool", content: "r1", toolCallId: "call-1" },
       { role: "tool", content: "r2", toolCallId: "call-2" },
     ];
-    // Desired boundary 3 splits call-2 (index 1) from its result (index 3); retreating to
-    // 1 then re-splits call-1 (index 0) from its result (index 2), so it must retreat to 0.
     expect(safeCompactionBoundary(history, 3)).toBe(0);
   });
 
@@ -70,21 +64,9 @@ describe("safeCompactionBoundary", () => {
   });
 });
 
-class FakeSummarizer implements Reasoner {
-  capturedTurn: ReasonerTurn | undefined;
-  constructor(private readonly parts: ReasoningPart[]) {}
-  stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {
-    this.capturedTurn = turn;
-    const parts = this.parts;
-    return (async function* (): AsyncGenerator<ReasoningPart> {
-      for (const part of parts) yield part;
-    })();
-  }
-}
-
 describe("SummarizingHistoryCompactor", () => {
   it("folds the prefix into a single retained system message", async () => {
-    const summarizer = new FakeSummarizer([
+    const summarizer = new ScriptedReasoner([
       { type: "text-delta", text: "Caller opened a P1 outage ticket for org-42. " },
       { type: "text-delta", text: "Still waiting on a root cause." },
       { type: "finish", reason: "stop", text: "" },
@@ -99,30 +81,22 @@ describe("SummarizingHistoryCompactor", () => {
     expect(result).toEqual([
       { role: "system", content: "Caller opened a P1 outage ticket for org-42. Still waiting on a root cause." },
     ]);
-    expect(summarizer.capturedTurn?.messages).toHaveLength(1);
-    expect(summarizer.capturedTurn?.messages[0]?.content).toContain("org-42");
+    expect(summarizer.turn?.messages).toHaveLength(1);
+    expect(summarizer.turn?.messages[0]?.content).toContain("org-42");
   });
 
   it("returns an empty array for an empty prefix without calling the summarizer", async () => {
-    let invoked = false;
-    const summarizer: Reasoner = {
-      stream: () => {
-        invoked = true;
-        return (async function* (): AsyncGenerator<ReasoningPart> {})();
-      },
-    };
+    const summarizer = new ScriptedReasoner([]);
     const compactor = new SummarizingHistoryCompactor(summarizer);
     expect(await compactor.compact([])).toEqual([]);
-    expect(invoked).toBe(false);
+    expect(summarizer.calls).toBe(0);
   });
 
   it("propagates a summarizer error instead of silently dropping the prefix", async () => {
-    const summarizer = new FakeSummarizer([
+    const summarizer = new ScriptedReasoner([
       { type: "error", cause: new Error("summarizer unavailable"), recoverable: true },
     ]);
     const compactor = new SummarizingHistoryCompactor(summarizer);
-    await expect(compactor.compact([{ role: "user", content: "hi" }])).rejects.toThrow(
-      "summarizer unavailable",
-    );
+    await expect(compactor.compact([{ role: "user", content: "hi" }])).rejects.toThrow("summarizer unavailable");
   });
 });

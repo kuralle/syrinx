@@ -1,10 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Example: a Cloudflare `agents` SDK Agent given a Syrinx voice pipeline via
-// `withVoice(Agent, …)` — one realtime agent and one cascaded agent, both
-// served over the Syrinx edge voice protocol. Connect a Syrinx browser client to
-// `wss://<worker>/agents/realtime-voice-agent/<id>` (or `/cascaded-voice-agent/…`).
-
 import { Agent, routeAgentRequest } from "agents";
 import { withVoice } from "@kuralle-syrinx/cf-agents";
 import { fromGeminiLive } from "@kuralle-syrinx/realtime";
@@ -22,11 +15,6 @@ interface Env extends Record<string, unknown> {
   CARTESIA_VOICE_ID: string;
 }
 
-/**
- * Realtime front: a single speech-to-speech model (Gemini Live) owns STT, TTS,
- * and turn-taking. A kuralle agent would get its runtime as the brain by default;
- * this minimal example runs front-only.
- */
 export class RealtimeVoiceAgent extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
   realtime: (env) =>
     fromGeminiLive({
@@ -35,7 +23,6 @@ export class RealtimeVoiceAgent extends withVoice<Env, typeof Agent<Env>>(Agent<
     }),
 }) {}
 
-/** Cascaded: Deepgram STT → LLM reasoner → Cartesia TTS. */
 export class CascadedVoiceAgent extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
   stt: (env) => ({
     plugin: new DeepgramSTTPlugin(createWorkersSocket),

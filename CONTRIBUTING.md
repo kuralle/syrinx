@@ -19,38 +19,36 @@ duplicate it here — start there.
 
 1. **[`README.md`](./README.md)** — what it is, what it provides, how to deploy
    to the edge, which env keys it reads.
-2. **[`docs/websocket-audio-protocol.md`](./docs/websocket-audio-protocol.md)** —
-   the wire protocol (mono PCM16, turn/session management, sequence +
-   sample-rate locks, reconnect window). This is the heart of the system;
-   everything else serves it.
+2. **[`packages/server-websocket/README.md`](./packages/server-websocket/README.md)**: the host for
+   browsers and carriers. The wire format is `syrinx.audio.v2`, defined in
+   `packages/core/src/audio-envelope.ts`.
 3. **[`examples/02-hello-voice-headless/`](./examples/02-hello-voice-headless)** —
    run it (see [Run it locally](#run-it-locally)). One turn, Deepgram STT →
    OpenAI → Cartesia TTS, driven through a WAV fixture. The fastest way to feel
    the pipeline end to end.
 4. **The architecture seam** — [`packages/core/README.md`](./packages/core/README.md)
    (the **Reasoner seam**: how the audio pipeline hands off to *any* LLM/agent
-   backend) + [`docs/reasoner-bridge.md`](./docs/reasoner-bridge.md) and its
-   design of record [`docs/rfc-reasoner-bridge.md`](./docs/rfc-reasoner-bridge.md)
-   (how AI-SDK and Mastra agents plug in via `@kuralle-syrinx/aisdk` / `mastra`).
+   backend) + [`docs/reasoner-bridge.md`](./docs/reasoner-bridge.md)
+   (how AI SDK and Mastra agents plug in via `@kuralle-syrinx/aisdk` / `mastra`).
 5. **Go deeper, by interest:**
-   - Deployment: [`docs/serverless-edge-port-implementation-notes.md`](./docs/serverless-edge-port-implementation-notes.md) (Workers Durable-Object design), [`docs/serverless-portability-review.md`](./docs/serverless-portability-review.md) (Node-vs-edge constraints)
-   - Performance: [`docs/latency-budget.md`](./docs/latency-budget.md) (the ~800 ms–1 s voice-to-voice budget)
-   - Providers: [`PROVIDER-TESTING.md`](./PROVIDER-TESTING.md) (the provider test matrix)
+   - Deployment: [`docs/guides/deploy-on-cloudflare.md`](./docs/guides/deploy-on-cloudflare.md)
+   - Providers: [`PROVIDER-TESTING.md`](./PROVIDER-TESTING.md)
 
 ## The package map
 
-22 packages, all scoped `@kuralle-syrinx/*` under `packages/`:
+All packages are scoped `@kuralle-syrinx/*` under `packages/`:
 
 | Area | Packages |
 |---|---|
-| Core | `core` — pipeline primitives + the Reasoner seam |
-| Transport (client/server) | `ws` (outbound provider socket manager) · `server-websocket` (inbound host + telephony: Twilio/Telnyx/SmartPBX) |
-| Edge runtime | `server-workers` · `server-workers-mastra` (Cloudflare Workers Durable Objects) |
-| Browser / capture | `browser-client` · `recorder` |
-| STT / TTS providers | `deepgram` (STT **and** TTS) · `google` · `cartesia` · `gemini` |
-| Turn-taking | `silero-vad` · `pipecat-smart-turn` |
-| Reasoner bridges | `aisdk` · `mastra` |
-| Test helpers | `test` (shared fixtures/util library — no own test suite) |
+| Core | `core` (session, packets, media plane, Reasoner seam) · `media-wasm` (Rust DSP kernel and Opus) |
+| Transport | `ws` (outbound provider sockets) · `server-websocket` (browser, Twilio, Telnyx, SmartPBX and WebRTC hosts for Node and Workers) |
+| Edge runtime | `cf-agents` (`withVoice(Agent)`) · `server-workers` · `server-workers-mastra` |
+| Browser and capture | `browser-client` · `recorder` |
+| Provider engines | `stt-core` · `tts-core` · `realtime` |
+| Providers | `deepgram` · `cartesia` · `elevenlabs` · `google` · `gemini` · `grok` · `openai-tts` |
+| Turn-taking | `silero-vad` · `pipecat-smart-turn` · `vap` |
+| Reasoner bridges | `aisdk` · `kuralle` · `mastra` |
+| Tools | `cli` · `create-syrinx-agent` · `test` (fake providers for tests) |
 
 Each provider/bridge package has (or will have) its own `README.md` with the
 plugin's config keys.
@@ -68,7 +66,7 @@ pnpm install                      # links the workspace
 # (OPENAI_API_KEY, DEEPGRAM_API_KEY, CARTESIA_API_KEY, GEMINI_API_KEY, ...).
 
 # Drive one full turn through a WAV fixture (needs Deepgram + OpenAI + Cartesia keys):
-pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless dev
+pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless turn
 ```
 
 Edge deploy (Cloudflare Workers, runs the full engine in a Durable Object):
@@ -90,9 +88,8 @@ pnpm -r test                                   # run every package's vitest suit
 pnpm --filter @kuralle-syrinx/<pkg> test       # one package
 ```
 
-Live, key-dependent checks (real provider round-trips) live in
-[`PROVIDER-TESTING.md`](./PROVIDER-TESTING.md) and the example's `smoke:*`
-scripts — run these when a change touches a provider or the live audio path.
+Live checks need keys and cost money. [`PROVIDER-TESTING.md`](./PROVIDER-TESTING.md) lists them.
+Run one when a change touches a provider or the live audio path.
 
 A change is "done" when its test exists, the whole-workspace suite is still
 green, and — for anything on the audio path — you've observed it end to end
@@ -113,7 +110,7 @@ green, and — for anything on the audio path — you've observed it end to end
 
 ## Where deeper material lives
 
-- **Design records**: `docs/rfc-*.md`. Program summaries: `docs/reasoner-bridge.md`.
+- **Reasoner bridge design**: `docs/reasoner-bridge.md`.
 - **Research & internal reviews** (prior-art notes, bug-hunt reports, the
   production checklist) live in the **private** repo
   `octalpixel/kuralle-syrinx-research` — ask a maintainer for access. They are
@@ -128,15 +125,14 @@ Suggested Claude Code skills for common tasks in this repo:
 - **`/tdd`** — test-first for new features / bug fixes (red → green → refactor).
 - **`/code-review`** — review the diff for bugs + simplification before a PR.
 
-Before touching transport, map the contract from
-`docs/websocket-audio-protocol.md` first — the protocol is the source of truth,
-the code serves it.
+Before touching transport, read `packages/core/src/audio-envelope.ts` and the
+`*-protocol.ts` files in `packages/server-websocket/src` first.
 
 ---
 
 **TL;DR for a newcomer:** read [`README.md`](./README.md) →
-[`docs/websocket-audio-protocol.md`](./docs/websocket-audio-protocol.md) → run
+[`PROVIDER-TESTING.md`](./PROVIDER-TESTING.md) → run
 `examples/02-hello-voice-headless`
-(`pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless dev`) → then
+(`pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless turn`) → then
 [`packages/core/README.md`](./packages/core/README.md) +
 [`docs/reasoner-bridge.md`](./docs/reasoner-bridge.md) for how agents plug in.

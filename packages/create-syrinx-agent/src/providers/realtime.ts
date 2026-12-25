@@ -1,13 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Speech-to-speech (realtime) registry, verified against
-// packages/realtime/src/from-openai-realtime.ts and
-// packages/grok/src/from-grok-realtime.ts. Mirrors
-// examples/02-hello-voice-headless/scripts/run-realtime-oneturn-smoke.ts:
-// `fromXRealtime({ apiKey, socketFactory })` -> `RealtimeAdapter`, wrapped in
-// `new RealtimeBridge(adapter)` and registered on the "realtime" slot with
-// `endpointingOwner: "timer"`.
-
 import type { RealtimeProvider } from "../options.js";
 import type { RealtimeProviderEmission } from "./types.js";
 

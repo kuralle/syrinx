@@ -1,61 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
-import {
-  PipelineBusImpl,
-  Route,
-  type EndOfSpeechPacket,
-  type EndOfSpeechRetractedPacket,
-  type InterimEndOfSpeechPacket,
-  type SttInterimPacket,
-  type SttResultPacket,
-  type UsageRecordedPacket,
-} from "@kuralle-syrinx/core";
+import { describe, expect, it } from "vitest";
+import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
 
 import { DeepgramFluxSTTPlugin } from "./flux.js";
-
-let servers: WebSocketServer[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          for (const client of server.clients) client.terminate();
-          server.close(() => resolve());
-        }),
-    ),
-  );
-});
-
-interface LocalServer {
-  endpointUrl: string;
-  connectionUrls: string[];
-  sockets: WebSocket[];
-}
-
-async function createLocalServer(): Promise<LocalServer> {
-  const server = await new Promise<WebSocketServer>((resolve) => {
-    let nextServer: WebSocketServer;
-    nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
-  });
-  servers.push(server);
-  const state: LocalServer = { endpointUrl: "", connectionUrls: [], sockets: [] };
-  server.on("connection", (socket, req) => {
-    state.connectionUrls.push(req.url ?? "");
-    state.sockets.push(socket);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Expected TCP server address");
-  state.endpointUrl = `ws://127.0.0.1:${address.port}/v2/listen`;
-  return state;
-}
-
-async function waitFor<T>(items: T[], count = 1): Promise<void> {
-  for (let i = 0; i < 100; i += 1) {
-    if (items.length >= count) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
+import { createProviderServer, delay, startBus, waitUntil } from "./test-helpers.js";
 
 function turnInfo(event: string, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({
@@ -71,129 +18,105 @@ function turnInfo(event: string, extra: Record<string, unknown> = {}): string {
   });
 }
 
-async function startPlugin(
-  local: LocalServer,
-  config: Record<string, unknown> = {},
-): Promise<{ bus: PipelineBusImpl; plugin: DeepgramFluxSTTPlugin; started: Promise<void> }> {
-  const bus = new PipelineBusImpl();
-  const started = bus.start();
+async function startFlux(config: Record<string, unknown> = {}) {
+  const server = await createProviderServer("/v2/listen");
   const plugin = new DeepgramFluxSTTPlugin();
+  const { bus, stop } = startBus(plugin);
   await plugin.initialize(bus, {
     api_key: "test",
-    endpoint_url: local.endpointUrl,
+    endpoint_url: server.endpointUrl,
     sample_rate: 16000,
     ...config,
   });
-  await waitFor(local.sockets);
-  bus.push(Route.Media, {
-    kind: "stt.audio",
-    contextId: "turn-1",
-    timestampMs: Date.now(),
-    audio: new Uint8Array(320),
-  });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  return { bus, plugin, started };
+  await waitUntil(() => server.sockets.length >= 1);
+  pushPacket(bus, "stt.audio", "turn-1", { audio: new Uint8Array(320) });
+  await delay(20);
+  return { bus, plugin, stop, server, socket: server.sockets[0]! };
 }
 
 describe("DeepgramFluxSTTPlugin", () => {
-  it("connects with Flux params and forwards keyterm + eager threshold", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local, {
-      eot_threshold: 0.85,
-      eager_eot_threshold: 0.4,
-      eot_timeout_ms: 7000,
-      keyterm: ["Syrinx"],
+  it.each<[string, Record<string, unknown>, string[], string[]]>([
+    [
+      "connects with Flux params and forwards keyterm + eager threshold",
+      { eot_threshold: 0.85, eager_eot_threshold: 0.4, eot_timeout_ms: 7000, keyterm: ["Syrinx"] },
+      [
+        "model=flux-general-en",
+        "encoding=linear16",
+        "sample_rate=16000",
+        "eot_threshold=0.85",
+        "eager_eot_threshold=0.4",
+        "eot_timeout_ms=7000",
+        "keyterm=Syrinx",
+      ],
+      [],
+    ],
+    [
+      "omits eager_eot_threshold by default (eager mode is opt-in)",
+      {},
+      ["eot_threshold=0.7"],
+      ["eager_eot_threshold="],
+    ],
+    [
+      "merges query_params into the Flux listen URL",
+      { query_params: { profanity_filter: true, tag: "flux-prod" } },
+      ["encoding=linear16", "eot_threshold=0.7", "profanity_filter=true", "tag=flux-prod"],
+      [],
+    ],
+    [
+      "forwards language_hint as a repeatable query param",
+      { language_hint: ["en", "es"] },
+      ["language_hint=en", "language_hint=es"],
+      [],
+    ],
+  ])("%s", async (_name, config, present, absent) => {
+    const { server } = await startFlux(config);
+    for (const param of present) expect(server.urls[0]).toContain(param);
+    for (const param of absent) expect(server.urls[0]).not.toContain(param);
+  });
+
+  it("declares and requests an overridden encoding", async () => {
+    const { server, plugin } = await startFlux({ encoding: "mulaw", sample_rate: 8000 });
+    expect(plugin.audioCapabilities).toEqual({
+      supportedInputFormats: [{ encoding: "mulaw", sampleRateHz: 8000, channels: 1 }],
     });
-
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    const url = local.connectionUrls[0]!;
-    expect(url).toContain("model=flux-general-en");
-    expect(url).toContain("encoding=linear16");
-    expect(url).toContain("sample_rate=16000");
-    expect(url).toContain("eot_threshold=0.85");
-    expect(url).toContain("eager_eot_threshold=0.4");
-    expect(url).toContain("eot_timeout_ms=7000");
-    expect(url).toContain("keyterm=Syrinx");
+    expect(server.urls[0]).toContain("encoding=mulaw");
   });
 
   it("reconfigure sends a Flux Configure control message with only the supplied fields", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local, { keyterm: ["Syrinx"] });
-    const received: string[] = [];
-    local.sockets[0]!.on("message", (data, isBinary) => {
-      if (!isBinary) received.push(data.toString());
-    });
-
+    const { server, plugin, stop } = await startFlux({ keyterm: ["Syrinx"] });
+    const before = server.control.length;
     plugin.reconfigure({ keyterms: ["account number", "Syrinx"], eotThreshold: 0.85, eotTimeoutMs: 3000 });
-    await waitFor(received);
+    await waitUntil(() => server.control.length >= before + 1);
+    const sent = server.control.slice(before);
+    await stop();
 
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    expect(received).toHaveLength(1);
-    expect(JSON.parse(received[0]!)).toEqual({
-      type: "Configure",
-      thresholds: { eot_threshold: 0.85, eot_timeout_ms: 3000 },
-      keyterms: ["account number", "Syrinx"],
-    });
+    expect(sent).toEqual([
+      {
+        type: "Configure",
+        thresholds: { eot_threshold: 0.85, eot_timeout_ms: 3000 },
+        keyterms: ["account number", "Syrinx"],
+      },
+    ]);
   });
 
   it("surfaces ConfigureSuccess / ConfigureFailure acks as metrics", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local);
-    const metrics: string[] = [];
-    bus.on("metric.conversation", (pkt) => {
-      metrics.push((pkt as unknown as { name: string }).name);
-    });
+    const { bus, socket } = await startFlux();
+    const metrics = collectPackets(bus, "metric.conversation");
+    socket.send(JSON.stringify({ type: "ConfigureSuccess", keyterms: ["account number"] }));
+    await waitUntil(() => metrics.length >= 1);
+    socket.send(JSON.stringify({ type: "ConfigureFailure", code: "INVALID_THRESHOLD", description: "bad" }));
+    await waitUntil(() => metrics.length >= 2);
 
-    local.sockets[0]!.send(JSON.stringify({ type: "ConfigureSuccess", keyterms: ["account number"] }));
-    await waitFor(metrics);
-    local.sockets[0]!.send(JSON.stringify({ type: "ConfigureFailure", code: "INVALID_THRESHOLD", description: "bad" }));
-    await waitFor(metrics, 2);
-
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    expect(metrics).toContain("stt.flux.configure_success");
-    expect(metrics).toContain("stt.flux.configure_failure");
-  });
-
-  it("omits eager_eot_threshold by default (eager mode is opt-in)", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local);
-
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    const url = local.connectionUrls[0]!;
-    expect(url).toContain("eot_threshold=0.7");
-    expect(url).not.toContain("eager_eot_threshold=");
+    const names = metrics.map((metric) => metric.name);
+    expect(names).toContain("stt.flux.configure_success");
+    expect(names).toContain("stt.flux.configure_failure");
   });
 
   it("maps TurnInfo events onto the bus: Update→stt.interim, EndOfTurn→stt.result+eos.turn_complete", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local);
-
-    const interims: SttInterimPacket[] = [];
-    const results: SttResultPacket[] = [];
-    const turnCompletes: EndOfSpeechPacket[] = [];
-    bus.on("stt.interim", (pkt) => {
-      interims.push(pkt as SttInterimPacket);
-    });
-    bus.on("stt.result", (pkt) => {
-      results.push(pkt as SttResultPacket);
-    });
-    bus.on("eos.turn_complete", (pkt) => {
-      turnCompletes.push(pkt as EndOfSpeechPacket);
-    });
-
-    const socket = local.sockets[0]!;
+    const { bus, socket, stop } = await startFlux();
+    const interims = collectPackets(bus, "stt.interim");
+    const results = collectPackets(bus, "stt.result");
+    const turnCompletes = collectPackets(bus, "eos.turn_complete");
     socket.send(turnInfo("Update", { transcript: "what are" }));
     socket.send(
       turnInfo("EndOfTurn", {
@@ -205,11 +128,8 @@ describe("DeepgramFluxSTTPlugin", () => {
         end_of_turn_confidence: 0.91,
       }),
     );
-    await waitFor(turnCompletes);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    await waitUntil(() => turnCompletes.length >= 1);
+    await stop();
 
     expect(interims.map((p) => p.text)).toContain("what are");
     expect(results).toHaveLength(1);
@@ -221,73 +141,37 @@ describe("DeepgramFluxSTTPlugin", () => {
   });
 
   it("emits eos.interim on EagerEndOfTurn and eos.retracted on TurnResumed", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local, { eager_eot_threshold: 0.4 });
-
-    const eagers: InterimEndOfSpeechPacket[] = [];
-    const retractions: EndOfSpeechRetractedPacket[] = [];
-    bus.on("eos.interim", (pkt) => {
-      eagers.push(pkt as InterimEndOfSpeechPacket);
-    });
-    bus.on("eos.retracted", (pkt) => {
-      retractions.push(pkt as EndOfSpeechRetractedPacket);
-    });
-
-    const socket = local.sockets[0]!;
+    const { bus, socket, stop } = await startFlux({ eager_eot_threshold: 0.4 });
+    const eagers = collectPackets(bus, "eos.interim");
+    const retractions = collectPackets(bus, "eos.retracted");
     socket.send(turnInfo("EagerEndOfTurn", { transcript: "book a room", end_of_turn_confidence: 0.55 }));
-    await waitFor(eagers);
+    await waitUntil(() => eagers.length >= 1);
     socket.send(turnInfo("TurnResumed"));
-    await waitFor(retractions);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    await waitUntil(() => retractions.length >= 1);
+    await stop();
 
     expect(eagers).toEqual([expect.objectContaining({ contextId: "turn-1", text: "book a room" })]);
     expect(retractions).toEqual([expect.objectContaining({ contextId: "turn-1" })]);
   });
 
   it("emits vad.speech_started on StartOfTurn (Flux owns barge-in signalling)", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local);
-
-    const speechStarts: unknown[] = [];
-    bus.on("vad.speech_started", (pkt) => {
-      speechStarts.push(pkt);
-    });
-
-    const socket = local.sockets[0]!;
+    const { bus, socket, stop } = await startFlux();
+    const speechStarts = collectPackets(bus, "vad.speech_started");
     socket.send(turnInfo("StartOfTurn", { transcript: "hello" }));
-    await waitFor(speechStarts);
+    await waitUntil(() => speechStarts.length >= 1);
+    await stop();
 
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    expect(speechStarts.length).toBe(1);
+    expect(speechStarts).toHaveLength(1);
   });
 
   it("emits usage.recorded with stage stt and audioSeconds on EndOfTurn", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local);
-
-    const usage: UsageRecordedPacket[] = [];
-    bus.on("usage.recorded", (pkt) => {
-      usage.push(pkt as UsageRecordedPacket);
-    });
-
-    const socket = local.sockets[0]!;
+    const { bus, socket, stop } = await startFlux();
+    const usage = collectPackets(bus, "usage.recorded");
     socket.send(
-      turnInfo("EndOfTurn", {
-        transcript: "hello flux",
-        words: [{ word: "hello", confidence: 0.9 }],
-      }),
+      turnInfo("EndOfTurn", { transcript: "hello flux", words: [{ word: "hello", confidence: 0.9 }] }),
     );
-    await waitFor(usage);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    await waitUntil(() => usage.length >= 1);
+    await stop();
 
     expect(usage).toEqual([
       expect.objectContaining({
@@ -299,57 +183,5 @@ describe("DeepgramFluxSTTPlugin", () => {
         audioSeconds: 0.01,
       }),
     ]);
-  });
-
-  it("defaults encoding=linear16 and allows encoding override", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local, {
-      encoding: "mulaw",
-      sample_rate: 8000,
-    });
-    expect(plugin.audioCapabilities).toEqual({
-      supportedInputFormats: [{ encoding: "mulaw", sampleRateHz: 8000, channels: 1 }],
-    });
-
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    expect(local.connectionUrls[0]!).toContain("encoding=mulaw");
-  });
-
-  it("merges query_params into the Flux listen URL", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local, {
-      query_params: {
-        profanity_filter: true,
-        tag: "flux-prod",
-      },
-    });
-
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    const url = local.connectionUrls[0]!;
-    expect(url).toContain("encoding=linear16");
-    expect(url).toContain("eot_threshold=0.7");
-    expect(url).toContain("profanity_filter=true");
-    expect(url).toContain("tag=flux-prod");
-  });
-
-  it("forwards language_hint as a repeatable query param", async () => {
-    const local = await createLocalServer();
-    const { bus, plugin, started } = await startPlugin(local, {
-      language_hint: ["en", "es"],
-    });
-
-    await plugin.close();
-    bus.stop();
-    await started;
-
-    const url = local.connectionUrls[0]!;
-    expect(url).toContain("language_hint=en");
-    expect(url).toContain("language_hint=es");
   });
 });

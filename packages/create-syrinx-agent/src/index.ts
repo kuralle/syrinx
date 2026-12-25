@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Bin entry point. The shebang is injected by the esbuild banner at build
-// time (see scripts/build.mjs) so the raw TypeScript source stays a plain
-// module (mirrors packages/cli/src/index.ts).
-
 import { main } from "./cli.js";
 
 main(process.argv.slice(2))

@@ -1,13 +1,21 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ProviderCircuitBreaker, type CircuitState } from "./circuit-breaker.js";
 import type { FailoverCandidate } from "./failover-candidate.js";
-import { DuplexFailoverPool, SttFailoverPool, TtsFailoverPool } from "./failover-pool.js";
+import {
+  DuplexFailoverPool,
+  SttFailoverPool,
+  TtsFailoverPool,
+  type SttFailoverPoolOptions,
+  type TtsFailoverPoolOptions,
+} from "./failover-pool.js";
 import * as make from "./packet-factories.js";
 import { ErrorCategory, type AudioFormat, type VoiceErrorPacket, type VoicePacket } from "./packets.js";
 import { PipelineBusImpl, Route, type PipelineBus } from "./pipeline-bus.js";
 import type { PluginConfig, SttReconfigurePartial, VoicePlugin } from "./plugin-contract.js";
 import type { Scheduler } from "./scheduler.js";
 import { VoiceAgentSession } from "./voice-agent-session.js";
+import { pushPacket } from "./testing.js";
+import { settle } from "./test-helpers.js";
 
 class FakeScheduler implements Scheduler {
   private nowMs = 0;
@@ -70,7 +78,7 @@ class FakeProvider implements VoicePlugin {
     this.closed = true;
   }
 
-  fail(kind: string, contextId: string, category = ErrorCategory.NetworkTimeout, isRecoverable = false): void {
+  fail(kind: string, contextId: string, category = ErrorCategory.NetworkTimeout, isRecoverable = false): Promise<void> {
     this.bus.push(Route.Critical, {
       kind,
       contextId,
@@ -80,24 +88,19 @@ class FakeProvider implements VoicePlugin {
       cause: new Error(`${category} from provider`),
       isRecoverable,
     } as VoiceErrorPacket);
+    return settle();
   }
 
   audio(contextId: string, samples = 160): void {
-    this.bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId,
-      timestampMs: 0,
-      audio: new Uint8Array(samples * 2),
-      sampleRateHz: 16_000,
-    });
+    pushPacket(this.bus, "tts.audio", contextId, { audio: new Uint8Array(samples * 2), sampleRateHz: 16_000 }, 0);
   }
 
   end(contextId: string): void {
-    this.bus.push(Route.Main, { kind: "tts.end", contextId, timestampMs: 0 });
+    pushPacket(this.bus, "tts.end", contextId, {}, 0);
   }
 
   result(contextId: string, text: string, isTurnFinal = false): void {
-    this.bus.push(Route.Main, { kind: "stt.result", contextId, timestampMs: 0, text, confidence: 1, isTurnFinal });
+    pushPacket(this.bus, "stt.result", contextId, { text, confidence: 1, isTurnFinal }, 0);
   }
 }
 
@@ -108,8 +111,6 @@ const candidate = (id: string, plugin: FakeProvider | (() => FakeProvider), conf
   createPlugin: typeof plugin === "function" ? plugin : () => plugin,
   ...(config ? { config } : {}),
 });
-
-const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 const running: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -136,11 +137,25 @@ async function open(pool: VoicePlugin, config: PluginConfig = {}) {
     },
     say: (contextId: string, text: string) => bus.push(Route.Main, make.ttsText(contextId, 0, text)),
     done: (contextId: string) => bus.push(Route.Main, make.ttsDone(contextId, 0, "")),
+    interrupt: (contextId: string) => bus.push(Route.Critical, make.interruptTts(contextId, 0)),
+  };
+}
+
+type PoolOptions = SttFailoverPoolOptions & TtsFailoverPoolOptions;
+
+function pairOpener<Pool extends VoicePlugin>(Pool: new (options: PoolOptions) => Pool, create: () => FakeProvider) {
+  return async (options: Omit<PoolOptions, "candidates"> = {}) => {
+    const [primary, backup] = [create(), create()];
+    const candidates = [candidate("a", primary), candidate("b", backup)];
+    const pool = new Pool({ ...options, candidates });
+    return { primary, backup, pool, call: await open(pool) };
   };
 }
 
 const frameIds = (provider: FakeProvider): unknown[] =>
   provider.received.map((packet) => (packet.kind === "stt.audio" ? (packet["audio"] as Uint8Array)[0] : packet.kind));
+const texts = (packets: Packet[]): unknown[] => packets.map((packet) => packet["text"]);
+const contexts = (packets: Packet[]): string[] => packets.map((packet) => packet.contextId);
 const spoken = (provider: FakeProvider): unknown[] =>
   provider.received.map((packet) => (packet.kind === "tts.text" ? packet["text"] : packet.kind));
 
@@ -205,58 +220,50 @@ describe("ProviderCircuitBreaker", () => {
 
 describe("SttFailoverPool", () => {
   const ears = (failOpen?: Error): FakeProvider => new FakeProvider(["stt.audio", "stt.finalize"], failOpen);
+  const openStt = pairOpener(SttFailoverPool, ears);
 
   it("replays the turn to the backup in order and hides the failure", async () => {
-    const [primary, backup] = [ears(), ears()];
-    const call = await open(new SttFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
+    const { primary, backup, call } = await openStt();
     call.hear("t1", 1, 2, 3);
     call.bus.push(Route.Main, make.finalizeStt("t1", 0));
     primary.fail("stt.error", "t1");
     call.hear("t1", 4);
-    await settled();
+    await settle();
     call.hear("t1", 5);
 
     expect(frameIds(primary)).toEqual([1, 2, 3, "stt.finalize"]);
     expect(frameIds(backup)).toEqual([1, 2, 3, "stt.finalize", 4, 5]);
     expect(primary.closed).toBe(true);
     backup.result("t1", "hello there", true);
-    expect(call.of("stt.result").map((packet) => packet["text"])).toEqual(["hello there"]);
+    expect(texts(call.of("stt.result"))).toEqual(["hello there"]);
     expect(call.of("stt.error")).toEqual([]);
     expect(call.switches("stt")).toEqual(["a->b"]);
   });
 
   it("keeps the replayed bytes intact when the caller reuses its buffer", async () => {
-    const [primary, backup] = [ears(), ears()];
-    const call = await open(new SttFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
+    const { primary, backup, call } = await openStt();
     const shared = new Uint8Array([1, 0]);
     call.bus.push(Route.Media, make.sttAudio("t1", 0, shared));
     shared[0] = 9;
-    primary.fail("stt.error", "t1");
-    await settled();
+    await primary.fail("stt.error", "t1");
     expect(frameIds(backup)).toEqual([1]);
   });
 
   it("replays only the turn in progress", async () => {
-    const [primary, backup] = [ears(), ears()];
-    const call = await open(new SttFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
+    const { primary, backup, call } = await openStt();
     call.hear("t1", 1, 2);
     primary.result("t1", "done", true);
     call.hear("t2", 3);
-    call.bus.push(Route.Main, { kind: "turn.change", contextId: "t2", previousContextId: "t1", reason: "x", timestampMs: 0 });
-    await settled();
-    primary.fail("stt.error", "t2");
-    await settled();
+    pushPacket(call.bus, "turn.change", "t2", { previousContextId: "t1", reason: "x" }, 0);
+    await settle();
+    await primary.fail("stt.error", "t2");
     expect(frameIds(backup)).toEqual([3]);
   });
 
   it("bounds the replay and reports what it lost", async () => {
-    const [primary, backup] = [ears(), ears()];
-    const call = await open(
-      new SttFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)], replayBufferFrames: 2 }),
-    );
+    const { primary, backup, call } = await openStt({ replayBufferFrames: 2 });
     call.hear("t1", 1, 2, 3, 4, 5);
-    primary.fail("stt.error", "t1");
-    await settled();
+    await primary.fail("stt.error", "t1");
     expect(frameIds(backup)).toEqual([4, 5]);
     expect(call.of("metric.conversation").map(({ name, value }) => [name, value])).toContainEqual([
       "failover.stt.replay_truncated_frames",
@@ -265,20 +272,16 @@ describe("SttFailoverPool", () => {
   });
 
   it("does not repeat words the failed provider already delivered", async () => {
-    const [primary, backup] = [ears(), ears()];
-    const call = await open(new SttFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
+    const { primary, backup, call } = await openStt();
     call.hear("t1", 1, 2);
     primary.result("t1", "Book a table for two,");
-    primary.fail("stt.error", "t1");
-    await settled();
+    await primary.fail("stt.error", "t1");
     backup.result("t1", "a table");
     backup.result("t1", "for two tomorrow night");
     backup.bus.push(Route.Main, make.eosTurnComplete("t1", 0, "a table for two tomorrow night", []));
 
-    expect(call.of("stt.result").map((packet) => packet["text"])).toEqual(["Book a table for two,", "tomorrow night"]);
-    expect(call.of("eos.turn_complete").map((packet) => packet["text"])).toEqual([
-      "Book a table for two, tomorrow night",
-    ]);
+    expect(texts(call.of("stt.result"))).toEqual(["Book a table for two,", "tomorrow night"]);
+    expect(texts(call.of("eos.turn_complete"))).toEqual(["Book a table for two, tomorrow night"]);
   });
 
   it("surfaces the error once every candidate is down, then recovers on the next turn", async () => {
@@ -286,33 +289,26 @@ describe("SttFailoverPool", () => {
     const revived = ears();
     const primaries = [ears(), revived];
     const breaker = new ProviderCircuitBreaker({ now: () => now, cooldownMs: 1_000, failureThreshold: 1 });
-    const pool = new SttFailoverPool({
-      candidates: [
-        candidate("a", () => primaries.shift()!),
-        candidate("b", () => ears(new Error("ECONNREFUSED"))),
-      ],
-      breaker,
-    });
+    const down = candidate("b", () => ears(new Error("ECONNREFUSED")));
     const first = primaries[0]!;
-    const call = await open(pool);
+    const call = await open(
+      new SttFailoverPool({ candidates: [candidate("a", () => primaries.shift()!), down], breaker }),
+    );
     call.hear("t1", 1);
-    first.fail("stt.error", "t1");
-    await settled();
+    await first.fail("stt.error", "t1");
     expect(call.of("stt.error")).toHaveLength(1);
     expect(call.of("stt.error")[0]).toMatchObject({ contextId: "t1", category: "network_timeout" });
 
     now = 1_000;
     call.hear("t2", 2);
-    await settled();
+    await settle();
     revived.result("t2", "back", true);
-    expect(call.of("stt.result").map((packet) => packet["text"])).toEqual(["back"]);
+    expect(texts(call.of("stt.result"))).toEqual(["back"]);
   });
 
   it("forwards invalid input without changing provider", async () => {
-    const [primary, backup] = [ears(), ears()];
-    const call = await open(new SttFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
-    primary.fail("stt.error", "t1", ErrorCategory.InvalidInput);
-    await settled();
+    const { primary, backup, call } = await openStt();
+    await primary.fail("stt.error", "t1", ErrorCategory.InvalidInput);
     expect(call.of("stt.error")).toHaveLength(1);
     expect(primary.closed).toBe(false);
   });
@@ -340,8 +336,7 @@ describe("SttFailoverPool", () => {
     const call = await open(pool);
     expect(pool.audioCapabilities?.supportedInputFormats).toEqual([mulaw]);
     call.bus.push(Route.Media, make.sttAudio("t1", 0, new Uint8Array(160).fill(0xff), "mulaw"));
-    primary.fail("stt.error", "t1");
-    await settled();
+    await primary.fail("stt.error", "t1");
     expect(pool.audioCapabilities?.supportedInputFormats).toEqual([pcm]);
     expect(backup.received[0]!["encoding"] ?? "pcm_s16le").toBe("pcm_s16le");
     expect((backup.received[0]!["audio"] as Uint8Array).byteLength).toBeGreaterThan(400);
@@ -363,8 +358,7 @@ describe("SttFailoverPool", () => {
     });
     const call = await open(pool, { ...pool.endpointingCapability?.disableConfig });
     pool.sttReconfigure!.reconfigure({ keyterms: ["Syrinx"] });
-    providers[0]!.fail("stt.error", "t1");
-    await settled();
+    await providers[0]!.fail("stt.error", "t1");
     expect(call.switches("stt")).toEqual(["a->b"]);
     expect(providers[0]!.config).toMatchObject({ api_key: "ka", a_eos: false });
     expect(providers[1]!.config).toMatchObject({ api_key: "kb", b_eos: false });
@@ -374,18 +368,15 @@ describe("SttFailoverPool", () => {
   it("keeps a live session open through a fatal provider error", async () => {
     const [primary, backup] = [ears(), ears()];
     const session = new VoiceAgentSession({ plugins: {} });
-    session.registerPlugin(
-      "stt",
-      new SttFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }),
-    );
+    session.registerPlugin("stt", new SttFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
     const heard: string[] = [];
     session.on("user_input_final", ({ text }) => heard.push(text));
     await session.start();
     try {
       primary.fail("stt.error", "t1", ErrorCategory.Authentication);
-      await settled();
+      await settle();
       backup.result("t1", "still here", true);
-      await settled();
+      await settle();
       expect(heard).toEqual(["still here"]);
     } finally {
       await session.close();
@@ -395,16 +386,16 @@ describe("SttFailoverPool", () => {
 
 describe("TtsFailoverPool", () => {
   const voice = (failOpen?: Error): FakeProvider => new FakeProvider(["tts.text", "tts.done"], failOpen);
+  const openTts = pairOpener(TtsFailoverPool, voice);
 
   it("speaks the whole utterance on the backup when the primary fails before audio", async () => {
-    const [primary, backup] = [voice(), voice()];
-    const call = await open(new TtsFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
+    const { primary, backup, call } = await openTts();
     call.say("t1", "Hello ");
     call.say("t1", "world.");
-    await settled();
+    await settle();
     primary.fail("tts.error", "t1");
     call.done("t1");
-    await settled();
+    await settle();
     expect(spoken(backup)).toEqual(["Hello ", "world.", "tts.done"]);
     backup.audio("t1");
     backup.end("t1");
@@ -416,111 +407,86 @@ describe("TtsFailoverPool", () => {
 
   it("fails over when the first byte is late, and not when it is on time", async () => {
     const scheduler = new FakeScheduler();
-    const [primary, backup] = [voice(), voice()];
-    const call = await open(
-      new TtsFailoverPool({
-        candidates: [candidate("a", primary), candidate("b", backup)],
-        firstByteTimeoutMs: 400,
-        scheduler,
-      }),
-    );
+    const { primary, backup, call } = await openTts({ firstByteTimeoutMs: 400, scheduler });
     call.say("t1", "On time.");
-    await settled();
+    await settle();
     scheduler.advance(399);
     primary.audio("t1");
     scheduler.advance(400);
     primary.end("t1");
     call.say("t2", "Late.");
     call.done("t2");
-    await settled();
+    await settle();
     expect(call.switches("tts")).toEqual([]);
 
     scheduler.advance(400);
-    await settled();
+    await settle();
     primary.audio("t2");
     expect(spoken(backup)).toEqual(["Late.", "tts.done"]);
-    expect(call.of("tts.audio").map((packet) => packet.contextId)).toEqual(["t1"]);
+    expect(contexts(call.of("tts.audio"))).toEqual(["t1"]);
     expect(call.of("tts.error")).toEqual([]);
   });
 
   it("does not time out a turn the caller interrupted", async () => {
     const scheduler = new FakeScheduler();
-    const primary = voice();
-    const call = await open(
-      new TtsFailoverPool({
-        candidates: [candidate("a", primary), candidate("b", voice())],
-        firstByteTimeoutMs: 400,
-        scheduler,
-      }),
-    );
+    const { call } = await openTts({ firstByteTimeoutMs: 400, scheduler });
     call.say("t1", "Never mind.");
-    await settled();
-    call.bus.push(Route.Critical, make.interruptTts("t1", 0));
-    await settled();
+    await settle();
+    call.interrupt("t1");
+    await settle();
     scheduler.advance(1_000);
-    await settled();
+    await settle();
     expect(call.switches("tts")).toEqual([]);
   });
 
   it("never repeats a sentence already being heard, and gives the next turn to the backup", async () => {
-    const [primary, backup] = [voice(), voice()];
-    const call = await open(new TtsFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
+    const { primary, backup, call } = await openTts();
     call.say("t1", "Partly heard.");
-    await settled();
+    await settle();
     primary.audio("t1");
     primary.fail("tts.error", "t1");
     call.say("t1", " Tail.");
     call.say("t2", "Next.");
-    await settled();
+    await settle();
     expect(spoken(backup)).toEqual(["Next."]);
     expect(call.of("tts.error")).toMatchObject([{ contextId: "t1", isRecoverable: true }]);
-    expect(call.of("tts.end").map((packet) => packet.contextId)).toEqual(["t1"]);
+    expect(contexts(call.of("tts.end"))).toEqual(["t1"]);
   });
 
   it("surfaces the error when no candidate is left", async () => {
-    const [primary, backup] = [voice(), voice()];
-    const call = await open(new TtsFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
+    const { primary, backup, call } = await openTts();
     call.say("t1", "Hi.");
-    await settled();
-    primary.fail("tts.error", "t1", ErrorCategory.Authentication);
-    await settled();
-    backup.fail("tts.error", "t1", ErrorCategory.Authentication);
-    await settled();
+    await settle();
+    await primary.fail("tts.error", "t1", ErrorCategory.Authentication);
+    await backup.fail("tts.error", "t1", ErrorCategory.Authentication);
     expect(call.of("tts.error")).toMatchObject([{ contextId: "t1", category: "authentication", isRecoverable: false }]);
   });
 
   it("does not resume a reply the caller interrupted while the backup was catching up", async () => {
     let resume = (): void => undefined;
-    const primary = voice();
-    const slow = voice();
+    const { primary, backup: slow, call } = await openTts();
     slow.pace = () => new Promise<void>((resolve) => (resume = resolve));
-    const call = await open(new TtsFailoverPool({ candidates: [candidate("a", primary), candidate("b", slow)] }));
     call.say("t1", "One. ");
     call.say("t1", "Two.");
-    await settled();
-    primary.fail("tts.error", "t1");
-    await settled();
-    call.bus.push(Route.Critical, make.interruptTts("t1", 0));
-    await settled();
+    await settle();
+    await primary.fail("tts.error", "t1");
+    call.interrupt("t1");
+    await settle();
     resume();
-    await settled();
+    await settle();
     expect(spoken(slow)).toEqual(["One. "]);
   });
 
   it("moves on when the backup dies during the replay", async () => {
-    const third = voice();
-    const primary = voice();
+    const [primary, third] = [voice(), voice()];
     const flaky = new FakeProvider(["tts.text"], undefined, (_packet, provider) => provider.fail("tts.error", "t1"));
     const call = await open(
-      new TtsFailoverPool({
-        candidates: [candidate("a", primary), candidate("b", flaky), candidate("c", third)],
-      }),
+      new TtsFailoverPool({ candidates: [candidate("a", primary), candidate("b", flaky), candidate("c", third)] }),
     );
     call.say("t1", "One. ");
     call.say("t1", "Two.");
-    await settled();
-    primary.fail("tts.error", "t1");
-    await settled();
+    await settle();
+    await primary.fail("tts.error", "t1");
     expect(spoken(third)).toEqual(["One. ", "Two."]);
     expect(call.switches("tts")).toEqual(["a->b", "b->c"]);
   });
@@ -533,8 +499,9 @@ describe("DuplexFailoverPool", () => {
       provider.audio(packet.contextId, 1_600);
       provider.end(packet.contextId);
     });
+  const openDuplex = pairOpener(DuplexFailoverPool, duplex);
   const type = (bus: PipelineBus, contextId: string, text: string): void =>
-    bus.push(Route.Main, { kind: "user.text_received", contextId, timestampMs: 0, text });
+    pushPacket(bus, "user.text_received", contextId, { text }, 0);
 
   it("opens on the backup when the primary cannot connect", async () => {
     const backup = duplex();
@@ -542,23 +509,17 @@ describe("DuplexFailoverPool", () => {
       new DuplexFailoverPool({ candidates: [candidate("a", duplex(new Error("503"))), candidate("b", backup)] }),
     );
     type(call.bus, "t1", "hi");
-    await settled();
+    await settle();
     expect(call.of("tts.audio")).toHaveLength(1);
   });
 
   it("answers the next turn on the backup after an idle failure, losing no input meanwhile", async () => {
-    const [primary, backup] = [duplex(), duplex()];
-    const call = await open(new DuplexFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)] }));
+    const { primary, backup, call } = await openDuplex();
     primary.fail("llm.error", "");
-    call.bus.push(Route.Media, {
-      kind: "user.audio_received",
-      contextId: "t1",
-      timestampMs: 0,
-      audio: new Uint8Array([7, 0]),
-    });
-    await settled();
+    pushPacket(call.bus, "user.audio_received", "t1", { audio: new Uint8Array([7, 0]) }, 0);
+    await settle();
     type(call.bus, "t1", "hello?");
-    await settled();
+    await settle();
     expect(backup.received.map((packet) => packet.kind)).toEqual(["user.audio_received", "user.text_received"]);
     expect(call.of("tts.audio")).toHaveLength(1);
     expect(call.of("llm.error")).toEqual([]);
@@ -567,30 +528,21 @@ describe("DuplexFailoverPool", () => {
 
   it.each(["playout ends", "caller interrupts"])("lets audible speech finish before switching: %s", async (how) => {
     const scheduler = new FakeScheduler();
-    const [primary, backup] = [duplex(), duplex()];
-    const call = await open(
-      new DuplexFailoverPool({ candidates: [candidate("a", primary), candidate("b", backup)], scheduler }),
-    );
+    const { primary, call } = await openDuplex({ scheduler });
     primary.audio("t1", 16_000);
-    primary.fail("llm.error", "t1");
-    await settled();
+    await primary.fail("llm.error", "t1");
     expect(call.switches("duplex")).toEqual([]);
     expect(call.of("llm.error")).toEqual([]);
-    expect(call.of("tts.end").map((packet) => packet.contextId)).toEqual(["t1"]);
+    expect(contexts(call.of("tts.end"))).toEqual(["t1"]);
 
     if (how === "playout ends") scheduler.advance(1_000);
-    else call.bus.push(Route.Critical, make.interruptTts("t1", 0));
-    await settled();
+    else call.interrupt("t1");
+    await settle();
     expect(call.switches("duplex")).toEqual(["a->b"]);
   });
 
   it("closes cleanly while waiting for playout", async () => {
-    const primary = duplex();
-    const pool = new DuplexFailoverPool({
-      candidates: [candidate("a", primary), candidate("b", duplex())],
-      scheduler: new FakeScheduler(),
-    });
-    const call = await open(pool);
+    const { primary, pool, call } = await openDuplex({ scheduler: new FakeScheduler() });
     primary.audio("t1", 16_000);
     primary.fail("llm.error", "t1");
     await pool.close();

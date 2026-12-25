@@ -4,9 +4,6 @@ import { isStalled, type AgentStateSnapshot, type AgentState } from "@kuralle-sy
 
 import { cn } from "@/lib/utils";
 
-// Plain language, never packet names — the reader does not know what
-// `eos.turn_complete` is. "deciding you're done" is the endpointing window, and
-// naming it is what makes a premature cut-off legible rather than mysterious.
 const LABEL: Record<AgentState, string> = {
   idle: "Idle",
   listening: "Listening to you",
@@ -26,8 +23,6 @@ const TONE: Record<AgentState, string> = {
 };
 
 export function AgentStateBadge({ snapshot }: { snapshot: AgentStateSnapshot }): React.JSX.Element {
-  // The badge must age even when no message arrives — a stuck state is exactly
-  // the case where the stream has gone quiet, so re-render on a timer.
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
     const id = window.setInterval(() => setNow(performance.now()), 500);

@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Labeled utterances for latency-filler connective selection tests.
-
 export interface LatencyFillerFixture {
   readonly id: string;
   readonly userText: string;

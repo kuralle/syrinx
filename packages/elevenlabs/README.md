@@ -70,13 +70,8 @@ Flash/Turbo TTS $50/1M characters, Multilingual TTS $100/1M characters.
 
 Live-verified end-to-end (TTS audio + usage, STT transcript + usage).
 
-## Live smoke
+## Live check
 
-From `examples/02-hello-voice-headless` (requires `ELEVENLABS_API_KEY`; optional `EL_VOICE_ID`):
+Export an agent that uses this plugin and run `syrinx turn --in fixture.wav --agent ./agent.ts`.
+It needs `ELEVENLABS_API_KEY`.
 
-```bash
-pnpm -C examples/02-hello-voice-headless exec tsx scripts/spike-elevenlabs.ts
-```
-
-Exercises both TTS (multi-context WS) and STT (Scribe v2 realtime WS) against the live API,
-including `usage.recorded` on both stages.

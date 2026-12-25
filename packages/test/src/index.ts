@@ -1,18 +1,6 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Test Fakes
-//
-// Fake implementations of VoicePlugin for testing the kernel without
-// real provider connections. Each fake pushes scripted output into the bus.
-
 import { Route, type PipelineBus, type VoicePlugin, type PluginConfig } from "@kuralle-syrinx/core";
 
-// =============================================================================
-// Fake STT
-// =============================================================================
-
 export interface FakeSTTConfig extends PluginConfig {
-  /** Scripted events to emit in order. */
   scriptedEvents: Array<
     | { kind: "interim"; text: string }
     | { kind: "final"; text: string; confidence: number; ts: number }
@@ -28,7 +16,6 @@ export class FakeSTT implements VoicePlugin {
     this.config = config as FakeSTTConfig;
   }
 
-  /** Emit scripted events into the bus. Call after audio injection. */
   async emitScripted(contextId: string): Promise<void> {
     if (!this.bus || !this.config) return;
     for (const event of this.config.scriptedEvents) {
@@ -64,12 +51,7 @@ export class FakeSTT implements VoicePlugin {
   }
 }
 
-// =============================================================================
-// Fake TTS
-// =============================================================================
-
 export interface FakeTTSConfig extends PluginConfig {
-  /** Scripted audio batches. Each batch is emitted when tts.text arrives. */
   scriptedAudioBatches: Array<{
     frame: { data: Int16Array; sampleRateHz: number; durationMs: number };
     final: boolean;
@@ -85,7 +67,6 @@ export class FakeTTS implements VoicePlugin {
     this.bus = bus;
     this.config = config as FakeTTSConfig;
 
-    // Listen for TTS text
     bus.on("tts.text", (pkt: unknown) => {
       this.emitNextBatch((pkt as { contextId?: string }).contextId ?? "");
     });
@@ -125,15 +106,7 @@ export class FakeTTS implements VoicePlugin {
   }
 }
 
-// =============================================================================
-// Fake VAD
-// =============================================================================
-
 export interface FakeVADConfig extends PluginConfig {
-  /**
-   * Array of speech probabilities, one per 20ms audio frame.
-   * Value >= 0.5 → speech, < 0.5 → silence.
-   */
   scriptedSpeechProbabilities: number[];
 }
 
@@ -148,7 +121,6 @@ export class FakeVAD implements VoicePlugin {
     this.config = config as FakeVADConfig;
   }
 
-  /** Process one frame and emit VAD events based on scripted probability. */
   processFrame(contextId: string): void {
     if (!this.bus || !this.config) return;
     const probs = this.config.scriptedSpeechProbabilities;
@@ -195,12 +167,7 @@ export class FakeVAD implements VoicePlugin {
   }
 }
 
-// =============================================================================
-// Fake Bridge (LLM)
-// =============================================================================
-
 export interface FakeBridgeConfig extends PluginConfig {
-  /** Scripted LLM events in order. */
   scriptedEvents: Array<
     | { kind: "text"; delta: string }
     | { kind: "tool_call"; id: string; name: string; args: Record<string, unknown> }
@@ -217,7 +184,6 @@ export class FakeBridge implements VoicePlugin {
     this.bus = bus;
     this.config = config as FakeBridgeConfig;
 
-    // Listen for EOS turn completions
     bus.on("eos.turn_complete", (pkt: unknown) => {
       const eos = pkt as { contextId: string };
       this.emitScripted(eos.contextId);

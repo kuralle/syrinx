@@ -1,1018 +1,371 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  PipelineBusImpl,
-  Route,
-  type EndOfSpeechPacket,
-  type InterimEndOfSpeechPacket,
-} from "@kuralle-syrinx/core";
+import { describe, expect, it } from "vitest";
+import { PipelineBusImpl } from "@kuralle-syrinx/core";
 import { pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
+import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
 import { PipecatEOSPlugin, type SmartTurnPredictor } from "./index.js";
 
-class PredictableSmartTurn implements SmartTurnPredictor {
-  readonly audioInputs: Float32Array[] = [];
+const TURN = "turn-1";
+const FRAME_10_MS = pcm16SamplesToBytes(new Int16Array(160));
 
-  constructor(private readonly predictions: number[] = [1]) {}
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  async initialize(): Promise<void> {
-  }
-
-  async predict(audio: Float32Array): Promise<number> {
-    this.audioInputs.push(audio);
-    return this.predictions.shift() ?? 1;
-  }
-
-  async close(): Promise<void> {
-  }
+async function openEos(predictions: number[], config: Record<string, unknown>) {
+  const audioInputs: Float32Array[] = [];
+  const predictor: SmartTurnPredictor = {
+    initialize: async () => {},
+    predict: async (audio) => {
+      audioInputs.push(audio);
+      return predictions.shift() ?? 1;
+    },
+    close: async () => {},
+  };
+  const bus = new PipelineBusImpl();
+  const started = bus.start();
+  const plugin = new PipecatEOSPlugin(predictor);
+  const completions = collectPackets(bus, "eos.turn_complete");
+  const finalizeRequests = collectPackets(bus, "stt.finalize");
+  const interims = collectPackets(bus, "eos.interim");
+  await plugin.initialize(bus, config);
+  return {
+    audioInputs,
+    completions,
+    interims,
+    finalized: () => finalizeRequests.map((packet) => packet.contextId),
+    speechStarted: () => pushPacket(bus, "vad.speech_started", TURN, { confidence: 0.9 }),
+    speechEnded: () => pushPacket(bus, "vad.speech_ended", TURN),
+    audio: (audio: Uint8Array = FRAME_10_MS) => pushPacket(bus, "vad.audio", TURN, { audio }),
+    interim: (text: string) => pushPacket(bus, "stt.interim", TURN, { text }),
+    final: (text: string) => pushPacket(bus, "stt.result", TURN, { text, confidence: 0.95, language: "en-US" }),
+    ttsAudio: (audio: Uint8Array) => pushPacket(bus, "tts.audio", TURN, { audio, sampleRateHz: 16000 }),
+    ttsEnd: () => pushPacket(bus, "tts.end", TURN),
+    close: async () => {
+      await plugin.close();
+      bus.stop();
+      await started;
+    },
+  };
 }
 
-function startBus(bus: PipelineBusImpl): Promise<void> {
-  return bus.start();
-}
+const completed = (text: string) => [
+  expect.objectContaining({ kind: "eos.turn_complete", contextId: TURN, text }),
+];
 
 describe("PipecatEOSPlugin", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("emits interim EOS packets from interim transcripts", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn());
-    const interims: InterimEndOfSpeechPacket[] = [];
-    bus.on("eos.interim", (pkt) => {
-      interims.push(pkt as InterimEndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {});
-    bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "hello",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    expect(interims).toEqual([
-      expect.objectContaining({
-        kind: "eos.interim",
-        contextId: "turn-1",
-        text: "hello",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    const t = await openEos([], {});
+    t.interim("hello");
+    await pause(10);
+    expect(t.interims).toEqual([expect.objectContaining({ kind: "eos.interim", contextId: TURN, text: "hello" })]);
+    await t.close();
   });
 
   it("finalizes after VAD stop and final STT result", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    const finalizeRequests: string[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-    bus.on("stt.finalize", (pkt) => {
-      finalizeRequests.push(pkt.contextId);
-    });
+    const t = await openEos([0.9], { finalize_delay_ms: 5, max_delay_ms: 50 });
+    t.speechStarted();
+    t.final("hello world");
+    t.speechEnded();
+    await pause(30);
 
-    await plugin.initialize(bus, { finalize_delay_ms: 5, max_delay_ms: 50 });
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "hello world",
-      confidence: 0.95,
-      language: "en-US",
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        kind: "eos.turn_complete",
-        contextId: "turn-1",
-        text: "hello world",
-        transcripts: [
-          expect.objectContaining({
-            kind: "stt.result",
-            text: "hello world",
-          }),
-        ],
-      }),
+    expect(t.completions).toEqual(completed("hello world"));
+    expect(t.completions[0]!.transcripts).toEqual([
+      expect.objectContaining({ kind: "stt.result", text: "hello world" }),
     ]);
-    expect(finalizeRequests).toEqual(["turn-1"]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(t.finalized()).toEqual([TURN]);
+    await t.close();
   });
 
   it("holds a complete semantic endpoint until the turn has enough voiced PCM", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9, 0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {
+    const t = await openEos([0.9, 0.9], {
       finalize_delay_ms: 5,
       incomplete_fallback_ms: 1000,
       max_delay_ms: 0,
       min_speech_ms: 20,
     });
-    const contextId = "turn-min-speech";
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId,
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    bus.push(Route.Media, {
-      kind: "vad.audio",
-      contextId,
-      timestampMs: Date.now(),
-      audio: pcm16SamplesToBytes(new Int16Array(160)),
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId,
-      timestampMs: Date.now(),
-      text: "What are your office hours?",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, { kind: "vad.speech_ended", contextId, timestampMs: Date.now() });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(completions).toEqual([]);
+    t.speechStarted();
+    await pause(0);
+    t.audio();
+    t.final("What are your office hours?");
+    t.speechEnded();
+    await pause(30);
+    expect(t.completions).toEqual([]);
 
-    bus.push(Route.Main, { kind: "vad.speech_started", contextId, timestampMs: Date.now(), confidence: 0.9 });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    bus.push(Route.Media, {
-      kind: "vad.audio",
-      contextId,
-      timestampMs: Date.now(),
-      audio: pcm16SamplesToBytes(new Int16Array(160)),
-    });
-    bus.push(Route.Main, { kind: "vad.speech_ended", contextId, timestampMs: Date.now() });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(completions).toEqual([
-      expect.objectContaining({ contextId, text: "What are your office hours?" }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    t.speechStarted();
+    await pause(0);
+    t.audio();
+    t.speechEnded();
+    await pause(30);
+    expect(t.completions).toEqual(completed("What are your office hours?"));
+    await t.close();
   });
 
   it("releases the lock and processes turn 2 even when the client never sends playout-complete", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9, 0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
+    const t = await openEos([0.9, 0.9], { finalize_delay_ms: 5, max_delay_ms: 50 });
+    t.speechStarted();
+    t.final("hello");
+    t.speechEnded();
+    await pause(30);
+    expect(t.completions).toHaveLength(1);
 
-    await plugin.initialize(bus, { finalize_delay_ms: 5, max_delay_ms: 50 });
-    const ctx = "browser-session";
+    t.ttsAudio(pcm16SamplesToBytes(new Int16Array(320)));
+    t.ttsEnd();
+    await pause(700);
 
-    bus.push(Route.Main, { kind: "vad.speech_started", contextId: ctx, timestampMs: Date.now(), confidence: 0.9 });
-    bus.push(Route.Main, { kind: "stt.result", contextId: ctx, timestampMs: Date.now(), text: "hello", confidence: 0.95, language: "en-US" });
-    bus.push(Route.Main, { kind: "vad.speech_ended", contextId: ctx, timestampMs: Date.now() });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(completions).toHaveLength(1);
+    t.speechStarted();
+    t.final("goodbye");
+    t.speechEnded();
+    await pause(30);
 
-    bus.push(Route.Media, { kind: "tts.audio", contextId: ctx, timestampMs: Date.now(), audio: pcm16SamplesToBytes(new Int16Array(320)), sampleRateHz: 16000 });
-    bus.push(Route.Main, { kind: "tts.end", contextId: ctx, timestampMs: Date.now() });
-
-    await new Promise((resolve) => setTimeout(resolve, 700));
-
-    bus.push(Route.Main, { kind: "vad.speech_started", contextId: ctx, timestampMs: Date.now(), confidence: 0.9 });
-    bus.push(Route.Main, { kind: "stt.result", contextId: ctx, timestampMs: Date.now(), text: "goodbye", confidence: 0.95, language: "en-US" });
-    bus.push(Route.Main, { kind: "vad.speech_ended", contextId: ctx, timestampMs: Date.now() });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    expect(completions).toHaveLength(2);
-    expect(completions[1]?.text).toBe("goodbye");
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(t.completions).toHaveLength(2);
+    expect(t.completions[1]?.text).toBe("goodbye");
+    await t.close();
   });
 
   it("finalizes on max timeout even if VAD stop never arrives", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn());
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, { finalize_delay_ms: 5, max_delay_ms: 10 });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-2",
-      timestampMs: Date.now(),
-      text: "timeout final",
-      confidence: 0.8,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        kind: "eos.turn_complete",
-        contextId: "turn-2",
-        text: "timeout final",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    const t = await openEos([], { finalize_delay_ms: 5, max_delay_ms: 10 });
+    t.final("timeout final");
+    await pause(30);
+    expect(t.completions).toEqual(completed("timeout final"));
+    await t.close();
   });
 
   it("does not max-finalize an early provider final while VAD still reports active speech", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
+    const t = await openEos([0.9], { finalize_delay_ms: 5, max_delay_ms: 10 });
+    t.speechStarted();
+    t.final("first half");
+    await pause(30);
+    expect(t.completions).toEqual([]);
 
-    await plugin.initialize(bus, { finalize_delay_ms: 5, max_delay_ms: 10 });
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-early-final",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-early-final",
-      timestampMs: Date.now(),
-      text: "first half",
-      confidence: 0.9,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(completions).toEqual([]);
-
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-early-final",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        kind: "eos.turn_complete",
-        contextId: "turn-early-final",
-        text: "first half",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    t.speechEnded();
+    await pause(30);
+    expect(t.completions).toEqual(completed("first half"));
+    await t.close();
   });
 
-  it("does not complete a turn for an incomplete smart-turn pause", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.1, 0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
+  it.each([
+    {
+      name: "does not complete a turn for an incomplete smart-turn pause",
+      predictions: [0.1, 0.9],
+      config: { finalize_delay_ms: 5, max_delay_ms: 100 },
+      continuation: "whether the petition is approved.",
+    },
+    {
+      name: "defers semantic mid-thought pauses even when smart turn approves the boundary",
+      predictions: [0.9, 0.9],
+      config: { finalize_delay_ms: 5, semantic_defer_fallback_ms: 100, incomplete_fallback_ms: 100 },
+      continuation: "whether the petition is approved",
+    },
+  ])("$name", async ({ predictions, config, continuation }) => {
+    const t = await openEos(predictions, config);
+    t.final("I need to know");
+    t.speechEnded();
+    await pause(20);
+    expect(t.completions).toEqual([]);
+    expect(t.finalized()).toEqual([]);
 
-    await plugin.initialize(bus, { finalize_delay_ms: 5, max_delay_ms: 100 });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-3",
-      timestampMs: Date.now(),
-      text: "I need to know",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-3",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(completions).toEqual([]);
-
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-3",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-3",
-      timestampMs: Date.now(),
-      text: "whether the petition is approved.",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-3",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        contextId: "turn-3",
-        text: "I need to know whether the petition is approved.",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    t.speechStarted();
+    t.final(continuation);
+    t.speechEnded();
+    await pause(20);
+    expect(t.completions).toEqual(completed(`I need to know ${continuation}`));
+    expect(t.finalized()).toEqual([TURN]);
+    await t.close();
   });
 
-  it("falls back after sustained silence when smart turn predicts an incomplete pause", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.1]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, { finalize_delay_ms: 5, max_delay_ms: 100, incomplete_fallback_ms: 10, semantic_shortcut_delay_ms: 5 });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-4",
-      timestampMs: Date.now(),
+  it.each([
+    {
+      name: "falls back after sustained silence when smart turn predicts an incomplete pause",
+      config: {
+        finalize_delay_ms: 5,
+        max_delay_ms: 100,
+        incomplete_fallback_ms: 10,
+        semantic_shortcut_delay_ms: 5,
+      },
       text: "finished despite low confidence",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-4",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        contextId: "turn-4",
-        text: "finished despite low confidence",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+      waitMs: 30,
+    },
+    {
+      name: "shortcuts complete utterances when smart turn is uncertain",
+      config: { finalize_delay_ms: 100, semantic_shortcut_delay_ms: 5, incomplete_fallback_ms: 100 },
+      text: "What are your office hours?",
+      waitMs: 20,
+    },
+  ])("$name", async ({ config, text, waitMs }) => {
+    const t = await openEos([0.1], config);
+    t.final(text);
+    t.speechEnded();
+    await pause(waitMs);
+    expect(t.completions).toEqual(completed(text));
+    await t.close();
   });
 
   it("requests STT finalization only after smart turn approves the boundary", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const requests: string[] = [];
-    bus.on("stt.finalize", (pkt) => {
-      requests.push(pkt.contextId);
-    });
-
-    await plugin.initialize(bus, { finalize_delay_ms: 5 });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-5",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(requests).toEqual(["turn-5"]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    const t = await openEos([0.9], { finalize_delay_ms: 5 });
+    t.speechEnded();
+    await pause(20);
+    expect(t.finalized()).toEqual([TURN]);
+    await t.close();
   });
 
   it("accumulates odd-byteOffset VAD PCM without constructing an unaligned Int16Array view", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const predictor = new PredictableSmartTurn([0.9]);
-    const plugin = new PipecatEOSPlugin(predictor);
-    const requests: string[] = [];
-    bus.on("stt.finalize", (pkt) => {
-      requests.push(pkt.contextId);
-    });
-
-    await plugin.initialize(bus, { finalize_delay_ms: 5 });
+    const t = await openEos([0.9], { finalize_delay_ms: 5 });
     const bytes = pcm16SamplesToBytes(new Int16Array([0, 32767, -32768, 16384]));
     const backing = new Uint8Array(bytes.byteLength + 1);
     backing.set(bytes, 1);
     const oddOffsetFrame = backing.subarray(1);
     expect(oddOffsetFrame.byteOffset % 2).toBe(1);
 
-    bus.push(Route.Media, {
-      kind: "vad.audio",
-      contextId: "turn-odd-offset",
-      timestampMs: Date.now(),
-      audio: oddOffsetFrame,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-odd-offset",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    t.audio(oddOffsetFrame);
+    t.speechEnded();
+    await pause(20);
 
-    expect(requests).toEqual(["turn-odd-offset"]);
-    expect(predictor.audioInputs).toHaveLength(1);
-    expect(Array.from(predictor.audioInputs[0]!)).toEqual([
-      0,
-      32767 / 32768,
-      -1,
-      0.5,
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
-  });
-
-  it("defers semantic mid-thought pauses even when smart turn approves the boundary", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9, 0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    const finalizeRequests: string[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-    bus.on("stt.finalize", (pkt) => {
-      finalizeRequests.push(pkt.contextId);
-    });
-
-    await plugin.initialize(bus, {
-      finalize_delay_ms: 5,
-      semantic_defer_fallback_ms: 100,
-      incomplete_fallback_ms: 100,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-6",
-      timestampMs: Date.now(),
-      text: "I need to know",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-6",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(completions).toEqual([]);
-    expect(finalizeRequests).toEqual([]);
-
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-6",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-6",
-      timestampMs: Date.now(),
-      text: "whether the petition is approved",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-6",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        contextId: "turn-6",
-        text: "I need to know whether the petition is approved",
-      }),
-    ]);
-    expect(finalizeRequests).toEqual(["turn-6"]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
-  });
-
-  it("shortcuts complete utterances when smart turn is uncertain", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.1]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {
-      finalize_delay_ms: 100,
-      semantic_shortcut_delay_ms: 5,
-      incomplete_fallback_ms: 100,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-7",
-      timestampMs: Date.now(),
-      text: "What are your office hours?",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-7",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        contextId: "turn-7",
-        text: "What are your office hours?",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(t.finalized()).toEqual([TURN]);
+    expect(t.audioInputs.map((input) => Array.from(input))).toEqual([[0, 32767 / 32768, -1, 0.5]]);
+    await t.close();
   });
 
   it("honors semantic shortcut delay when VAD ends before the STT final", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.1]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {
+    const text = "Thanks, that answers everything I needed to know today.";
+    const t = await openEos([0.1], {
       finalize_delay_ms: 250,
       semantic_shortcut_delay_ms: 50,
       incomplete_fallback_ms: 2000,
       max_delay_ms: 0,
     });
+    t.speechStarted();
+    t.interim(text);
+    t.speechEnded();
+    await pause(10);
+    expect(t.completions).toEqual([]);
 
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-vad-first",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.interim",
-      contextId: "turn-vad-first",
-      timestampMs: Date.now(),
-      text: "Thanks, that answers everything I needed to know today.",
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-vad-first",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(completions).toEqual([]);
-
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-vad-first",
-      timestampMs: Date.now(),
-      text: "Thanks, that answers everything I needed to know today.",
-      confidence: 0.95,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(completions).toHaveLength(1);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    t.final(text);
+    await pause(60);
+    expect(t.completions).toHaveLength(1);
+    await t.close();
   });
 
-  it("does not shortcut low-confidence semantic partials before fallback", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.1]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {
-      finalize_delay_ms: 5,
-      semantic_shortcut_delay_ms: 5,
-      incomplete_fallback_ms: 80,
-      max_delay_ms: 0,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-weak-semantic",
-      timestampMs: Date.now(),
+  it.each([
+    {
+      name: "does not shortcut low-confidence semantic partials before fallback",
+      prediction: 0.1,
+      config: { finalize_delay_ms: 5, semantic_shortcut_delay_ms: 5, incomplete_fallback_ms: 80, max_delay_ms: 0 },
       text: "I was wondering if I can still add biology",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-weak-semantic",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(completions).toEqual([]);
+      heldMs: 30,
+      releasedMs: 70,
+    },
+    {
+      name: "finalizes immediately when semantic defer expires still incomplete",
+      prediction: 0.9,
+      config: {
+        finalize_delay_ms: 250,
+        semantic_defer_fallback_ms: 40,
+        incomplete_fallback_ms: 2000,
+        max_delay_ms: 0,
+      },
+      text: "I need to know",
+      heldMs: 10,
+      releasedMs: 35,
+    },
+  ])("$name", async ({ prediction, config, text, heldMs, releasedMs }) => {
+    const t = await openEos([prediction], config);
+    t.final(text);
+    t.speechEnded();
+    await pause(heldMs);
+    expect(t.completions).toEqual([]);
 
-    await new Promise((resolve) => setTimeout(resolve, 70));
-    expect(completions).toHaveLength(1);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    await pause(releasedMs);
+    expect(t.completions).toHaveLength(1);
+    await t.close();
   });
 
   it("suppresses same-context duplicate completions while the assistant is still playing", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9, 0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
+    const question = "Hi. I'm Maya Chen, and I can still add biology one oh one.";
+    const t = await openEos([0.9, 0.9], { finalize_delay_ms: 5, max_delay_ms: 0 });
+    t.speechStarted();
+    t.final(question);
+    t.speechEnded();
+    await pause(20);
+    expect(t.completions).toHaveLength(1);
 
-    await plugin.initialize(bus, { finalize_delay_ms: 5, max_delay_ms: 0 });
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "review-turn",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "review-turn",
-      timestampMs: Date.now(),
-      text: "Hi. I'm Maya Chen, and I can still add biology one oh one.",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "review-turn",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(completions).toHaveLength(1);
-
-    bus.push(Route.Media, {
-      kind: "tts.audio",
-      contextId: "review-turn",
-      timestampMs: Date.now(),
-      audio: new Uint8Array([1, 2, 3, 4]),
-      sampleRateHz: 16000,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "review-turn",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "review-turn",
-      timestampMs: Date.now(),
-      text: "and what form I should submit.",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "review-turn",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        contextId: "review-turn",
-        text: "Hi. I'm Maya Chen, and I can still add biology one oh one.",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
-  });
-
-  it("finalizes immediately when semantic defer expires still incomplete", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {
-      finalize_delay_ms: 250,
-      semantic_defer_fallback_ms: 40,
-      incomplete_fallback_ms: 2000,
-      max_delay_ms: 0,
-    });
-
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-defer",
-      timestampMs: Date.now(),
-      text: "I need to know",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-defer",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(completions).toEqual([]);
-
-    await new Promise((resolve) => setTimeout(resolve, 35));
-    expect(completions).toHaveLength(1);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    t.ttsAudio(new Uint8Array([1, 2, 3, 4]));
+    t.speechStarted();
+    t.final("and what form I should submit.");
+    t.speechEnded();
+    await pause(20);
+    expect(t.completions).toEqual(completed(question));
+    await t.close();
   });
 
   it("does not force-finalize semantic defer while speech is active again", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {
+    const t = await openEos([0.9], {
       finalize_delay_ms: 250,
       semantic_defer_fallback_ms: 30,
       incomplete_fallback_ms: 2000,
       max_delay_ms: 0,
     });
-
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-defer-active",
-      timestampMs: Date.now(),
-      text: "I need to know",
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "vad.speech_ended",
-      contextId: "turn-defer-active",
-      timestampMs: Date.now(),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-defer-active",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(completions).toEqual([]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    t.final("I need to know");
+    t.speechEnded();
+    await pause(10);
+    t.speechStarted();
+    await pause(50);
+    expect(t.completions).toEqual([]);
+    await t.close();
   });
 });
 
 describe("PipecatEOSPlugin — STT-quiet fallback (wedged VAD)", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("completes the turn when transcripts go quiet but VAD never ends the segment", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const turns: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      turns.push(pkt as EndOfSpeechPacket);
-    });
+    const t = await openEos([0.9], { finalize_delay_ms: 5, stt_quiet_fallback_ms: 40, max_delay_ms: 0 });
+    t.speechStarted();
+    t.final("what is the application deadline");
+    await pause(10);
+    expect(t.completions).toHaveLength(0);
 
-    await plugin.initialize(bus, { finalize_delay_ms: 5, stt_quiet_fallback_ms: 40, max_delay_ms: 0 });
-
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-quiet",
-      timestampMs: Date.now(),
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-quiet",
-      timestampMs: Date.now(),
-      text: "what is the application deadline",
-      confidence: 0.99,
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(turns).toHaveLength(0);
-
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    expect(turns).toEqual([
-      expect.objectContaining({
-        kind: "eos.turn_complete",
-        contextId: "turn-quiet",
-        text: "what is the application deadline",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    await pause(120);
+    expect(t.completions).toEqual(completed("what is the application deadline"));
+    await t.close();
   });
 
   it("does not fire the fallback while transcripts keep arriving", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const turns: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      turns.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, { finalize_delay_ms: 5, stt_quiet_fallback_ms: 60, max_delay_ms: 0 });
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-active",
-      timestampMs: Date.now(),
-      confidence: 0.95,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-active",
-      timestampMs: Date.now(),
-      text: "first part",
-      confidence: 0.99,
-    });
+    const t = await openEos([0.9], { finalize_delay_ms: 5, stt_quiet_fallback_ms: 60, max_delay_ms: 0 });
+    t.speechStarted();
+    t.final("first part");
     for (let i = 0; i < 4; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      bus.push(Route.Main, {
-        kind: "stt.interim",
-        contextId: "turn-active",
-        timestampMs: Date.now(),
-        text: `still talking ${String(i)}`,
-      });
+      await pause(30);
+      t.interim(`still talking ${String(i)}`);
     }
-    expect(turns).toHaveLength(0);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(t.completions).toHaveLength(0);
+    await t.close();
   });
 });
 
 describe("PipecatEOSPlugin — absolute turn duration cap", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
+  const CAP_ONLY = { finalize_delay_ms: 5, max_delay_ms: 0, stt_quiet_fallback_ms: 0 };
 
   it("force-finalizes under continuous input with no speech_ended or STT quiet", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {
-      finalize_delay_ms: 5,
-      max_delay_ms: 0,
-      stt_quiet_fallback_ms: 0,
-      max_turn_duration_ms: 80,
-    });
-
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-abs-cap",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-abs-cap",
-      timestampMs: Date.now(),
-      text: "Just want to understand what you can do.",
-      confidence: 0.95,
-      language: "en-US",
-    });
-
+    const t = await openEos([0.9], { ...CAP_ONLY, max_turn_duration_ms: 80 });
+    t.speechStarted();
+    t.final("Just want to understand what you can do.");
     for (let i = 0; i < 4; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      bus.push(Route.Main, {
-        kind: "vad.speech_started",
-        contextId: "turn-abs-cap",
-        timestampMs: Date.now(),
-        confidence: 0.9,
-      });
-      bus.push(Route.Main, {
-        kind: "stt.interim",
-        contextId: "turn-abs-cap",
-        timestampMs: Date.now(),
-        text: `still talking ${String(i)}`,
-      });
-      bus.push(Route.Media, {
-        kind: "vad.audio",
-        contextId: "turn-abs-cap",
-        timestampMs: Date.now(),
-        audio: pcm16SamplesToBytes(new Int16Array(160)),
-      });
+      await pause(25);
+      t.speechStarted();
+      t.interim(`still talking ${String(i)}`);
+      t.audio();
     }
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    expect(completions).toEqual([
-      expect.objectContaining({
-        kind: "eos.turn_complete",
-        contextId: "turn-abs-cap",
-        text: "Just want to understand what you can do.",
-      }),
-    ]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    await pause(40);
+    expect(t.completions).toEqual(completed("Just want to understand what you can do."));
+    await t.close();
   });
 
   it("does not force-finalize when max_turn_duration_ms is disabled", async () => {
-    const bus = new PipelineBusImpl();
-    const started = startBus(bus);
-    const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
-    const completions: EndOfSpeechPacket[] = [];
-    bus.on("eos.turn_complete", (pkt) => {
-      completions.push(pkt as EndOfSpeechPacket);
-    });
-
-    await plugin.initialize(bus, {
-      finalize_delay_ms: 5,
-      max_delay_ms: 0,
-      stt_quiet_fallback_ms: 0,
-      max_turn_duration_ms: 0,
-    });
-
-    bus.push(Route.Main, {
-      kind: "vad.speech_started",
-      contextId: "turn-abs-off",
-      timestampMs: Date.now(),
-      confidence: 0.9,
-    });
-    bus.push(Route.Main, {
-      kind: "stt.result",
-      contextId: "turn-abs-off",
-      timestampMs: Date.now(),
-      text: "never ends under continuous noise",
-      confidence: 0.95,
-      language: "en-US",
-    });
-
+    const t = await openEos([0.9], { ...CAP_ONLY, max_turn_duration_ms: 0 });
+    t.speechStarted();
+    t.final("never ends under continuous noise");
     for (let i = 0; i < 5; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      bus.push(Route.Main, {
-        kind: "stt.interim",
-        contextId: "turn-abs-off",
-        timestampMs: Date.now(),
-        text: `noise ${String(i)}`,
-      });
-      bus.push(Route.Media, {
-        kind: "vad.audio",
-        contextId: "turn-abs-off",
-        timestampMs: Date.now(),
-        audio: pcm16SamplesToBytes(new Int16Array(160)),
-      });
+      await pause(30);
+      t.interim(`noise ${String(i)}`);
+      t.audio();
     }
-
-    expect(completions).toEqual([]);
-
-    await plugin.close();
-    bus.stop();
-    await started;
+    expect(t.completions).toEqual([]);
+    await t.close();
   });
 });

@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// @kuralle-syrinx/cf-agents — add a Syrinx voice pipeline (realtime, half-cascade, or cascade) to
-// a Cloudflare `agents` SDK Agent via the `withVoice(Agent, options)` mixin.
-
 export {
   withVoice,
   type WithVoiceOptions,

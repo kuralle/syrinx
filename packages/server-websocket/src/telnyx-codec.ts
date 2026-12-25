@@ -14,6 +14,8 @@ import {
   type G722EncoderState,
 } from "@kuralle-syrinx/core/audio";
 
+import { carrierContextId, numberFromString, samplesPerFrame, splitFrames } from "./transport-helpers.js";
+
 export type TelnyxCodec = "PCMU" | "L16" | "PCMA" | "G722";
 
 export interface TelnyxStartMediaFormat {
@@ -37,8 +39,6 @@ export interface TelnyxG722State {
 export function wireSampleRateForCodec(codec: TelnyxCodec): number {
   return codec === "L16" || codec === "G722" ? 16_000 : 8_000;
 }
-
-export const outboundSampleRateForCodec = wireSampleRateForCodec;
 
 const WIRE_ENCODINGS = { PCMU: "mulaw", PCMA: "alaw", G722: "g722", L16: "pcm_s16le" } as const;
 
@@ -138,33 +138,10 @@ export function splitTelnyxEncodedFrames(
   wireSampleRateHz: number,
   frameDurationMs: number,
 ): Uint8Array[] {
-  const samplesPerFrame = Math.max(1, Math.round((wireSampleRateHz * frameDurationMs) / 1000));
-  const frameBytes =
-    codec === "G722"
-      ? Math.max(1, samplesPerFrame >> 1)
-      : samplesPerFrame * (codec === "L16" ? 2 : 1);
-  const frames: Uint8Array[] = [];
-  for (let offset = 0; offset < encoded.byteLength; offset += frameBytes) {
-    frames.push(encoded.subarray(offset, Math.min(encoded.byteLength, offset + frameBytes)));
-  }
-  return frames;
+  const samples = samplesPerFrame(wireSampleRateHz, frameDurationMs);
+  return splitFrames(encoded, codec === "G722" ? Math.max(1, samples >> 1) : samples * (codec === "L16" ? 2 : 1));
 }
 
 export function defaultTelnyxContextId(start: TelnyxStartPayload): string {
-  const callControlId = start.call_control_id?.trim();
-  if (callControlId) return `telnyx-${callControlId}`;
-  const callSessionId = start.call_session_id?.trim();
-  if (callSessionId) return `telnyx-${callSessionId}`;
-  const streamId = start.stream_id?.trim();
-  if (streamId) return `telnyx-${streamId}`;
-  return `telnyx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function numberFromString(value: number | string | undefined): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return null;
+  return carrierContextId("telnyx", [start.call_control_id, start.call_session_id, start.stream_id]);
 }

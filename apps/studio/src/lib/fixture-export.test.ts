@@ -1,15 +1,11 @@
-// SPDX-License-Identifier: MIT
-
-import { buildSessionRecord } from "@kuralle-syrinx/browser-client/record";
 import { encodeWav } from "@kuralle-syrinx/browser-client/turn-recorder";
 import { describe, expect, it } from "vitest";
+
+import { recordFrom } from "@/test/test-helpers";
 
 import { buildFixture, fixtureBaseName, fixtureBlockedReason, FIXTURE_FORMAT } from "./fixture-export";
 
 const AT = "2026-07-26T09:15:30.123Z";
-
-const recordWith = (msgs: readonly unknown[], wsUrl = "ws://127.0.0.1:4173/ws") =>
-  buildSessionRecord(msgs.map((m, i) => ({ message: m as never, atMs: i })), { wsUrl });
 
 const READY = {
   type: "ready",
@@ -24,32 +20,33 @@ const READY = {
   },
 };
 
-const spokenTurn = () =>
-  recordWith([
-    READY,
-    { type: "stt_output", turnId: "t1", transcript: "What is the application deadline?", confidence: 0.97 },
-    { type: "agent_chunk", turnId: "t1", text: "It is March 1st." },
-    { type: "turn_complete", turnId: "t1", transcript: "What is the application deadline?" },
-  ]);
+const SAID = { type: "stt_output", turnId: "t1", transcript: "What is the application deadline?", confidence: 0.97 };
 
-const build = (record = spokenTurn()) => {
-  const turn = record.turns[0];
-  if (!turn) throw new Error("fixture setup: no turn");
-  return buildFixture({
-    turn,
-    config: record.config,
+const turnOf = (...messages: readonly unknown[]) => {
+  const { config, turns } = recordFrom([READY, ...messages], { wsUrl: "ws://127.0.0.1:4173/ws" });
+  if (!turns[0]) throw new Error("fixture setup: no turn");
+  return { config, turn: turns[0] };
+};
+
+const spoken = turnOf(
+  SAID,
+  { type: "agent_chunk", turnId: "t1", text: "It is March 1st." },
+  { type: "turn_complete", turnId: "t1", transcript: SAID.transcript },
+);
+const untranscribed = turnOf({ type: "agent_chunk", turnId: "t9", text: "hi" });
+
+const build = ({ from = spoken, truncated = false } = {}) =>
+  buildFixture({
+    ...from,
     wav: encodeWav(new Int16Array(16_000).fill(1000), 16_000),
     sampleRateHz: 16_000,
     durationMs: 1000,
-    truncated: false,
+    truncated,
     capturedAtIso: AT,
   });
-};
 
 describe("fixture export", () => {
   it("carries the capture config, not just the transcript", () => {
-    // A fixture replayed under different conditions lies: 24kHz audio against a
-    // 16kHz expectation transcribes differently and the agent gets the blame.
     const { sidecar } = build();
     expect(sidecar.format).toBe(FIXTURE_FORMAT);
     expect(sidecar.expectedTranscript).toBe("What is the application deadline?");
@@ -85,41 +82,20 @@ describe("fixture export", () => {
   });
 
   it("names the file after what was said, so a folder of these is readable", () => {
-    const record = spokenTurn();
-    const turn = record.turns[0];
-    expect(turn && fixtureBaseName(turn, AT)).toBe("what-is-the-application-deadline-2026-07-26_09-15-30");
+    expect(fixtureBaseName(spoken.turn, AT)).toBe("what-is-the-application-deadline-2026-07-26_09-15-30");
   });
 
   it("falls back to the turn id when there is no transcript to name it after", () => {
-    const record = recordWith([READY, { type: "agent_chunk", turnId: "t9", text: "hi" }]);
-    const turn = record.turns[0];
-    expect(turn && fixtureBaseName(turn, AT)).toMatch(/^turn-t9-/);
+    expect(fixtureBaseName(untranscribed.turn, AT)).toMatch(/^turn-t9-/);
   });
 
   it("omits observed timings rather than writing zeroes when the backend sent none", () => {
-    // The Workers path emits no metrics. A fixture claiming 0ms everywhere would
-    // read as a zero-latency capture.
     expect(build().sidecar.observedTimings).toBeUndefined();
   });
 
   it("keeps observed timings when they exist", () => {
-    const record = recordWith([
-      READY,
-      { type: "stt_output", turnId: "t1", transcript: "hi" },
-      { type: "metrics", turnId: "t1", eouDelayMs: 200, ttsTtfbMs: 400 },
-    ]);
-    const turn = record.turns[0];
-    if (!turn) throw new Error("no turn");
-    const fixture = buildFixture({
-      turn,
-      config: record.config,
-      wav: encodeWav(new Int16Array(160), 16_000),
-      sampleRateHz: 16_000,
-      durationMs: 10,
-      truncated: false,
-      capturedAtIso: AT,
-    });
-    expect(fixture.sidecar.observedTimings).toMatchObject({ eouDelayMs: 200, ttsTtfbMs: 400 });
+    const from = turnOf(SAID, { type: "metrics", turnId: "t1", eouDelayMs: 200, ttsTtfbMs: 400 });
+    expect(build({ from }).sidecar.observedTimings).toMatchObject({ eouDelayMs: 200, ttsTtfbMs: 400 });
   });
 
   it("round-trips as parseable JSON", () => {
@@ -128,30 +104,12 @@ describe("fixture export", () => {
   });
 
   it("says why a turn cannot be saved instead of just disabling", () => {
-    const record = spokenTurn();
-    const turn = record.turns[0];
-    if (!turn) throw new Error("no turn");
-    expect(fixtureBlockedReason(turn, true)).toBeUndefined();
-    expect(fixtureBlockedReason(turn, false)).toMatch(/no recorded audio/i);
-
-    const untranscribed = recordWith([READY, { type: "agent_chunk", turnId: "t2", text: "hi" }]).turns[0];
-    if (!untranscribed) throw new Error("no turn");
-    expect(fixtureBlockedReason(untranscribed, true)).toMatch(/never transcribed/i);
+    expect(fixtureBlockedReason(spoken.turn, true)).toBeUndefined();
+    expect(fixtureBlockedReason(spoken.turn, false)).toMatch(/no recorded audio/i);
+    expect(fixtureBlockedReason(untranscribed.turn, true)).toMatch(/never transcribed/i);
   });
 
   it("records that the tail was dropped, so a short fixture is not mistaken for a short turn", () => {
-    const record = spokenTurn();
-    const turn = record.turns[0];
-    if (!turn) throw new Error("no turn");
-    const fixture = buildFixture({
-      turn,
-      config: record.config,
-      wav: encodeWav(new Int16Array(160), 16_000),
-      sampleRateHz: 16_000,
-      durationMs: 10,
-      truncated: true,
-      capturedAtIso: AT,
-    });
-    expect(fixture.sidecar.audio.truncated).toBe(true);
+    expect(build({ truncated: true }).sidecar.audio.truncated).toBe(true);
   });
 });

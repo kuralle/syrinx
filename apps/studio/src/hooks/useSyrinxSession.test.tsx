@@ -1,6 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { FakeAudioContext } from "@/test/test-helpers";
+
 import { useSyrinxSession } from "./useSyrinxSession";
 
 interface FakeClientShape {
@@ -22,7 +24,8 @@ const h = vi.hoisted(() => ({
   captureGate: undefined as Promise<void> | undefined,
 }));
 
-vi.mock("@kuralle-syrinx/browser-client", () => {
+vi.mock("@kuralle-syrinx/browser-client", async (importOriginal) => {
+  const { openMicrophone } = await importOriginal<typeof import("@kuralle-syrinx/browser-client")>();
   class FakeClient {
     connected = false;
     closed = false;
@@ -73,20 +76,11 @@ vi.mock("@kuralle-syrinx/browser-client", () => {
     return { analyser: {}, sampleRateHz: 16000, stop: capture.stop };
   };
 
-  return { SyrinxBrowserClient: FakeClient, createAudioWorkletCapture };
+  return { SyrinxBrowserClient: FakeClient, createAudioWorkletCapture, openMicrophone };
 });
 
 let micTracks: { stop: ReturnType<typeof vi.fn> }[] = [];
 let getUserMedia: ReturnType<typeof vi.fn>;
-
-class FakeAudioContext {
-  sampleRate = 48000;
-  destination = {};
-  resume = vi.fn(async () => undefined);
-  close = vi.fn(async () => undefined);
-  createMediaStreamSource = () => ({ connect: () => undefined, disconnect: () => undefined });
-  createAnalyser = () => ({ fftSize: 0, connect: () => undefined, disconnect: () => undefined });
-}
 
 beforeEach(() => {
   h.instances.length = 0;
@@ -121,6 +115,8 @@ const message = (msg: unknown): void => {
   });
 };
 
+const serverError = { type: "error", turnId: "t1", component: "llm.error", category: "rate_limit", message: "429" };
+
 const READY = { type: "ready", sessionId: "s1", audio: { inputSampleRateHz: 16000 } };
 
 async function connected(mode: "voice" | "text" = "voice") {
@@ -133,10 +129,17 @@ async function connected(mode: "voice" | "text" = "voice") {
   return hook;
 }
 
+async function speaking() {
+  const hook = await connected();
+  await waitFor(() => expect(hook.result.current.micActive).toBe(true));
+  return hook;
+}
+
+const turnIds = (record: { turns: readonly { turnId: string }[] }) => record.turns.map((turn) => turn.turnId);
+
 describe("useSyrinxSession — conversation mode", () => {
   it("sends captured frames on the current turn and stops capture with the microphone", async () => {
-    const { result } = await connected();
-    await waitFor(() => expect(result.current.micActive).toBe(true));
+    const { result } = await speaking();
     const frame = new Int16Array(320);
 
     act(() => h.captures[0]!.options.onFrame(frame));
@@ -163,8 +166,7 @@ describe("useSyrinxSession — conversation mode", () => {
   });
 
   it("releases the microphone and names the problem when capture crashes", async () => {
-    const { result } = await connected();
-    await waitFor(() => expect(result.current.micActive).toBe(true));
+    const { result } = await speaking();
 
     act(() => h.captures[0]!.options.onError?.(new Error("audio capture worklet failed")));
 
@@ -174,8 +176,7 @@ describe("useSyrinxSession — conversation mode", () => {
   });
 
   it("releases the microphone track when switching to text", async () => {
-    const { result } = await connected();
-    await waitFor(() => expect(result.current.micActive).toBe(true));
+    const { result } = await speaking();
     expect(micTracks).toHaveLength(1);
 
     act(() => result.current.setMode("text"));
@@ -187,8 +188,7 @@ describe("useSyrinxSession — conversation mode", () => {
   });
 
   it("keeps the session and its history across a mode switch", async () => {
-    const { result } = await connected();
-    await waitFor(() => expect(result.current.micActive).toBe(true));
+    const { result } = await speaking();
 
     message({ type: "stt_output", turnId: "t1", transcript: "spoken turn" });
     message({ type: "turn_complete", turnId: "t1" });
@@ -200,18 +200,17 @@ describe("useSyrinxSession — conversation mode", () => {
     expect(h.instances).toHaveLength(before);
     expect(result.current.status).toBe("connected");
     expect(result.current.sessionId).toBe("s1");
-    expect(result.current.record.turns.map((t) => t.turnId)).toEqual(["t1"]);
+    expect(turnIds(result.current.record)).toEqual(["t1"]);
 
     act(() => result.current.sendText("typed turn"));
     message({ type: "stt_output", turnId: "t2", transcript: "typed turn" });
 
-    expect(result.current.record.turns.map((t) => t.turnId)).toEqual(["t1", "t2"]);
+    expect(turnIds(result.current.record)).toEqual(["t1", "t2"]);
     expect(result.current.record.turns[0]?.userTranscript).toBe("spoken turn");
   });
 
   it("re-requests the microphone when switching back to voice", async () => {
-    const { result } = await connected();
-    await waitFor(() => expect(result.current.micActive).toBe(true));
+    const { result } = await speaking();
     act(() => result.current.setMode("text"));
 
     act(() => result.current.setMode("voice"));
@@ -238,8 +237,7 @@ describe("useSyrinxSession — conversation mode", () => {
   });
 
   it("attributes a turn to the modality that opened it", async () => {
-    const { result } = await connected();
-    await waitFor(() => expect(result.current.micActive).toBe(true));
+    const { result } = await speaking();
     message({ type: "stt_output", turnId: "t1", transcript: "spoken" });
 
     act(() => result.current.setMode("text"));
@@ -278,7 +276,7 @@ describe("useSyrinxSession — conversation mode", () => {
     const { result } = await connected();
     message({ type: "stt_output", turnId: "t1", transcript: "hello" });
 
-    message({ type: "error", turnId: "t1", component: "llm.error", category: "rate_limit", message: "429" });
+    message(serverError);
 
     expect(result.current.status).toBe("connected");
     expect(result.current.failure).toBeUndefined();
@@ -287,13 +285,12 @@ describe("useSyrinxSession — conversation mode", () => {
     ]);
     expect(result.current.record.turns[0]?.userTranscript).toBe("hello");
 
-    message({ type: "error", turnId: "t1", component: "tts.error", category: "network_timeout", message: "timeout" });
+    message({ ...serverError, component: "tts.error", category: "network_timeout", message: "timeout" });
     expect(result.current.record.turns[0]?.errors).toHaveLength(2);
   });
 
   it("does not call a blip on a running session a failed start", async () => {
-    const { result } = await connected();
-    await waitFor(() => expect(result.current.micActive).toBe(true));
+    const { result } = await speaking();
 
     act(() => {
       client().emit({ type: "error", error: new Error("socket hiccup") });

@@ -64,6 +64,7 @@ Requires Cloudflare credentials (`wrangler login`). The worker serves the SPA fr
 - Always-on microphone uplink — server VAD/endpointing owns turn boundaries (no client VAD).
 - User transcript: `stt_chunk` (interim) and `stt_output` (final).
 - Assistant transcript: `agent_chunk` (streaming) finalized on `agent_end`.
-- Assistant audio: binary `syrinx.audio.v1` envelopes played via the browser client jitter buffer.
+- Assistant audio: binary `syrinx.audio.v2` frames (16-byte header, Opus or PCM16) played through the browser client jitter buffer.
+- Microphone capture: `openMicrophone({ audioMode: "speech" })` and an `AudioWorklet` from the browser client.
 
-See `docs/websocket-audio-protocol.md` for wire details.
+The frame layout is in `packages/core/src/audio-envelope.ts`.

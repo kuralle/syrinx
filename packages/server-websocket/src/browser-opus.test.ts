@@ -1,39 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { Decoder as OpusDecoder, Encoder as OpusEncoder } from "@evan/opus";
-import { pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 import { BROWSER_OPUS_FRAME_DURATION_MS, createBrowserOpusCodec } from "./browser-opus.js";
 
+const FRAME_SAMPLES = (48_000 * BROWSER_OPUS_FRAME_DURATION_MS) / 1000;
+
 describe("browser opus codec", () => {
-  it("produces non-empty opus frames and decodes them back to PCM16 bytes", () => {
-    const pcm = new Int16Array(960);
-    pcm[0] = 1000;
-    pcm[3] = -1000;
-    const encoder = new OpusEncoder({ channels: 1, sample_rate: 48000, application: "voip" });
-    const decoder = new OpusDecoder({ channels: 1, sample_rate: 48000 });
-    const opus = encoder.encode(pcm16SamplesToBytes(pcm));
-    expect(opus.byteLength).toBeGreaterThan(0);
-    const decoded = pcm16BytesToSamples(decoder.decode(opus));
-    expect(decoded.length).toBeGreaterThan(0);
-
+  it("round-trips a full frame", () => {
+    const pcm = Int16Array.from({ length: FRAME_SAMPLES }, (_, i) => Math.round(8000 * Math.sin((2 * Math.PI * 440 * i) / 48_000)));
     const codec = createBrowserOpusCodec();
-    const wire = codec.encodePcm16Frame(pcm, true)[0]!;
-    expect(wire.byteLength).toBeGreaterThan(0);
-    expect(codec.decodeOpusFrame(wire).length).toBeGreaterThan(0);
+    const [wire] = codec.encodePcm16Frame(pcm);
+    expect(wire!.byteLength).toBeGreaterThan(0);
+    expect(codec.decodeOpusFrame(wire!)).toHaveLength(FRAME_SAMPLES);
+    codec.close();
   });
 
-  it("does not zero-pad partial PCM until explicitly requested", () => {
+  it("holds partial PCM until a frame fills or a flush pads it", () => {
     const codec = createBrowserOpusCodec();
-    const quarter = new Int16Array(Math.round((48000 * BROWSER_OPUS_FRAME_DURATION_MS) / 4000));
-    expect(codec.encodePcm16Frame(quarter, false)).toEqual([]);
-    expect(codec.encodePcm16Frame(quarter, false)).toEqual([]);
-    expect(codec.encodePcm16Frame(new Int16Array(0), true).length).toBeGreaterThan(0);
-  });
-
-  it("accumulates partial PCM before emitting a complete opus frame", () => {
-    const codec = createBrowserOpusCodec();
-    const half = new Int16Array(Math.round((48000 * BROWSER_OPUS_FRAME_DURATION_MS) / 2000));
+    const half = new Int16Array(FRAME_SAMPLES / 2);
     expect(codec.encodePcm16Frame(half, false)).toEqual([]);
-    const full = codec.encodePcm16Frame(half, true);
-    expect(full.length).toBeGreaterThan(0);
+    expect(codec.encodePcm16Frame(half, false)).toHaveLength(1);
+    expect(codec.encodePcm16Frame(half, false)).toEqual([]);
+    expect(codec.encodePcm16Frame(new Int16Array(0), true)).toHaveLength(1);
+    codec.close();
   });
 });

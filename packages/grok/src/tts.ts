@@ -1,17 +1,11 @@
-// SPDX-License-Identifier: MIT
-//
-// Grok (xAI) TTS Plugin. The streaming lifecycle lives in @kuralle-syrinx/tts-core. This
-// file is the Grok wire protocol: single-context streaming (one active utterance at a time),
-// text.delta/text.done/text.clear out, base64 audio.delta in. Grok frames carry no key, so
-// inbound audio is attributed to the one current context. Raw PCM may split mid-sample, so
-// Grok relies on the engine's streaming carry.
-
 import {
-  Route,
   assertAudioFormat,
   optionalStringConfig,
+  readNonNegativeInteger,
+  readPositiveInteger,
   readProviderRetryConfig,
   requireStringConfig,
+  Route,
   type AudioFormat,
   type PipelineBus,
   type PluginConfig,
@@ -32,9 +26,6 @@ import { base64ToBytes } from "@kuralle-syrinx/realtime";
 const KEEP_ALIVE_INTERVAL_MS = 10_000;
 
 class GrokWireProtocol implements WireProtocol {
-  // Grok streams one context at a time; inbound frames carry no key, so they're attributed
-  // to the current one. (Audio for an interrupted context is dropped by the engine's
-  // cancelled-key tracking, which subsumes Grok's old `clearedPending` race guard.)
   private current: AttributionKey | null = null;
   private readonly charactersByKey = new Map<AttributionKey, number>();
 
@@ -69,7 +60,7 @@ class GrokWireProtocol implements WireProtocol {
     try {
       msg = JSON.parse(data) as Record<string, unknown>;
     } catch {
-      return []; // Grok ignores unparseable frames (does not fail the session).
+      return [];
     }
     const key = this.current;
     switch (msg["type"]) {
@@ -89,7 +80,6 @@ class GrokWireProtocol implements WireProtocol {
         this.current = null;
         if (!key) return [];
         const events: WireEvent[] = [];
-        // Sideband before context_end so the engine still has the key→context mapping.
         if (characters > 0) {
           const modelId = this.modelId;
           events.push({
@@ -111,8 +101,6 @@ class GrokWireProtocol implements WireProtocol {
         return events;
       }
       case "audio.clear":
-        // Provider acknowledged a text.clear. Audio for the interrupted context is already
-        // dropped via the engine's cancelled tracking; nothing more to do.
         return [];
       case "error":
         if (key) this.charactersByKey.delete(key);
@@ -179,20 +167,8 @@ function grokProviderError(msg: Record<string, unknown>): Error {
   return new Error(message);
 }
 
-function readPositiveInteger(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  const integer = Math.floor(value);
-  return integer > 0 ? integer : fallback;
-}
-
 function readPositiveIntegerOrUndefined(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   const integer = Math.floor(value);
   return integer > 0 ? integer : undefined;
-}
-
-function readNonNegativeInteger(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  const integer = Math.floor(value);
-  return integer >= 0 ? integer : fallback;
 }

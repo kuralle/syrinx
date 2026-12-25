@@ -105,12 +105,7 @@ export function createGrokVoiceSession(env: Env): VoiceAgentSession {
 
 Regression lock: `edge-safety.test.ts` scans `src/` for Node-only primitives and runs the realtime audio path with a mock socket.
 
-## Live smokes
+## Live check
 
-From `examples/02-hello-voice-headless` (requires `XAI_API_KEY`):
-
-```bash
-pnpm smoke:grok-stt
-pnpm smoke:grok-tts
-pnpm smoke:grok-realtime
-```
+Export an agent that uses these plugins and run `syrinx turn --in fixture.wav --agent ./agent.ts`.
+It needs `XAI_API_KEY`.

@@ -1,10 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// RunStore for the mastra HITL suspend/resume flow, backed by the Durable Object's
-// SQLite (the storage Mastra's own CloudflareDOStorage uses). Stale run pointers
-// expire lazily on read — no scheduled-alarm cleanup needed, so the DO does not
-// re-implement a task scheduler.
-
 import type { RunPointer, RunStore } from "@kuralle-syrinx/aisdk";
 
 type SqlCursor<T> = Iterable<T>;
@@ -48,7 +41,6 @@ export class DurableObjectRunStore implements RunStore {
       contextId,
     )] as Array<{ run_id: string; created_at_ms: number }>;
     if (!row) return null;
-    // Lazy TTL: a pointer past its window is treated as absent and swept on read.
     if (Date.now() - Number(row.created_at_ms) > this.ttlMs) {
       this.discard(contextId);
       return null;

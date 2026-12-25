@@ -108,19 +108,17 @@ pnpm --filter @kuralle-syrinx/server-workers test:live
 
 ## 9. Verify the live deployment (cold/warm v2v + phone)
 
-Against the deployed worker (`SYRINX_CF_CASCADE_URL`), from `examples/02-hello-voice-headless`:
+Stream a recorded question to the deployed Worker and check the transcript:
 
 ```
-SYRINX_CF_CASCADE_URL=https://<worker>.<account>.workers.dev \
-  pnpm tsx scripts/run-cascade-cf-smoke.ts     # browser /ws — first-audio (v2v) latency
-SYRINX_CF_CASCADE_URL=https://<worker>.<account>.workers.dev \
-  pnpm tsx scripts/run-twilio-cf-smoke.ts      # phone /twilio — Media Streams + barge-in
+pnpm --filter @kuralle-syrinx/studio hosted-test
 ```
+
+For the phone leg, point a carrier number at `/incoming-call` and place a call.
 
 Observed on the reference deployment (cascaded Deepgram + kuralle RAG + Aura):
 first-audio v2v ≈ **4.2 s cold**, **~1.6 s warm**; the Twilio leg returns non-silent
 μ-law and honors barge-in (`clear`). The cascade+RAG path runs above the ~800 ms–1 s
 aspirational v2v target — realtime fronts (Gemini Live / gpt-realtime, via
-`wrangler.realtime.jsonc`) are the low-latency path. These smokes are the on-demand
-latency guard; they hit paid providers, so run them deliberately rather than on every CI
-push.
+`wrangler.realtime.jsonc`) are the low-latency path. These checks use paid
+providers, so run them deliberately rather than on every CI push.

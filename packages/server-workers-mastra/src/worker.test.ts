@@ -1,12 +1,7 @@
-// SPDX-License-Identifier: MIT
-
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-// Import Node's URL explicitly: this file's tsconfig loads @cloudflare/workers-types,
-// whose global URL (as of 4.20260603) dropped the Node-style `new URL(path, base)` overload.
-// This is a Node-side test (spawns wrangler `unstable_dev`), so it uses Node's URL.
 import { fileURLToPath, URL } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -138,7 +133,6 @@ describe.skipIf(!mastraEdgeEnabled)("mastra edge suspend/resume", () => {
       expect(resumeBody.pointer).toBeNull();
 
       if (fsHits.length > 0) {
-        // eslint-disable-next-line no-console
         console.log("[fs hits]", fsHits);
       }
     } finally {

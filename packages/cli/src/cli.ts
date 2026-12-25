@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Argument parsing and verb dispatch. Never interactive: no prompts, no
-// spinners, no colour unless the stream is a TTY. Results go to stdout,
-// diagnostics to stderr — always, so --json output stays parseable.
-
 import { parseArgs } from "node:util";
 
 import { runDoctor } from "./doctor.js";
@@ -31,7 +25,6 @@ function exitCodeName(code: ExitCode): string {
   return EXIT_CODE_TABLE.find((row) => row.code === code)?.name ?? "UNKNOWN";
 }
 
-/** Best-effort pre-parse scan so even a usage error can honour --json, without depending on parseArgs succeeding. */
 function looksLikeJsonRequested(args: readonly string[]): boolean {
   return args.includes("--json");
 }
@@ -184,7 +177,6 @@ export async function main(argv: readonly string[], io: CliIO = defaultIO): Prom
   try {
     warnOnVersionSkew(process.cwd());
   } catch {
-    // Version-skew reporting is best-effort diagnostics; never let it block a command.
   }
 
   const [verb, ...rest] = argv;

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 export { createTtsEngine, type TtsEngine, type TtsEngineDeps } from "./engine.js";
 export {
   startStreamingTtsSession,

@@ -1,4 +1,5 @@
 import {
+  encodeBase64,
   decodeSyrinxAudioEnvelope,
   encodeSyrinxAudioEnvelope,
   hasSyrinxAudioEnvelope,
@@ -76,7 +77,7 @@ export function encodeBrowserAudioFrame(
     contextId: options.contextId,
     sequence: options.sequence,
     sampleRateHz: resampler.toSampleRateHz,
-    audio: bytesToBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
+    audio: encodeBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
   };
 }
 
@@ -127,14 +128,6 @@ export function decodeBrowserAssistantAudio(
     throw new Error(`Browser assistant audio must be pcm_s16le or opus, got ${header.encoding}`);
   }
   return { data: copyArrayBuffer(audio), metadata };
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(binary);
 }
 
 function readPositiveSampleRate(value: number, name: string): number {

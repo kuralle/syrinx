@@ -17,6 +17,37 @@ Use `SttFailoverPool`, `TtsFailoverPool` or `DuplexFailoverPool`. A pool is itse
 It moves a live call to the next provider and replays what the failed one had not finished.
 `ProviderCircuitBreaker` keeps a failed provider out of rotation until its cooldown ends.
 
+### Breaking — `server-websocket`: Node and Workers now share one transport
+
+The Node and edge hosts run the same browser and telephony code. Edge calls gain 20 ms paced
+playout, marks, DTMF, call transfer and hang-up, inbound reordering and playout progress.
+
+- Edge telephony now rejects a `start` message that has no valid `mediaFormat`.
+- Edge Telnyx sends audio back in the codec of the call, unless `bidirectionalCodec` is set. Node
+  still defaults to `PCMU`.
+- An edge session that does not start in time now reports the `startup_timeout` category.
+- The Node host no longer sends empty final transcripts.
+
+### Breaking — `syrinx.audio.v2` replaces `syrinx.audio.v1`
+
+Audio frames carry a 16-byte binary header with the codec, sample rate, sequence number and turn.
+Upgrade `browser-client` and the server together.
+
+### Breaking — `core`: unused exports are removed
+
+`isFatalError`, `stampSyrinxAudioHeader`, `asSessionId`, `asSynthesisAttemptId`, `SessionId`,
+`SynthesisAttemptId`, `isIuLedger`, `parseDtmfDigit`, and the packet factories `dtmfReceived`,
+`usageRecorded`, `sttPartial`, `reasoningSuspended` and `reasoningResume` are gone. Nothing in the
+workspace called them.
+
+### Changed — `deepgram`: TTS runs on `tts-core`
+
+It now shares reconnect, replay and cancellation with the other TTS plugins.
+
+- A provider `Error` ends the audio of that turn.
+- The finish timeout now measures silence from the provider, not total time.
+- The unused public `flush()` method is gone. Nothing in the workspace called it.
+
 ### Added
 
 - `browser-client`: `WebRtcClientTransport`, with WHIP signaling by default.
@@ -24,6 +55,18 @@ It moves a live call to the next provider and replays what the failed one had no
   control messages as the WebSocket transport, on Node and Workers.
   `exchangeCloudflareRealtimeOffer` publishes an offer to a Cloudflare Realtime app.
 - `core`: `runMediaPlaneEvaluation` replays a scripted call under seeded packet loss and jitter.
+- `media-wasm`: a Rust WebAssembly SIMD128 kernel for resampling, G.711, G.722 and mixing, plus Opus.
+  Node, Workers and browsers use the same code.
+- `server-websocket`: audio passes through without transcoding when the carrier and the provider use
+  the same codec.
+- `core`: `PlayoutLedger` records what the caller heard, and `TurnCompletionStreamFilter` reads the
+  turn-completion marker a reasoner can write.
+- `core`: `@kuralle-syrinx/core/testing` has `pushPacket` and `collectPackets` for plugin tests.
+
+### Fixed
+
+- `realtime`: a delegate call with no query is now an `InvalidInput` error.
+- `openai-tts`, `vap` and `server-websocket` release their resamplers when a turn or session ends.
 
 ## 5.0.0 — 2026-12-25
 

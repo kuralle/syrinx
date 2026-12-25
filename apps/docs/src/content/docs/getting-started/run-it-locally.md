@@ -41,12 +41,6 @@ The two things worth noticing in that file, because they are the two things that
 - **`await session.start()`** — until it resolves, no plugin is initialized and the bus is not draining, so pushed audio goes nowhere.
 - **The trailing silence.** After the speech frames, the script feeds 1.5 s of silence. Endpointing reads the *gap*, so without it the turn never closes and the agent never answers.
 
-The [talking–thinking agent](/guides/talking-thinking/) runs the same way and needs only `OPENAI_API_KEY`:
-
-```bash
-pnpm -C examples/02-hello-voice-headless exec tsx src/talking-thinking.ts
-```
-
 ## 2. Your browser and a real microphone
 
 To actually talk to an agent out loud, run the dev server — a local HTTP + WebSocket server that serves the Studio and drives a live session behind it:
@@ -58,8 +52,7 @@ pnpm -C examples/02-hello-voice-headless dev:server
 ```
 Syrinx dev server: http://127.0.0.1:4173
 WebSocket endpoint: ws://127.0.0.1:4173/ws
-Agent: bundled university-support demo (tts: cartesia)
-Serving: apps/studio/dist
+Agent: bundled hello-voice-agent
 Turn-taking trace: /tmp/syrinx-obs
 ```
 
@@ -67,7 +60,7 @@ Open <http://127.0.0.1:4173>, allow microphone access, and speak. The server own
 
 ### Point it at *your* agent
 
-With no arguments it runs the bundled university-support demo. Pass `--agent <module>#<export>` to drive the agent you are building — the export is a zero-arg factory returning a session:
+With no arguments it runs the Quickstart agent. Pass `--agent <module>#<export>` to drive the agent you are building — the export is a zero-arg factory returning a session:
 
 ```bash
 pnpm -C examples/02-hello-voice-headless dev:server --agent ./src/hello-voice-agent.ts#createHelloVoiceAgent
@@ -77,13 +70,12 @@ Module paths resolve relative to the example package; use an absolute path for a
 
 `curl localhost:4173/healthz` reports which agent is actually loaded.
 
-The page it serves is [`apps/studio`](https://github.com/kuralle/syrinx/tree/main/apps/studio) — a Vite/React front end built on the [browser client SDK](/reference/browser-client/), the same package you would use to put voice in your own app. Build it once with `pnpm -C apps/studio build`; until you do, the server falls back to a minimal mic-capture page and says so in its startup output.
+The page it serves is [`apps/studio`](https://github.com/kuralle/syrinx/tree/main/apps/studio) — a Vite/React front end built on the [browser client SDK](/reference/browser-client/), the same package you would use to put voice in your own app. Build it once with `pnpm -C apps/studio build` before you start the server.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `SYRINX_DEV_PORT` | `4173` | Port for the server and its `/ws` endpoint |
 | `SYRINX_DEV_HOST` | `127.0.0.1` | Bind address — loopback only unless you change it |
-| `SYRINX_REVIEW_TTS` | `cartesia` if `CARTESIA_API_KEY` is set, else `gemini` | Which TTS the **bundled demo** speaks. It configures the demo agent, not the server, so it does nothing once you pass `--agent`; the name is shared with the other `review:*` scripts in that package. |
 | `SYRINX_OBS_DIR` | `/tmp/syrinx-obs` | Where per-session turn-taking JSONL is written |
 
 That last one is the useful one when something feels wrong: every session writes a JSONL file of how each turn actually resolved — speech boundaries, commits, barge-in, overlap, errors. It is the cheapest way to see *why* a turn ended when it did.
