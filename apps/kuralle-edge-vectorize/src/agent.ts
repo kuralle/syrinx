@@ -2,6 +2,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import {
   defineAgent,
   defineFlow,
+  defineSkill,
   defineTool,
   buildToolSet,
   createRuntime,
@@ -17,7 +18,6 @@ import {
   type Embedder,
   type VectorStoreCore,
 } from "@kuralle-agents/rag";
-import { defineSkill } from "@kuralle-agents/skills";
 import { z } from "zod";
 
 const DEFAULT_MODEL = "gpt-4.1-mini";
@@ -82,13 +82,12 @@ The scholarship application deadline is **February 15**.
 const SCHOLARSHIP_SKILL = defineSkill({
   name: "scholarship-guidance",
   description: "Guide students through scholarship eligibility and application steps",
-  body: `# Scholarship Guidance
+  instructions: `# Scholarship Guidance
 
 1. Ask whether the student is seeking merit-based aid, need-based aid, or both.
 2. For merit: cite the Dean's Merit Scholarship (GPA ≥ 3.5).
 3. For need: cite the Need-Based Grant (FAFSA required).
 4. Always mention the application deadline of February 15.`,
-  allowedTools: [],
 });
 
 let bookingCounter = 0;
@@ -133,7 +132,7 @@ const confirmBooking = reply({
   tools: buildToolSet({ create_booking: createBookingTool }),
   next: (turn) => {
     const r = turn.toolResults.find((t) => t.name === "create_booking");
-    if (r?.result && typeof r.result === "object") return { goto: replyBooked, data: r.result as Record<string, unknown> };
+    if (r?.result && typeof r.result === "object") return { goto: replyBooked.id, data: r.result as Record<string, unknown> };
     return "stay";
   },
 });
@@ -146,7 +145,7 @@ const collectBooking = reply({
   tools: buildToolSet({ record_booking_details: recordBookingDetails }),
   next: (turn) => {
     const r = turn.toolResults.find((t) => t.name === "record_booking_details");
-    if (r?.result && typeof r.result === "object") return { goto: confirmBooking, data: r.result as Record<string, unknown> };
+    if (r?.result && typeof r.result === "object") return { goto: confirmBooking.id, data: r.result as Record<string, unknown> };
     return "stay";
   },
 });
@@ -174,7 +173,7 @@ const collectTranscript = reply({
   tools: buildToolSet({ request_transcript: requestTranscriptTool }),
   next: (turn) => {
     const r = turn.toolResults.find((t) => t.name === "request_transcript");
-    if (r?.result && typeof r.result === "object") return { goto: replyTranscript, data: r.result as Record<string, unknown> };
+    if (r?.result && typeof r.result === "object") return { goto: replyTranscript.id, data: r.result as Record<string, unknown> };
     return "stay";
   },
 });

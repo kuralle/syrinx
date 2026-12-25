@@ -7,7 +7,7 @@ vi.mock("ai", async (importOriginal) => ({
   streamText: (opts: Record<string, unknown>) => {
     streamTextCalls.push(opts);
     return {
-      fullStream: (async function* () {
+      stream: (async function* () {
         yield finish("stop");
       })(),
     };
@@ -20,6 +20,24 @@ import { fromStreamText } from "./from-ai-sdk.js";
 describe("fromStreamText prewarm affinity", () => {
   beforeEach(() => {
     streamTextCalls.length = 0;
+  });
+
+  it("bounds a long session id to a stable key the OpenAI wire limit accepts", async () => {
+    const reasoner = fromStreamText({ model: "openai/gpt-4.1-mini" as never });
+    await reasoner.prewarm?.({ sessionId: "browser-session-".repeat(8) });
+    for await (const _part of reasoner.stream({
+      userText: "Hi",
+      messages: [],
+      signal: new AbortController().signal,
+    })) {
+      break;
+    }
+
+    const keys = streamTextCalls.map(
+      (call) => (call["providerOptions"] as { openai: { promptCacheKey: string } }).openai.promptCacheKey,
+    );
+    expect(keys[0]!.length).toBeLessThanOrEqual(64);
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it("sets promptCacheKey on prewarm and subsequent stream calls", async () => {

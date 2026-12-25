@@ -83,12 +83,13 @@ function extractMessage(err: unknown): string {
   return String(err);
 }
 
-function extractHttpStatus(err: unknown): number | null {
-  if (err && typeof err === "object") {
-    const e = err as Record<string, unknown>;
-    if (typeof e.status === "number") return e.status;
-    if (typeof e.statusCode === "number") return e.statusCode;
-    if (typeof e.code === "number") return e.code;
-  }
-  return null;
+const MAX_WRAPPED_ERROR_DEPTH = 5;
+
+function extractHttpStatus(err: unknown, depth = 0): number | null {
+  if (!err || typeof err !== "object" || depth > MAX_WRAPPED_ERROR_DEPTH) return null;
+  const e = err as Record<string, unknown>;
+  if (typeof e.status === "number") return e.status;
+  if (typeof e.statusCode === "number") return e.statusCode;
+  if (typeof e.code === "number") return e.code;
+  return extractHttpStatus(e.lastError, depth + 1) ?? extractHttpStatus(e.cause, depth + 1);
 }

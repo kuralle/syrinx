@@ -4,7 +4,7 @@ import type { Reasoner, ReasonerTurn, ReasoningPart } from "@kuralle-syrinx/core
 import { finish, finishStep, streamOf, textDelta, toolCall, toolResult } from "./__tests__/test-helpers.js";
 import { fromAiSdkAgent, fromStreamFactory, modelIdentity } from "./from-ai-sdk.js";
 
-const FINISH_USAGE = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+const FINISH_USAGE = { inputTokens: 0, outputTokens: 0, totalTokens: 0, cachedInputTokens: 0, reasoningTokens: 0 };
 
 const sourcePart = (part: Record<string, unknown>) => part as unknown as TextStreamPart<ToolSet>;
 
@@ -109,9 +109,16 @@ describe("from-ai-sdk adapters", () => {
   });
 
   it("carries cached and reasoning token counts through finish usage", async () => {
-    const totalUsage = { inputTokens: 9, outputTokens: 5, totalTokens: 14, cachedInputTokens: 4, reasoningTokens: 2 };
+    const totalUsage = {
+      inputTokens: 9,
+      inputTokenDetails: { noCacheTokens: 5, cacheReadTokens: 4, cacheWriteTokens: 0 },
+      outputTokens: 5,
+      outputTokenDetails: { textTokens: 3, reasoningTokens: 2 },
+      totalTokens: 14,
+    };
+    const usage = { inputTokens: 9, outputTokens: 5, totalTokens: 14, cachedInputTokens: 4, reasoningTokens: 2 };
     expect(await collectFrom(sourcePart({ ...finish("stop"), totalUsage }))).toEqual([
-      { type: "finish", reason: "stop", text: "", usage: totalUsage },
+      { type: "finish", reason: "stop", text: "", usage },
     ]);
   });
 

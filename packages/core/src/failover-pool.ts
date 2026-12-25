@@ -87,9 +87,13 @@ export class SttFailoverPool extends FailoverPool {
       throw new Error("SttFailoverPool candidates must agree on who owns endpointing");
     }
     if (!primary) return undefined;
-    if (capabilities.some((capability) => !capability?.disableConfig)) return { owner: primary.owner };
-    return {
+    const shared: EndpointingCapability = {
       owner: primary.owner,
+      ...(capabilities.every((capability) => capability?.supportsSpeculative) ? { supportsSpeculative: true } : {}),
+    };
+    if (capabilities.some((capability) => !capability?.disableConfig)) return shared;
+    return {
+      ...shared,
       disableConfig: Object.assign({}, ...capabilities.map((capability) => capability?.disableConfig)) as PluginConfig,
     };
   }

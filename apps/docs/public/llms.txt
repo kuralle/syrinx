@@ -1,6 +1,6 @@
 # Syrinx
 
-> Syrinx is an open-source TypeScript engine for real-time voice agents. It connects browsers, phone carriers and WebRTC peers to any LLM or agent framework, and runs on Node.js 22 and Cloudflare Workers. Current version: 6.0.1. License: MIT.
+> Syrinx is an open-source TypeScript engine for real-time voice agents. It connects browsers, phone carriers and WebRTC peers to any LLM or agent framework, and runs on Node.js 22 and Cloudflare Workers. Current version: 6.1.0. License: MIT.
 
 Facts to get right when you write code with Syrinx:
 
@@ -9,6 +9,9 @@ Facts to get right when you write code with Syrinx:
 - Syrinx transports call `session.start()` for you. If you run a session yourself, register every plugin first and call `start()` once.
 - Set `endpointingOwner` to `provider_stt`, `smart_turn` or `timer`. Use `timer` with a realtime model. Only one component may end a turn.
 - `ReasoningBridge` from `@kuralle-syrinx/aisdk` goes in the `bridge` slot and runs any `Reasoner`.
+- `@kuralle-syrinx/aisdk` needs `ai` 7. For low latency with `gpt-6-luna`, set `providerOptions: { openai: { reasoningEffort: 'none' } }`. `@ai-sdk/openai` 4 needs no `forceReasoning` flag.
+- `createTalkerThinkerReasoner({ talker, thinker })` from `@kuralle-syrinx/core` lets a fast model speak a lead-in while a slower one works, in one turn. Add `TALKER_THINKER_PROMPT_MIXIN` to the talker's prompt. `BackgroundThinker` speaks an answer in a later turn.
+- `speculative: true` works only with Deepgram Flux or `PipecatEOSPlugin`.
 - On Cloudflare Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to WebSocket provider plugins, and host the agent with `withVoice` from `@kuralle-syrinx/cf-agents`.
 - Session audio is mono PCM16. The browser wire format is `syrinx.audio.v2`.
 - `silero-vad` is pure WebAssembly with the model inside. `pipecat-smart-turn` uses a native ONNX runtime and needs Node.js, unless you pass your own predictor.
@@ -27,7 +30,7 @@ Facts to get right when you write code with Syrinx:
 ## How-to guides
 
 - [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/): Recipes for cascade, realtime and half-cascade pipelines, tools and turn detection
-- [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/): A realtime model that delegates to a reasoner
+- [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/): A fast talker with a slower thinker, in realtime and cascade pipelines
 - [Background observer](https://syrinx.asyncdot.com/guides/background-observer/): Watch a conversation and step in
 - [Failover and resilience](https://syrinx.asyncdot.com/guides/failover-and-resilience/): Failover pools and the circuit breaker
 - [WebRTC transport](https://syrinx.asyncdot.com/guides/webrtc-transport/): Carry a session over a peer connection

@@ -1,6 +1,6 @@
 ---
 title: Packets
-description: Every packet kind on the Syrinx 6.0.1 PipelineBus, with its fields, and how to subscribe, push and test packets.
+description: Every packet kind on the Syrinx 6.1.0 PipelineBus, with its fields, and how to subscribe, push and test packets.
 ---
 
 Plugins and sessions communicate through packets on `session.bus`. Types come from `@kuralle-syrinx/core`.

@@ -1,6 +1,6 @@
 ---
 title: Reasoners
-description: The Reasoner interface in Syrinx 6.0.1, its stream parts, the ReasoningBridge options and the ready-made adapters.
+description: The Reasoner interface in Syrinx 6.1.0, its stream parts, the ReasoningBridge options and the ready-made adapters.
 ---
 
 A `Reasoner` turns the user's words into a streamed reply. It is the only contract between Syrinx and your LLM or agent framework. The types come from `@kuralle-syrinx/core`.
@@ -60,6 +60,7 @@ A `ReasonerMessage` has a `role` (`system`, `user`, `assistant` or `tool`), a `c
 | `tool-call` | `toolId`, `toolName`, `args` | Reported as `agent_tool_call` |
 | `tool-result` | `toolId`, `toolName`, `result` | Reported as `agent_tool_result` |
 | `client-message` | `payload` | Sent to the client, not spoken |
+| `stage-timing` | `stage`, `durationMs` | Reported as the `reasoner.<stage>_ms` metric, not spoken |
 | `control` | `name`, `payload` | Framework signal, not spoken |
 | `blocked` | `userFacingMessage`, `payload?` | A guardrail stopped the reply. The message is spoken |
 | `suspended` | `runId`, `prompt?`, `payload` | The run waits for input |
@@ -67,6 +68,28 @@ A `ReasonerMessage` has a `role` (`system`, `user`, `assistant` or `tool`), a `c
 | `finish` | `reason`, `text`, `usage?` | The turn ended |
 
 `finish.reason` is `stop`, `tool` or `length`. Include `usage` so that [cost tracking](/reference/usage-and-pricing/) works.
+
+### Report where the time goes
+
+Yield a `stage-timing` part after slow work that comes before the first token. `stage` is `retrieval`, `routing` or `tool`.
+
+```ts
+import type { Reasoner } from '@kuralle-syrinx/core';
+
+export const withRetrieval = (
+  search: (query: string) => Promise<string>,
+  answer: (facts: string) => Reasoner,
+): Reasoner => ({
+  async *stream(turn) {
+    const startedAt = Date.now();
+    const facts = await search(turn.userText);
+    yield { type: 'stage-timing', stage: 'retrieval', durationMs: Date.now() - startedAt };
+    yield* answer(facts).stream(turn);
+  },
+});
+```
+
+Retrieval time also reaches the browser as `retrievalMs`. See [Observability](/reference/observability/#split-llm-time).
 
 ## Ready-made adapters
 
@@ -79,6 +102,29 @@ A `ReasonerMessage` has a `role` (`system`, `user`, `assistant` or `tool`), a `c
 | `fromMastraAgent(agent)` | `@kuralle-syrinx/mastra` | A Mastra agent |
 
 Kuralle stores its own conversation history. The others receive history from `ReasoningBridge`.
+
+The AI SDK adapters need `ai` version 7. The history can contain messages with the `system` role, which AI SDK 7 rejects by default. `fromStreamText` allows them for you. With the other two adapters, set `allowSystemInMessages: true` yourself:
+
+```ts
+import { ToolLoopAgent, streamText, type LanguageModel } from 'ai';
+import { fromAiSdkAgent, fromStreamFactory } from '@kuralle-syrinx/aisdk';
+
+export const fromAgent = (model: LanguageModel) =>
+  fromAiSdkAgent(new ToolLoopAgent({ model, instructions: 'Be brief.', allowSystemInMessages: true }));
+
+export const fromFactory = (model: LanguageModel) =>
+  fromStreamFactory(async function* ({ messages, signal }) {
+    yield* streamText({
+      model,
+      instructions: 'Be brief.',
+      messages,
+      abortSignal: signal,
+      allowSystemInMessages: true,
+    }).stream;
+  });
+```
+
+`fromStreamText` sends the session ID as OpenAI's prompt cache key. OpenAI accepts at most 64 characters, so Syrinx shortens longer IDs. Call `boundPromptCacheKey(key)` from `@kuralle-syrinx/core` to do the same in your own reasoner.
 
 ## `ReasoningBridge` options
 
@@ -101,6 +147,12 @@ Set these in `plugins.bridge`:
 | `prewarm_timeout_ms` | `10000` | Limit for warm-up |
 | `max_history_turns` | `12` | Turns of history sent to the reasoner |
 
+### Speculative replies need an early signal
+
+`speculative: true` works only when a plugin sends `eos.interim`. Of the plugins Syrinx ships, `DeepgramFluxSTTPlugin` and `PipecatEOSPlugin` do. With any other setup, the session prints a warning when it starts and records the metric `speculative.unsupported_stt`.
+
+Keep tools with side effects out of speculative replies. A draft can run a tool and then be discarded.
+
 ### Summarise long calls
 
 ```ts
@@ -121,12 +173,13 @@ Compaction starts above `highWaterTokens` and keeps the newest `retainMessages` 
 
 ## Combine reasoners
 
-| Class | What it does |
+| Export | What it does |
 |---|---|
 | `HedgedReasoner` | Starts a backup when the primary is slow, and keeps the first to answer |
 | `RoutingReasoner` | Sends each turn to the reasoner that your `classify` function picks |
+| `createTalkerThinkerReasoner` | Lets a fast talker answer or speak a lead-in while a thinker works |
 
-Both come from `@kuralle-syrinx/core` and are reasoners themselves, so you can nest them.
+All three come from `@kuralle-syrinx/core` and produce reasoners, so you can nest them. `BackgroundThinker` runs a reasoner beside the call and speaks its answer later. Both are explained in [the talking–thinking model](/guides/talking-thinking/).
 
 ```ts
 import { RoutingReasoner, type Reasoner } from '@kuralle-syrinx/core';
@@ -141,6 +194,16 @@ export const route = (fast: Reasoner, smart: Reasoner): Reasoner =>
   });
 ```
 
+## When a reasoner fails
+
+Every failure ends the turn with an `error` part or a thrown error. Syrinx never drops it:
+
+- The session emits an `error` event with `stage: 'llm.error'`.
+- The server prints one line with `console.error`.
+- Browser clients receive an `error` message with `component: 'llm.error'`.
+
+The `category` tells you whether a retry can help. A `402` payment error is not recoverable, and a `429` rate limit is. Syrinx does not retry again after the AI SDK has used up its own retries.
+
 ## Pause for input
 
 A `suspended` part ends the turn and saves `runId`. The caller hears `prompt`. When the caller answers, the bridge calls `stream` again with `resume`. Give the bridge a `runStore` so that the pause survives a restart.
@@ -148,5 +211,6 @@ A `suspended` part ends the turn and saves `runId`. The caller hears `prompt`. W
 ## Related pages
 
 - [Build a voice agent](/guides/building-a-voice-agent/)
+- [The talking–thinking model](/guides/talking-thinking/)
 - [Failover and resilience](/guides/failover-and-resilience/)
 - [Packets](/reference/packets/)

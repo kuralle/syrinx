@@ -28,20 +28,38 @@ bundle "$ROOT/packages/server-workers/src/worker.ts" --outfile="$OUT_FILE" --met
 bundle "$ROOT/packages/cartesia/src/index.ts" --outfile="$PROVIDER_OUT_FILE"
 bundle "$ROOT/packages/silero-vad/src/workers.ts" --outfile="$VAD_OUT_FILE"
 
-for pattern in 'from "ws"' 'onnxruntime-node' 'onnxruntime-web' 'node:net' 'node:http' 'node:tls' 'createServer(' '.handleUpgrade(' 'WebAssembly.Module(' 'getBuiltinModule'; do
+for pattern in 'from "ws"' 'onnxruntime-node' 'onnxruntime-web' 'node:net' 'node:http' 'node:tls' 'createServer(' '.handleUpgrade(' 'WebAssembly.Module('; do
   if grep -Fq "$pattern" "$OUT_FILE" "$PROVIDER_OUT_FILE" "$VAD_OUT_FILE"; then
     echo "edge bundle contains forbidden pattern: $pattern" >&2
     exit 1
   fi
 done
 
+if grep -Fq 'getBuiltinModule' "$PROVIDER_OUT_FILE" "$VAD_OUT_FILE"; then
+  echo "provider or VAD edge bundle loads Node built-ins" >&2
+  exit 1
+fi
+
 if grep -Fq 'node:fs' "$PROVIDER_OUT_FILE" "$VAD_OUT_FILE"; then
   echo "provider or VAD edge bundle imports node:fs" >&2
   exit 1
 fi
 
-node - "$META_FILE" <<'NODE'
+node - "$META_FILE" "$ROOT/packages/server-workers" <<'NODE'
+const { readFileSync } = require("node:fs");
+const { resolve } = require("node:path");
 const { inputs } = require(process.argv[2]);
+const optionalTelemetry = /node_modules\/ai\/dist\/[^/]+\.js$/;
+const builtinLoaders = Object.keys(inputs)
+  .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
+  .filter((file) => {
+    const calls = readFileSync(resolve(process.argv[3], file), "utf8").match(/(\?\.)?getBuiltinModule(\?\.\()?/g) ?? [];
+    return optionalTelemetry.test(file) ? calls.some((call) => call !== "?.getBuiltinModule?.(") : calls.length > 0;
+  });
+if (builtinLoaders.length > 0) {
+  console.error(`edge bundle loads Node built-ins: ${builtinLoaders.join(", ")}`);
+  process.exit(1);
+}
 const firstParty = Object.entries(inputs).filter(([file]) => !file.includes("node_modules/"));
 const offenders = firstParty
   .filter(([, input]) => input.imports.some((imported) => /^(node:)?fs(\/|$)/.test(imported.path)))

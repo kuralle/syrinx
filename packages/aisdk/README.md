@@ -1,6 +1,6 @@
 # @kuralle-syrinx/aisdk
 
-Runs any reasoner inside a [Syrinx](https://github.com/kuralle/syrinx) voice agent, with adapters for the Vercel AI SDK 6. It works on Node.js 22 and Cloudflare Workers.
+Runs any reasoner inside a [Syrinx](https://github.com/kuralle/syrinx) voice agent, with adapters for the Vercel AI SDK 7. It works on Node.js 22 and Cloudflare Workers.
 
 `ReasoningBridge` is the plugin for the `bridge` slot. It also runs reasoners that do not use the AI SDK, such as Kuralle and Mastra.
 
@@ -27,6 +27,21 @@ export function addReasoner(session: VoiceAgentSession): void {
 }
 ```
 
+### Turn off reasoning for voice
+
+Reasoning tokens arrive before the first spoken word. With `gpt-6-luna` and `@ai-sdk/openai` 4, `reasoningEffort` is the only setting you need:
+
+```ts
+import { fromStreamText } from '@kuralle-syrinx/aisdk';
+import { openai } from '@ai-sdk/openai';
+
+export const reasoner = fromStreamText({
+  model: openai('gpt-6-luna'),
+  system: 'You are a concise phone assistant.',
+  providerOptions: { openai: { reasoningEffort: 'none' } },
+});
+```
+
 ## Exports
 
 | Export | Purpose |
@@ -43,7 +58,7 @@ Pass these as the second argument of `ReasoningBridge`:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `speculative` | Off | Start the reply on an early end-of-turn signal |
+| `speculative` | Off | Start the reply on an early end-of-turn signal. Needs Deepgram Flux or `PipecatEOSPlugin` |
 | `turnCompletionTagging` | Off | Ask the model whether the caller has finished |
 | `historyCompaction` | Off | Summarise old messages |
 | `sessionStore`, `sessionId` | None | Save history between sessions |
@@ -56,6 +71,12 @@ Set these in `plugins.bridge`:
 | `timeout_ms` | `30000` | Limit for one reply |
 | `prewarm_timeout_ms` | `10000` | Limit for warm-up |
 | `max_history_turns` | `12` | Turns of history sent to the reasoner |
+
+## Upgrade from AI SDK 6
+
+Install `ai` version 7 and `@ai-sdk/openai` version 4. `fromStreamText` keeps its `system` option. With `fromAiSdkAgent` and `fromStreamFactory`, set `allowSystemInMessages: true` on your `ToolLoopAgent` or `streamText` call, because the history can contain system messages.
+
+## Tools
 
 If you use tools, set `stopWhen` in `fromStreamText` so that the model can speak after a tool call.
 

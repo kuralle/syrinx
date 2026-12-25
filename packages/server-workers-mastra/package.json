@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/server-workers-mastra",
-  "version": "6.0.1",
+  "version": "6.1.0",
   "private": false,
   "description": "Cloudflare Workers voice host template wiring Syrinx to a Mastra reasoner",
   "keywords": [
@@ -33,20 +33,20 @@
     "prepublishOnly": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^3.0.67",
+    "@ai-sdk/openai": "^4.0.0",
     "@kuralle-syrinx/core": "workspace:*",
     "@kuralle-syrinx/aisdk": "workspace:*",
     "@kuralle-syrinx/mastra": "workspace:*",
     "@mastra/cloudflare": "^1.4.1",
-    "@mastra/core": "^1.41.0",
+    "@mastra/core": "^1.47.0",
     "zod": "^4.1.8"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260601.0",
+    "@cloudflare/workers-types": "^4.20260625.1",
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.2.6",
-    "wrangler": "^4.19.0"
+    "wrangler": "4.105.0"
   },
   "publishConfig": {
     "main": "./dist/worker.js",

@@ -64,10 +64,10 @@ export function buildPackageJson(opts: ResolvedOptions): string {
 
   if (opts.runtime === "cloudflare") {
     dependencies["@kuralle-syrinx/cf-agents"] = CORE_VERSION;
-    dependencies["agents"] = "0.14.0";
-    dependencies["ai"] = "^6.0.0";
-    devDependencies["@cloudflare/workers-types"] = "^4.20260601.1";
-    devDependencies["wrangler"] = "4.97.0";
+    dependencies["agents"] = "0.19.0";
+    dependencies["ai"] = "^7.0.0";
+    devDependencies["@cloudflare/workers-types"] = "^4.20260625.1";
+    devDependencies["wrangler"] = "4.105.0";
     scripts["check:wrangler-dry-run"] = "wrangler deploy --dry-run";
   }
 

@@ -42,6 +42,20 @@ Compare turns only when they have the same `anchor`. With `eos`, the time spent 
 
 `ttfaMs` stops when audio leaves the session. It excludes the network and the caller's speaker.
 
+## Split LLM time
+
+`llmTtftMs` covers everything the reasoner does before its first token, including retrieval. Reasoners that yield `stage-timing` parts split it further:
+
+| Metric | Time spent |
+|---|---|
+| `reasoner.retrieval_ms` | Searching for facts |
+| `reasoner.routing_ms` | Choosing a model or agent |
+| `reasoner.tool_ms` | Running a tool |
+
+They arrive as `metric.conversation` packets. Browser clients also receive the turn's total retrieval time as `retrievalMs` in the `metrics` message. The field is absent when the reasoner reports no retrieval.
+
+`retrievalMs` is part of `llmTtftMs`, so do not add the two. The Kuralle adapter reports retrieval for you. For your own reasoner, see [Report where the time goes](/reference/reasoner/#report-where-the-time-goes).
+
 ## Read start-up time
 
 The `session_start` event reports `totalMs`, `transportMs`, `admissionMs`, `pluginInitMs` and `unattributedMs`. High `pluginInitMs` usually means a provider was slow to connect.
@@ -92,6 +106,12 @@ These arrive as `metric.conversation` packets with a `name` and a string `value`
 | `twilio.media_chunk_gap`, `telnyx.media_chunk_gap` | Lost phone audio |
 | `carrier.*.error` | A DTMF or transfer request failed |
 | `llm.finish_reason` | `length` means replies are cut short |
+| `talker_thinker.route` | `direct`, `think` or `unlabelled`. Many `unlabelled` turns mean the talker ignores its prompt |
+| `speculative.unsupported_stt` | `1` means `speculative: true` does nothing with this STT plugin |
+
+## Read errors
+
+Every component error is reported in three places: the session's `error` event, one `console.error` line on the server and the `error` message to browser clients. LLM failures use `llm.error` as the `stage`, or as the `component` in the browser message.
 
 ## Find who is at fault
 

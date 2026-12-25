@@ -1,3 +1,4 @@
+import { RetryError } from "ai";
 import { describe, expect, it } from "vitest";
 import {
   Route,
@@ -264,6 +265,64 @@ describe("ReasoningBridge", () => {
       packet: expect.objectContaining({ kind: "llm.error", contextId: "turn-1", ...fields }),
     });
     expect(t.kinds()).not.toContain("llm.done");
+  });
+
+  describe("a provider that refuses the request", () => {
+    const refusal = (statusCode: number) =>
+      Object.assign(new Error("credit_balance_exhausted: no credit remaining"), { statusCode });
+    const failures: Array<[string, (cause: Error) => Reasoner]> = [
+      ["yields an error part", (cause) => scriptedReasoner([{ type: "error", cause, recoverable: false }]).reasoner],
+      ["throws while streaming", (cause) => fromStreamFactory(async function* () { throw cause; })],
+      ["throws before streaming", (cause) => ({ stream: () => { throw cause; } })],
+    ];
+    const statuses = [
+      [402, "resource_exhausted", false],
+      [429, "rate_limit", true],
+    ] as const;
+
+    it.each(failures.flatMap(([how, open]) => statuses.map((status) => [how, open, ...status] as const)))(
+      "emits llm.error when the reasoner %s (%s %i)",
+      async (_how, open, statusCode, category, isRecoverable) => {
+        const cause = refusal(statusCode);
+        const t = await openBridge(open(cause));
+        t.complete("turn-1", "Hi");
+        await t.seen("llm.error");
+        await t.close();
+
+        expect(t.packets.filter(({ packet }) => packet.kind === "llm.error")).toEqual([
+          {
+            route: Route.Critical,
+            packet: expect.objectContaining({ component: "llm", contextId: "turn-1", category, cause, isRecoverable }),
+          },
+        ]);
+        expect(t.kinds()).not.toContain("llm.done");
+      },
+    );
+
+    it("does not repeat a request the AI SDK has already retried", async () => {
+      const lastError = refusal(429);
+      const cause = new RetryError({ message: "Failed after 3 attempts", reason: "maxRetriesExceeded", errors: [lastError] });
+      const { reasoner, turns } = scriptedReasoner([{ type: "error", cause, recoverable: true }]);
+      const t = await openBridge(reasoner, {}, { retry_max_attempts: 3 });
+      t.complete("turn-1", "Hi");
+      await t.seen("llm.error");
+      await t.close();
+
+      expect(turns).toHaveLength(1);
+      expect(t.of("llm.error")).toEqual([expect.objectContaining({ category: "rate_limit", isRecoverable: true })]);
+    });
+  });
+
+  it("records a stage timing as a whole-millisecond metric without speaking it", async () => {
+    const timing: ReasoningPart = { type: "stage-timing", stage: "retrieval", durationMs: 184.6 };
+    const { reasoner } = scriptedReasoner([timing, ...replyParts("March 31.")]);
+    const t = await openBridge(reasoner);
+    t.complete("turn-1", "When is the deadline?");
+    await t.seen("llm.done");
+    await t.close();
+
+    expect(t.metrics("reasoner.retrieval_ms")).toEqual([expect.objectContaining({ contextId: "turn-1", value: "185" })]);
+    expect(t.of("llm.done")).toEqual([expect.objectContaining({ text: "March 31." })]);
   });
 
   it("clears per-turn state when a generation errors before commit", async () => {

@@ -149,6 +149,7 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
     disableConfig: {
       emit_eos_on_final: false,
     },
+    supportsSpeculative: true,
   };
 
   audioCapabilities: AudioCapabilities = {};

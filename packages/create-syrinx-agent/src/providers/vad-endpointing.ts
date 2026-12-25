@@ -1,7 +1,7 @@
 import type { EndpointingProvider, VadProvider } from "../options.js";
 import type { SidecarPluginEmission } from "./types.js";
 
-const PKG_VERSION = "^6.0.1";
+const PKG_VERSION = "^6.1.0";
 
 export const VAD_SIDECAR_PROVIDERS: Readonly<Record<VadProvider, SidecarPluginEmission | undefined>> = {
   "silero-vad": {

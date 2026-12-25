@@ -381,6 +381,8 @@ export {
 
 export { isCompleteVoiceText, normalizeForSpeech, stripLeakedToolCalls } from "./voice-text.js";
 
+export { boundPromptCacheKey } from "./prompt-cache-key.js";
+
 export {
   type Reasoner,
   type ReasonerCapabilities,
@@ -390,6 +392,7 @@ export {
   type ReasonerMessage,
   type ReasonerUsage,
   type ReasoningPart,
+  type ReasoningStage,
 } from "./reasoner.js";
 
 export {
@@ -406,6 +409,20 @@ export {
   type RoutingReasonerOptions,
   type ReasonerRoute,
 } from "./reasoner-route.js";
+
+export {
+  createTalkerThinkerReasoner,
+  TALKER_THINKER_PROMPT_MIXIN,
+  type TalkerThinkerOptions,
+  type TalkerThinkerRoute,
+} from "./talker-thinker.js";
+export {
+  BackgroundThinker,
+  type BackgroundThinkerOptions,
+  type BackgroundThinkerRequest,
+  type BackgroundThinkerResult,
+  type BackgroundThinkerScheduling,
+} from "./background-thinker.js";
 
 export {
   applyQueryParams,

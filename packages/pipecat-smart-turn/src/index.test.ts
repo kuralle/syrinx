@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { PipelineBusImpl } from "@kuralle-syrinx/core";
+import { describe, expect, it, vi } from "vitest";
+import { PipelineBusImpl, VoiceAgentSession } from "@kuralle-syrinx/core";
 import { pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
 import { PipecatEOSPlugin, type SmartTurnPredictor } from "./index.js";
@@ -368,4 +368,16 @@ describe("PipecatEOSPlugin — absolute turn duration cap", () => {
     expect(t.completions).toEqual([]);
     await t.close();
   });
+});
+
+it("gives a speculative reasoner the early end of turn it needs", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  const session = new VoiceAgentSession({ plugins: {}, endpointingOwner: "smart_turn" });
+  const predictor = { initialize: async () => {}, predict: async () => 1, close: async () => {} };
+  session.registerPlugin("eos", new PipecatEOSPlugin(predictor));
+  session.registerPlugin("bridge", { speculative: true, initialize: async () => {}, close: async () => {} });
+  await session.start();
+  await session.close();
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
 });

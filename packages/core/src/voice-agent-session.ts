@@ -558,6 +558,7 @@ export class VoiceAgentSession {
     this.busStartPromise = this.bus.start();
 
     this.buildInitChain();
+    this.warnIfSpeculationHasNoTrigger();
 
     try {
       await runInitChain(this.bus, this.initSteps);
@@ -1921,6 +1922,11 @@ export class VoiceAgentSession {
       category: pkt.category,
       layer: "infrastructure",
     });
+    if (pkt.component !== "iu_ledger") {
+      console.error(
+        `VoiceAgentSession: ${pkt.component} error (${pkt.category}) in context "${pkt.contextId}": ${pkt.cause.message}`,
+      );
+    }
     this.emit("error", {
       tsMs: pkt.timestampMs,
       stage: `${pkt.component}.error`,
@@ -2098,6 +2104,17 @@ export class VoiceAgentSession {
         ...disabled,
       };
     }
+  }
+
+  private warnIfSpeculationHasNoTrigger(): void {
+    const plugins = [...this.plugins.values()].filter((plugin) => this.shouldInitializePlugin(plugin));
+    if (!plugins.some((plugin) => plugin.speculative)) return;
+    if (plugins.some((plugin) => plugin.endpointingCapability?.supportsSpeculative)) return;
+    console.warn(
+      "VoiceAgentSession: `speculative: true` has no effect because no active STT or EOS plugin emits eos.interim. " +
+        "Use Deepgram Flux or PipecatEOSPlugin, or remove `speculative`.",
+    );
+    this.bus.push(Route.Background, make.metric("", "speculative.unsupported_stt", "1"));
   }
 
   private shouldInitializePlugin(plugin: VoicePlugin): boolean {

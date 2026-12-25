@@ -9,6 +9,28 @@ We measured this on 2026-12-25 with Syrinx 6.0.1, live providers and a Durable O
 
 This post explains where the time went, what helped, what did not, and how to repeat the work on your own agent.
 
+## What shipped in 6.1.0
+
+Syrinx 6.1.0 turns the lessons from this post into package features. The measurements in this post are still from 6.0.1. We have not repeated them on 6.1.0.
+
+**AI SDK 7.** `@kuralle-syrinx/aisdk` now uses `ai` 7, and works with `@ai-sdk/openai` 4. We captured the request that `@ai-sdk/openai` 4.0.144 builds for `gpt-6-luna`, without calling OpenAI:
+
+| `providerOptions.openai` | `reasoning` in the request |
+|---|---|
+| `{ reasoningEffort: 'none' }` | `{ "effort": "none" }` |
+| Not set | Not sent, so OpenAI uses its default |
+
+You no longer need `forceReasoning: true`. You still need `reasoningEffort: 'none'`.
+
+**Four guardrails.**
+
+- **Errors are never silent.** A failed LLM call reaches the session's `error` event, the server log and the browser client.
+- **`speculative: true` warns when it does nothing.** The session names the plugins that support it: Deepgram Flux and `PipecatEOSPlugin`.
+- **Retrieval has its own number.** Reasoners can yield `stage-timing`, and the browser receives `retrievalMs`.
+- **Long session IDs are safe.** `boundPromptCacheKey` keeps OpenAI's cache key within 64 characters.
+
+**Two helpers in `@kuralle-syrinx/core`.** `createTalkerThinkerReasoner` is [Pattern 1](#pattern-1-one-reply-two-models), and `BackgroundThinker` is [Pattern 2](#pattern-2-the-thinker-works-across-turns). You no longer need to copy the code below. See [the talking–thinking model](/guides/talking-thinking/) for examples.
+
 ## The thesis: a cascade is slow because of what you put in it
 
 A cascade runs three models in a row: speech-to-text (STT), a language model (LLM) and text-to-speech (TTS). Its reputation for slowness comes mostly from work placed in front of the first LLM token.
@@ -61,9 +83,11 @@ GPT-6 Luna is a small, fast model, but it reasons before it answers. If you do n
 
 Reasoning tokens arrive before the first spoken word. The caller hears them as silence.
 
-### The obvious code does not work
+### The obvious code did not work on AI SDK 6
 
-This looks right, but it still runs at `medium` with `ai` 6.0.191 and `@ai-sdk/openai` 3.0.67:
+Syrinx 6.1.0 uses AI SDK 7, where the first example below works as written. This section explains what happened in our 6.0.1 tests.
+
+This looks right, but it ran at `medium` with `ai` 6.0.191 and `@ai-sdk/openai` 3.0.67:
 
 ```ts
 import { createOpenAI } from '@ai-sdk/openai';
@@ -78,7 +102,7 @@ export const stillReasons = fromStreamText({
 });
 ```
 
-That SDK version does not recognise `gpt-6-luna` as a reasoning model. It drops the setting from the Responses API request and only returns a warning. Add `forceReasoning: true` to send it:
+That SDK version does not recognise `gpt-6-luna` as a reasoning model. It drops the setting from the Responses API request and only returns a warning. On that version, add `forceReasoning: true` to send it:
 
 ```ts
 import { createOpenAI } from '@ai-sdk/openai';
@@ -237,7 +261,9 @@ caller ─▶ STT ─▶ Talker ─ DIRECT ─▶ short reply ──────
 
 The label is the routing decision, so no separate classifier call is needed. Both parts form one reply in one turn. An interruption therefore stops both through the same `AbortSignal`.
 
-This is the reasoner we ran live. Save it as `talker-thinker.ts`:
+Since 6.1.0, import `createTalkerThinkerReasoner` from `@kuralle-syrinx/core` instead of copying this code. The built-in version takes one options object: `{ talker, thinker }`.
+
+This is the reasoner we ran live on 6.0.1, in `talker-thinker.ts`:
 
 ```ts
 import type { Reasoner, ReasonerTurn, ReasoningPart } from '@kuralle-syrinx/core';
@@ -379,7 +405,9 @@ We also interrupted the agent six times while the Thinker was working. The Think
 
 Pattern 1 holds the turn until the answer is ready. For work that takes ten seconds or more, let the Talker finish its turn and keep chatting. The Thinker speaks when it is done and the line is quiet.
 
-Syrinx already has most of the parts:
+Since 6.1.0, use `BackgroundThinker` from `@kuralle-syrinx/core`. The code below is our 6.0.1 prototype, kept to show how it works.
+
+Syrinx 6.0.1 already had most of the parts:
 
 | Need | What exists in `@kuralle-syrinx/core` |
 |---|---|
@@ -530,10 +558,9 @@ export function registerTalkerAndThinker(session: VoiceAgentSession, talker: Rea
 
 Include `bridge: {}` and `thinker: {}` in the session's `plugins`, next to `stt` and `tts`. Call the function before `session.start()`.
 
-We tested Pattern 2 against a real `VoiceAgentSession` with stand-in models and speech. We have not measured it on a live call. Two small additions would make it a built-in feature:
+We tested Pattern 2 against a real `VoiceAgentSession` with stand-in models and speech. We have not measured it on a live call.
 
-- `withVoice` in `@kuralle-syrinx/cf-agents` needs a way to register extra plugins.
-- `inject.message` needs its own `WHEN_IDLE` option, so that you do not write the idle check.
+The built-in `BackgroundThinker` includes the idle check. One limit remains: `withVoice` in `@kuralle-syrinx/cf-agents` has no way to register extra plugins, so Pattern 2 needs a session that you build yourself.
 
 ### Choose an architecture
 
@@ -566,7 +593,8 @@ It does not cover phone carriers, native realtime models or the caller's own net
 
 - Node.js 22 or later.
 - A Cloudflare account and Wrangler, signed in with `npx wrangler login`.
-- A Worker that already runs a Syrinx 6.0.1 cascade. If you do not have one, follow [Deploy on Cloudflare Workers](/guides/deploy-on-cloudflare/) first.
+- Wrangler 4.105.0 or later. Older versions run a local Workers runtime that `agents` 0.19 does not support.
+- A Worker that already runs a Syrinx cascade. If you do not have one, follow [Deploy on Cloudflare Workers](/guides/deploy-on-cloudflare/) first.
 - `DEEPGRAM_API_KEY` and `OPENAI_API_KEY`, stored as Worker secrets. Step 11 also needs `CARTESIA_API_KEY`.
 - Durable Objects placed in US-East with the location hint `enam`, near the provider APIs.
 
@@ -575,8 +603,8 @@ It does not cover phone carriers, native realtime models or the caller's own net
 1. Install the packages.
 
    ```bash
-   npm install agents ai @ai-sdk/openai @kuralle-syrinx/core@6.0.1 @kuralle-syrinx/aisdk@6.0.1 \
-     @kuralle-syrinx/cf-agents@6.0.1 @kuralle-syrinx/deepgram@6.0.1 @kuralle-syrinx/ws@6.0.1
+   npm install agents@0.19 ai@7 @ai-sdk/openai@4 @kuralle-syrinx/core@6.1.0 @kuralle-syrinx/aisdk@6.1.0 \
+     @kuralle-syrinx/cf-agents@6.1.0 @kuralle-syrinx/deepgram@6.1.0 @kuralle-syrinx/ws@6.1.0
    ```
 
 2. Save this probe as `measure.mjs`. It sends five typed questions and prints the server timing for each reply.
@@ -655,7 +683,7 @@ It does not cover phone carriers, native realtime models or the caller's own net
      reasoner: (env) => fromStreamText({
        model: createOpenAI({ apiKey: env.OPENAI_API_KEY })('gpt-6-luna'),
        system: SYSTEM,
-       providerOptions: { openai: { reasoningEffort: 'none', forceReasoning: true } },
+       providerOptions: { openai: { reasoningEffort: 'none' } },
      }),
      speculative: true,
    }) {}
@@ -680,7 +708,7 @@ It does not cover phone carriers, native realtime models or the caller's own net
     npx wrangler deploy
     ```
 
-11. Optional: try Cartesia Sonic-3. Install `@kuralle-syrinx/cartesia@6.0.1`, add `CARTESIA_API_KEY` to `Env`, and replace the `tts` field with this stage:
+11. Optional: try Cartesia Sonic-3. Install `@kuralle-syrinx/cartesia@6.1.0`, add `CARTESIA_API_KEY` to `Env`, and replace the `tts` field with this stage:
 
     ```ts
     import { CartesiaTTSPlugin } from '@kuralle-syrinx/cartesia';
@@ -692,21 +720,20 @@ It does not cover phone carriers, native realtime models or the caller's own net
     });
     ```
 
-12. Optional: hide a slow agent. If you kept retrieval or tools, wrap your agent with the Talker from [Pattern 1](#pattern-1-one-reply-two-models), and use the result as `reasoner`:
+12. Optional: hide a slow agent. If you kept retrieval or tools, wrap your agent with a Talker, as in [Pattern 1](#pattern-1-one-reply-two-models), and use the result as `reasoner`:
 
     ```ts
-    import type { Reasoner } from '@kuralle-syrinx/core';
+    import { TALKER_THINKER_PROMPT_MIXIN, createTalkerThinkerReasoner, type Reasoner } from '@kuralle-syrinx/core';
     import { fromStreamText } from '@kuralle-syrinx/aisdk';
     import { createOpenAI } from '@ai-sdk/openai';
-    import { createTalkerThinkerReasoner } from './talker-thinker.js';
 
     export function withTalker(apiKey: string, talkerPrompt: string, thinker: Reasoner): Reasoner {
       const talker = fromStreamText({
         model: createOpenAI({ apiKey })('gpt-6-luna'),
-        system: talkerPrompt,
-        providerOptions: { openai: { reasoningEffort: 'none', forceReasoning: true } },
+        system: `${talkerPrompt}\n\n${TALKER_THINKER_PROMPT_MIXIN}`,
+        providerOptions: { openai: { reasoningEffort: 'none' } },
       });
-      return createTalkerThinkerReasoner(talker, thinker);
+      return createTalkerThinkerReasoner({ talker, thinker });
     }
     ```
 
@@ -729,7 +756,7 @@ It does not cover phone carriers, native realtime models or the caller's own net
    const { usage } = await generateText({
      model: openai('gpt-6-luna'),
      prompt: 'What is 17 times 23?',
-     providerOptions: { openai: { reasoningEffort: 'none', forceReasoning: true } },
+     providerOptions: { openai: { reasoningEffort: 'none' } },
    });
    console.log(usage.outputTokenDetails.reasoningTokens);
    ```
@@ -760,14 +787,14 @@ It does not cover phone carriers, native realtime models or the caller's own net
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `llmTtftMs` jumps on harder questions | The effort setting is missing or was dropped | Add `forceReasoning: true` and repeat check 1 |
+| `llmTtftMs` jumps on harder questions | The effort setting is missing or was dropped | Set `reasoningEffort: 'none'` and repeat check 1. On AI SDK 6, also add `forceReasoning: true` |
 | Replies are fast but arithmetic is wrong | Effort `none` weakens multi-step answers | Use a tool, or send those questions to a Thinker |
-| `speculative: true` changes nothing | The STT plugin sends no early signal | Use Deepgram Flux with `eager_eot_threshold` |
+| `speculative: true` changes nothing, and 6.1.0 logs a warning | The STT plugin sends no early signal | Use Deepgram Flux with `eager_eot_threshold` |
 | The agent answers half a question | The Flux thresholds are too eager | Raise `eot_threshold` to 0.85 |
 | Later sentences start late on a busy call | Deepgram allows 20 flushes in 60 seconds. Syrinx uses 15 for sentences | Ask for fewer, longer sentences, or use Cartesia |
 | `textAggregationMs` is high after "The deadline is March 31." | A period after a digit may be a decimal point, so Syrinx waits for more text | Ask for wording such as "March 31 is the deadline." |
 | Only the first turn is slow | New connections and a cold start | Report first turns separately from later ones |
-| A session fails with `prompt_cache_key` too long | A Kuralle agent sends the session ID as OpenAI's cache key, which has a limit of 64 characters | Use session IDs of 64 characters or fewer |
+| A session fails with `prompt_cache_key` too long | An older version sends the session ID as OpenAI's cache key, which has a limit of 64 characters | Upgrade to 6.1.0 and Kuralle 0.28 or later, or use shorter session IDs |
 | A stage shows 0 ms | The Workers clock [moves only after I/O](https://developers.cloudflare.com/workers/runtime-apis/performance/) | Compare totals and medians, not single stages |
 
 To undo a deployment, run `npx wrangler rollback`.
@@ -777,7 +804,7 @@ To undo a deployment, run `npx wrangler rollback`.
 | Package | Option | Value | Tradeoff |
 |---|---|---|---|
 | `@ai-sdk/openai` | `reasoningEffort` | `'none'` | Faster first token, weaker multi-step answers |
-| `@ai-sdk/openai` | `forceReasoning` | `true` | Needed only while the SDK does not know the model |
+| `@ai-sdk/openai` | `forceReasoning` | `true` | Needed only on AI SDK 6. `@ai-sdk/openai` 4 does not need it |
 | `@kuralle-syrinx/cf-agents` | `speculative` | `true` | Discarded drafts cost LLM calls |
 | `@kuralle-syrinx/deepgram` | `eot_threshold` | `0.85` | Fewer split turns, slightly slower turn end |
 | `@kuralle-syrinx/deepgram` | `eager_eot_threshold` | `0.3` | Earlier drafts, more of them discarded |
@@ -804,7 +831,7 @@ To undo a deployment, run `npx wrangler rollback`.
 
 **An older comparison.** The 6.0.0 row, the first 6.0.1 row and the native realtime figure come from earlier runs that day. The realtime figure has only 2 turns, so treat it as a hint.
 
-**Code checks.** Every TypeScript sample type-checks against the 6.0.1 source. We ran the complete Worker and the probe from the procedure locally, with live Deepgram and a stand-in for OpenAI. The live numbers come from equivalent code in the reference Worker.
+**Code checks.** Every TypeScript sample type-checks against the 6.1.0 source. We ran the 6.0.1 version of the complete Worker and the probe locally, with live Deepgram and a stand-in for OpenAI. The live numbers come from equivalent code in the reference Worker.
 
 **Not tested.** We did not test phone calls, noisy audio, callers in other regions, load or long conversations. We also did not test Gemini Live, or Pattern 2 on a live call.
 

@@ -6,6 +6,7 @@ export type EndpointingOwner = "provider_stt" | "smart_turn";
 export interface EndpointingCapability {
   readonly owner: EndpointingOwner;
   readonly disableConfig?: PluginConfig;
+  readonly supportsSpeculative?: boolean;
 }
 
 export interface SttReconfigurePartial {
@@ -35,6 +36,8 @@ export interface VoicePlugin {
   readonly endpointingCapability?: EndpointingCapability;
 
   readonly sttReconfigure?: SttReconfigure;
+
+  readonly speculative?: boolean;
 
   bindIuLedger?(ledger: import("./iu-ledger.js").IuLedger): void;
 

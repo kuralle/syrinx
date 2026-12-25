@@ -126,6 +126,7 @@ export type SyrinxStudioMessage =
       readonly anchor?: "speech_end" | "eos";
       readonly unattributedMs?: number;
       readonly eouDelayMs?: number;
+      readonly retrievalMs?: number;
       readonly llmTtftMs?: number;
       readonly textAggregationMs?: number;
       readonly ttsTtfbMs?: number;
@@ -857,6 +858,7 @@ function parseStudioMessage(value: unknown): SyrinxStudioMessage {
       ttfaMs: optionalNumber(value.ttfaMs, "metrics.ttfaMs"),
       unattributedMs: optionalNumber(value.unattributedMs, "metrics.unattributedMs"),
       eouDelayMs: optionalNumber(value.eouDelayMs, "metrics.eouDelayMs"),
+      retrievalMs: optionalNumber(value.retrievalMs, "metrics.retrievalMs"),
       llmTtftMs: optionalNumber(value.llmTtftMs, "metrics.llmTtftMs"),
       textAggregationMs: optionalNumber(value.textAggregationMs, "metrics.textAggregationMs"),
       ttsTtfbMs: optionalNumber(value.ttsTtfbMs, "metrics.ttsTtfbMs"),

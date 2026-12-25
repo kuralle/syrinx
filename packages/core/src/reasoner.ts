@@ -28,12 +28,15 @@ export interface ReasonerMessage {
   readonly toolCallId?: string;
 }
 
+export type ReasoningStage = "retrieval" | "routing" | "tool";
+
 export type ReasoningPart =
   | { readonly type: "text-delta"; readonly text: string }
   | { readonly type: "tool-call"; readonly toolId: string; readonly toolName: string; readonly args: Record<string, unknown> }
   | { readonly type: "tool-result"; readonly toolId: string; readonly toolName: string; readonly result: string }
   | { readonly type: "control"; readonly name: string; readonly payload: unknown }
   | { readonly type: "client-message"; readonly payload: unknown }
+  | { readonly type: "stage-timing"; readonly stage: ReasoningStage; readonly durationMs: number }
   | { readonly type: "blocked"; readonly userFacingMessage: string; readonly payload?: unknown }
   | { readonly type: "suspended"; readonly runId: string; readonly toolId?: string; readonly prompt?: string; readonly payload: unknown }
   | { readonly type: "error"; readonly cause: Error; readonly recoverable: boolean }

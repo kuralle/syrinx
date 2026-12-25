@@ -149,3 +149,17 @@ describe("buildVoiceSession", () => {
     expect(() => build({ stt: stage })).toThrow("withVoice: a cascade needs both `stt` and `tts`; got stt only");
   });
 });
+
+describe("speculative cascades", () => {
+  it.each([
+    ["warns when the STT cannot signal an early end of turn", undefined, 1],
+    ["stays quiet when it can", true, 0],
+  ])("%s", async (_case, supportsSpeculative, warnings) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const endpointingCapability = { owner: "provider_stt" as const, ...(supportsSpeculative ? { supportsSpeculative } : {}) };
+    const session = build({ ...bareCascade, speculative: true, stt: () => ({ plugin: { ...stubPlugin(), endpointingCapability } }) });
+    await session.start();
+    await session.close();
+    expect(warn).toHaveBeenCalledTimes(warnings);
+  });
+});

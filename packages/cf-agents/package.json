@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/cf-agents",
-  "version": "6.0.1",
+  "version": "6.1.0",
   "private": false,
   "description": "withVoice(Agent) \u2014 add a Syrinx realtime or cascaded voice pipeline to a Cloudflare agents SDK Agent",
   "keywords": [
@@ -54,9 +54,9 @@
     "agents": ">=0.14.0 <1.0.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260601.0",
+    "@cloudflare/workers-types": "^4.20260625.1",
     "@types/node": "^22.0.0",
-    "agents": "0.14.0",
+    "agents": "0.19.0",
     "typescript": "^5.7.0",
     "vitest": "^3.2.6"
   },

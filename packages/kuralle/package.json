@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/kuralle",
-  "version": "6.0.1",
+  "version": "6.1.0",
   "private": false,
   "description": "kuralle-agents bridge for Syrinx \u2014 run a kuralle runtime as the voice pipeline's reasoner",
   "keywords": [
@@ -36,7 +36,7 @@
     "@kuralle-agents/core": ">=0.13.0 <1"
   },
   "devDependencies": {
-    "@kuralle-agents/core": "^0.13.0",
+    "@kuralle-agents/core": "^0.29.1",
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.2.6"

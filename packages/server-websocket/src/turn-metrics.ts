@@ -33,6 +33,7 @@ export interface TurnTimestampState {
   endpointingOwner?: TurnEndOwner;
   endpointingReason?: TurnEndReason;
   forceFinalized?: boolean;
+  retrievalMs?: number;
   turnLatency?: TurnLatencyEvent;
 }
 
@@ -44,6 +45,7 @@ export interface BrowserMetricsMessage {
   readonly anchor: "speech_end" | "eos";
   readonly unattributedMs: number;
   readonly eouDelayMs?: number;
+  readonly retrievalMs?: number;
   readonly llmTtftMs?: number;
   readonly textAggregationMs?: number;
   readonly ttsTtfbMs?: number;
@@ -136,6 +138,7 @@ export function buildBrowserMetricsMessage(
     anchor: turnLatency.anchor,
     unattributedMs: turnLatency.unattributedMs,
     ...(turnLatency.eouDelayMs !== undefined ? { eouDelayMs: turnLatency.eouDelayMs } : {}),
+    ...(state.retrievalMs !== undefined ? { retrievalMs: state.retrievalMs } : {}),
     ...(turnLatency.llmTtftMs !== undefined ? { llmTtftMs: turnLatency.llmTtftMs } : {}),
     ...(turnLatency.textAggregationMs !== undefined ? { textAggregationMs: turnLatency.textAggregationMs } : {}),
     ...(turnLatency.ttsTtfbMs !== undefined ? { ttsTtfbMs: turnLatency.ttsTtfbMs } : {}),
@@ -211,6 +214,13 @@ export class TurnMetricsTracker {
           if (Number.isNaN(hangoverMs)) return;
           const state = this.turnState(metric.contextId);
           if (state.vadStopHangoverMs === 0) state.vadStopHangoverMs = hangoverMs;
+          return;
+        }
+        if (metric.name === "reasoner.retrieval_ms") {
+          const retrievalMs = Number(metric.value);
+          if (Number.isNaN(retrievalMs)) return;
+          const state = this.turnState(metric.contextId);
+          state.retrievalMs = (state.retrievalMs ?? 0) + retrievalMs;
           return;
         }
         if (metric.name === "stt.force_finalized") {

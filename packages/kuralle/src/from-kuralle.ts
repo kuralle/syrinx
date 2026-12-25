@@ -2,20 +2,7 @@ import type { Reasoner, ReasonerTurn, ReasoningPart } from "@kuralle-syrinx/core
 import { categorizeLlmError, isRecoverable } from "@kuralle-syrinx/core";
 
 export interface KuralleStreamPart {
-  readonly [key: string]: unknown;
   readonly type: string;
-  readonly delta?: string;
-  readonly toolName?: string;
-  readonly args?: unknown;
-  readonly toolCallId?: string;
-  readonly result?: unknown;
-  readonly error?: string;
-  readonly waitingFor?: string;
-  readonly nodeId?: string;
-  readonly options?: unknown;
-  readonly prompt?: string;
-  readonly sessionId?: string;
-  readonly userFacingMessage?: string;
   readonly payload?: unknown;
 }
 
@@ -33,7 +20,7 @@ export interface KuralleStoredSession {
 
 export interface KuralleSessionStoreLike {
   get(id: string): Promise<KuralleStoredSession | null>;
-  save(session: KuralleStoredSession): Promise<void>;
+  save(session: KuralleStoredSession): Promise<unknown>;
 }
 
 export interface KuralleTurnHandle {
@@ -192,16 +179,19 @@ export async function* streamFromKuralle(
 
   let acc = "";
   let aborted = false;
+  let unansweredError: Error | undefined;
   try {
-    for await (const part of handle.events) {
+    for await (const event of handle.events) {
       if (turn.signal.aborted) {
         aborted = true;
         break;
       }
+      const part = flattenPart(event);
       switch (part.type) {
         case "text-delta": {
-          const t = String(part.delta ?? "");
+          const t = String(part["delta"] ?? "");
           acc += t;
+          if (t.trim()) unansweredError = undefined;
           yield { type: "text-delta", text: t };
           if (turn.signal.aborted) {
             aborted = true;
@@ -211,27 +201,28 @@ export async function* streamFromKuralle(
         case "tool-call":
           yield {
             type: "tool-call",
-            toolId: String(part.toolCallId ?? ""),
-            toolName: String(part.toolName ?? ""),
-            args: toRecord(part.args),
+            toolId: String(part["toolCallId"] ?? ""),
+            toolName: String(part["toolName"] ?? ""),
+            args: toRecord(part["args"]),
           };
           break;
         case "tool-result":
+          if (part["preliminary"] === true) break;
           yield {
             type: "tool-result",
-            toolId: String(part.toolCallId ?? ""),
-            toolName: String(part.toolName ?? ""),
-            result: stringifyResult(part.result),
+            toolId: String(part["toolCallId"] ?? ""),
+            toolName: String(part["toolName"] ?? ""),
+            result: stringifyResult(part["result"]),
           };
           break;
         case "error":
-          yield toErrorPart(new Error(String(part.error ?? "Kuralle error")));
-          return;
+          unansweredError = new Error(String(part["error"] ?? "Kuralle error"));
+          break;
         case "paused":
           yield {
             type: "suspended",
             runId: opts.sessionId,
-            prompt: typeof part.waitingFor === "string" ? part.waitingFor : undefined,
+            prompt: optionalString(part["waitingFor"]),
             payload: part,
           };
           return;
@@ -239,23 +230,35 @@ export async function* streamFromKuralle(
           yield {
             type: "suspended",
             runId: opts.sessionId,
-            prompt: typeof part.prompt === "string" ? part.prompt : undefined,
+            prompt: optionalString(part["prompt"]),
             payload: part,
           };
           return;
         case "safety-blocked":
           yield {
             type: "blocked",
-            userFacingMessage: String(part.userFacingMessage ?? "This request cannot be completed."),
+            userFacingMessage: String(part["userFacingMessage"] ?? "This request cannot be completed."),
             payload: part,
           };
           return;
         case "client-message":
-          yield { type: "client-message", payload: part.payload };
+          yield { type: "client-message", payload: part["payload"] };
           break;
-        case "done":
-          yield { type: "finish", reason: "stop", text: acc };
+        case "knowledge-search":
+          if (typeof part["latencyMs"] === "number") {
+            yield { type: "stage-timing", stage: "retrieval", durationMs: part["latencyMs"] };
+          }
+          yield { type: "control", name: part.type, payload: part };
+          break;
+        case "done": {
+          const failure = (await turnFailure(handle)) ?? unansweredError;
+          if (turn.signal.aborted) {
+            aborted = true;
+            break;
+          }
+          yield failure ? toErrorPart(failure) : { type: "finish", reason: "stop", text: acc };
           return;
+        }
         default:
           yield { type: "control", name: part.type, payload: part };
           break;
@@ -263,7 +266,7 @@ export async function* streamFromKuralle(
       if (aborted) break;
     }
   } finally {
-    await awaitKuralleTurn(handle).catch(() => undefined);
+    await turnFailure(handle);
     if (aborted && acc.length > 0) {
       await reconcileSpokenPrefix(runtime, opts.sessionId, acc);
     }
@@ -271,7 +274,26 @@ export async function* streamFromKuralle(
 
   if (aborted) return;
 
-  yield toErrorPart(new Error("Kuralle stream ended without a done part"));
+  yield toErrorPart((await turnFailure(handle)) ?? unansweredError ?? new Error("Kuralle stream ended without a done part"));
+}
+
+async function turnFailure(handle: KuralleTurnHandle): Promise<Error | undefined> {
+  try {
+    await awaitKuralleTurn(handle);
+    return undefined;
+  } catch (err) {
+    return err instanceof Error ? err : new Error(String(err));
+  }
+}
+
+function flattenPart(part: KuralleStreamPart): KuralleStreamPart & Readonly<Record<string, unknown>> {
+  if (part.type === "client-message" || !isPlainObject(part.payload)) return { ...part };
+  const { payload, ...envelope } = part;
+  return { ...envelope, ...payload, type: part.type };
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
 }
 
 export async function reconcileSpokenPrefix(
@@ -345,6 +367,9 @@ function stringifyResult(r: unknown): string {
 }
 
 function toRecord(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
-  return value as Record<string, unknown>;
+  return isPlainObject(value) ? value : {};
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

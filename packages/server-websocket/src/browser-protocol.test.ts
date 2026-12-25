@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ErrorCategory,
   Route,
   SessionState,
   VoiceAgentSession,
@@ -403,6 +404,24 @@ describe.each(PLAYOUTS)("browser downlink with %s playout", (mode, playout) => {
     await sleep(10);
     expect(browser.socket.binary()).toEqual([]);
     expect(browser.metrics.some((metric) => metric.name === "websocket.send_after_close")).toBe(mode === "paced");
+  });
+});
+
+describe("reasoner failures", () => {
+  it.each([
+    [402, ErrorCategory.ResourceExhausted, false],
+    [429, ErrorCategory.RateLimit, true],
+  ])("tells the client when the model provider refuses a turn with %i", async (statusCode, category, isRecoverable) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const browser = await openBrowser();
+    const cause = Object.assign(new Error("credit_balance_exhausted: no credit remaining"), { statusCode });
+    browser.push(Route.Critical, { kind: "llm.error", contextId: "turn-0", component: "llm", category, cause, isRecoverable });
+    await waitForCondition(() => browser.socket.json("error").length === 1);
+    expect(browser.socket.json("error")).toEqual([
+      { type: "error", component: "llm.error", category, message: cause.message },
+    ]);
+    expect(logged.mock.calls.flat().join(" ")).toContain(cause.message);
+    logged.mockRestore();
   });
 });
 

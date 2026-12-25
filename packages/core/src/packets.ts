@@ -195,7 +195,7 @@ export interface UserInputPacket extends VoicePacket {
   readonly language: string;
 }
 
-export type InterruptionSource = "vad" | "word" | "client";
+export type InterruptionSource = "vad" | "word" | "client" | "thinker";
 
 export interface InterruptionDetectedPacket extends VoicePacket {
   readonly kind: "interrupt.detected";

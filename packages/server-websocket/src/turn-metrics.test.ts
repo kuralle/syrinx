@@ -108,7 +108,7 @@ describe("buildBrowserMetricsMessage", () => {
   });
 
   it.each([
-    "llmTtftMs", "ttsTtfbMs", "queuedMs", "speechEndMs", "ttfaPlayedMs", "eouBudgetMs", "endpointingOwner", "endpointingReason",
+    "retrievalMs", "llmTtftMs", "ttsTtfbMs", "queuedMs", "speechEndMs", "ttfaPlayedMs", "eouBudgetMs", "endpointingOwner", "endpointingReason",
   ])("omits %s when it was not measured, instead of filling zeros", (field) => {
     const message = buildMessage({});
     expect(message).toBeDefined();
@@ -190,6 +190,20 @@ describe("TurnMetricsTracker", () => {
       await sleep(50);
       expect(emitted, "default must not finalize on tts.end").toHaveLength(0);
     });
+  });
+
+  it("reports the retrieval time of the turn apart from the model's first token", async () => {
+    const turn = track({ finalizeOnTtsEnd: true });
+    turn.speechEnded(500);
+    turn.transcribed(700);
+    for (const value of ["120", "65"]) {
+      pushPacket(turn.bus, "metric.conversation", TURN, { name: "reasoner.retrieval_ms", value });
+    }
+    turn.replied(900);
+    turn.spoke(1100);
+    turn.ended(1300);
+    await waitForCondition(() => turn.emitted.length === 1);
+    expect(turn.emitted[0]!.retrievalMs).toBe(185);
   });
 
   it("emits metrics once when playout completes, correlated to the turn", async () => {

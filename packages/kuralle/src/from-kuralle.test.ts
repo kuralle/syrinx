@@ -16,7 +16,9 @@ import {
 const SESSION_ID = "sess-1";
 const DONE: KuralleStreamPart = { type: "done" };
 
-const textDelta = (delta: string): KuralleStreamPart => ({ type: "text-delta", delta });
+const event = (type: string, payload: Record<string, unknown>): KuralleStreamPart => ({ type, payload });
+const flatEvent = (fields: { type: string } & Record<string, unknown>): KuralleStreamPart => fields;
+const textDelta = (delta: string): KuralleStreamPart => event("text-delta", { delta });
 
 const baseTurn = (): ReasonerTurn => ({
   userText: "Hi",
@@ -101,7 +103,7 @@ describe("fromKuralleRuntime G4 resume-by-seed (historyDelta)", () => {
 
 describe("fromKuralleRuntime", () => {
   it("maps happy path: text deltas and done to finish:stop", async () => {
-    expect(await partsFrom(textDelta("Hi"), textDelta(" there"), { type: "done", sessionId: SESSION_ID })).toEqual([
+    expect(await partsFrom(textDelta("Hi"), textDelta(" there"), event("done", { sessionId: SESSION_ID }))).toEqual([
       { type: "text-delta", text: "Hi" },
       { type: "text-delta", text: " there" },
       { type: "finish", reason: "stop", text: "Hi there" },
@@ -110,9 +112,9 @@ describe("fromKuralleRuntime", () => {
 
   it("maps tool parts with toolId from toolCallId, and speaks a per-tool interim before the tool result", async () => {
     const parts = await partsFrom(
-      { type: "tool-call", toolCallId: "tc-1", toolName: "lookup", args: { id: "123" } },
+      event("tool-call", { toolCallId: "tc-1", toolName: "lookup", args: { id: "123" } }),
       textDelta("Let me pull up your registration record."),
-      { type: "tool-result", toolCallId: "tc-1", toolName: "lookup", result: { found: true } },
+      event("tool-result", { toolCallId: "tc-1", toolName: "lookup", result: { found: true } }),
       DONE,
     );
     expect(parts).toEqual([
@@ -124,7 +126,14 @@ describe("fromKuralleRuntime", () => {
   });
 
   it.each<[string, KuralleStreamPart[], ReasoningPart[], string]>([
-    ["error part", [{ type: "error", error: "boom" }], [], "boom"],
+    ["an error event", [event("error", { error: "boom" }), DONE], [], "boom"],
+    ["an error event without done", [event("error", { error: "boom" })], [], "boom"],
+    [
+      "an error event after the last words",
+      [textDelta("partial"), event("error", { error: "boom" }), DONE],
+      [{ type: "text-delta", text: "partial" }],
+      "boom",
+    ],
     [
       "stream ending without done",
       [textDelta("partial")],
@@ -139,20 +148,91 @@ describe("fromKuralleRuntime", () => {
 
   it("maps safety-blocked to a terminal blocked part without the missing-done error", async () => {
     const userFacingMessage = "I cannot help with that request.";
-    const blocked: KuralleStreamPart = { type: "safety-blocked", userFacingMessage };
-    expect(await partsFrom(blocked)).toEqual([{ type: "blocked", userFacingMessage, payload: blocked }]);
+    expect(await partsFrom(event("safety-blocked", { userFacingMessage }))).toEqual([
+      { type: "blocked", userFacingMessage, payload: { type: "safety-blocked", userFacingMessage } },
+    ]);
   });
 
   it("preserves orchestration parts as opaque control parts", async () => {
-    const handoff = { type: "handoff", targetAgent: "billing", reason: "account question" } satisfies KuralleStreamPart;
-    const outcome = {
-      type: "conversation-outcome",
-      outcome: { taskSuccess: true, satisfaction: false },
-    } satisfies KuralleStreamPart;
-    expect(await partsFrom(handoff, outcome, DONE)).toEqual([
-      { type: "control", name: "handoff", payload: handoff },
-      { type: "control", name: "conversation-outcome", payload: outcome },
+    const handoff = { targetAgent: "billing", reason: "account question" };
+    const outcome = { outcome: { taskSuccess: true, satisfaction: false } };
+    expect(await partsFrom(event("handoff", handoff), event("conversation-outcome", outcome), DONE)).toEqual([
+      { type: "control", name: "handoff", payload: { type: "handoff", ...handoff } },
+      { type: "control", name: "conversation-outcome", payload: { type: "conversation-outcome", ...outcome } },
       { type: "finish", reason: "stop", text: "" },
+    ]);
+  });
+
+  it("reads the flat event fields of Kuralle releases before the payload envelope", async () => {
+    const parts = await partsFrom(
+      flatEvent({ type: "tool-call", toolCallId: "tc-1", toolName: "lookup", args: { id: "123" } }),
+      flatEvent({ type: "tool-result", toolCallId: "tc-1", toolName: "lookup", result: "found" }),
+      flatEvent({ type: "text-delta", delta: "Found it." }),
+      flatEvent({ type: "done", sessionId: SESSION_ID }),
+    );
+    expect(parts).toEqual([
+      { type: "tool-call", toolId: "tc-1", toolName: "lookup", args: { id: "123" } },
+      { type: "tool-result", toolId: "tc-1", toolName: "lookup", result: "found" },
+      { type: "text-delta", text: "Found it." },
+      { type: "finish", reason: "stop", text: "Found it." },
+    ]);
+  });
+
+  it("reports only the settled result of a tool that streams preliminary results", async () => {
+    const result = (value: string, preliminary?: boolean) =>
+      event("tool-result", { toolCallId: "tc-1", toolName: "lookup", result: value, ...(preliminary ? { preliminary } : {}) });
+    const parts = await partsFrom(result("searching", true), result("found"), DONE);
+    expect(parts.filter((part) => part.type === "tool-result")).toEqual([
+      { type: "tool-result", toolId: "tc-1", toolName: "lookup", result: "found" },
+    ]);
+  });
+
+  it("reports knowledge retrieval as a stage timing beside the original event", async () => {
+    const search = { query: "deadline", latencyMs: 184.6 };
+    expect(await partsFrom(event("knowledge-search", search), DONE)).toEqual([
+      { type: "stage-timing", stage: "retrieval", durationMs: 184.6 },
+      { type: "control", name: "knowledge-search", payload: { type: "knowledge-search", ...search } },
+      { type: "finish", reason: "stop", text: "" },
+    ]);
+  });
+
+  describe("a provider that refuses the request", () => {
+    const refusal = (statusCode: number) =>
+      Object.assign(new Error("credit_balance_exhausted: no credit remaining"), { statusCode });
+    const failing = (cause: Error, ...events: KuralleStreamPart[]): Partial<KuralleRuntimeLike> => ({
+      run: () => {
+        const settled = Promise.reject(cause);
+        settled.catch(() => undefined);
+        return {
+          events: (async function* () {
+            yield* events;
+          })(),
+          then: settled.then.bind(settled),
+        };
+      },
+    });
+
+    it.each([
+      [402, false],
+      [429, true],
+    ])("surfaces a %i that the runtime reports only by rejecting the turn", async (statusCode, recoverable) => {
+      const cause = refusal(statusCode);
+      const { parts } = await run([], {}, failing(cause, DONE));
+      expect(parts).toEqual([{ type: "error", cause, recoverable }]);
+    });
+
+    it("prefers the provider error over the text of the runtime's error event", async () => {
+      const cause = refusal(429);
+      const { parts } = await run([], {}, failing(cause, event("error", { error: "Model stream failed" }), DONE));
+      expect(parts).toEqual([{ type: "error", cause, recoverable: true }]);
+    });
+  });
+
+  it("speaks the reply of a turn that recovers from an error event", async () => {
+    const failedTool = event("error", { error: 'Tool "enter_flow" args invalid' });
+    expect(await partsFrom(failedTool, textDelta("Which day suits you?"), DONE)).toEqual([
+      { type: "text-delta", text: "Which day suits you?" },
+      { type: "finish", reason: "stop", text: "Which day suits you?" },
     ]);
   });
 

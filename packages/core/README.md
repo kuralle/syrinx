@@ -59,6 +59,9 @@ Syrinx transports call `start()` for you. Call it yourself only when you run a s
 | `VoiceAgentSession` | Runs one conversation |
 | `Reasoner`, `ReasoningPart` | The contract between Syrinx and your agent |
 | `HedgedReasoner`, `RoutingReasoner` | Combine several reasoners |
+| `createTalkerThinkerReasoner`, `TALKER_THINKER_PROMPT_MIXIN` | Let a fast talker speak while a slower thinker works |
+| `BackgroundThinker` | Run a reasoner beside the call and speak its answer when the line is quiet |
+| `boundPromptCacheKey` | Shorten a prompt cache key to 64 characters |
 | `SttFailoverPool`, `TtsFailoverPool`, `DuplexFailoverPool` | Switch provider during a call |
 | `ProviderCircuitBreaker` | Keep a failing provider out of use |
 | `PlayoutLedger` | Work out which words the caller heard |
@@ -94,6 +97,7 @@ Run it with `ReasoningBridge` from `@kuralle-syrinx/aisdk`.
 - [Architecture](https://syrinx.asyncdot.com/reference/architecture/)
 - [Packets](https://syrinx.asyncdot.com/reference/packets/)
 - [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
+- [The talking–thinking model](https://syrinx.asyncdot.com/guides/talking-thinking/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/core)
 
 ## License

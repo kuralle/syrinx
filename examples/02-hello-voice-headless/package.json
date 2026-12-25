@@ -14,7 +14,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^3.0.67",
+    "@ai-sdk/openai": "^4.0.0",
     "@kuralle-syrinx/aisdk": "workspace:*",
     "@kuralle-syrinx/cartesia": "workspace:*",
     "@kuralle-syrinx/cli": "workspace:*",
@@ -22,7 +22,7 @@
     "@kuralle-syrinx/deepgram": "workspace:*",
     "@kuralle-syrinx/server-websocket": "workspace:*",
     "@kuralle-syrinx/silero-vad": "workspace:*",
-    "ai": "^6.0.0",
+    "ai": "^7.0.0",
     "dotenv": "^16.6.1"
   },
   "devDependencies": {

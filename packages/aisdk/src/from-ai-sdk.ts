@@ -8,6 +8,7 @@ import {
   type ToolSet,
 } from "ai";
 import {
+  boundPromptCacheKey,
   categorizeLlmError,
   isRecoverable,
   type Reasoner,
@@ -36,7 +37,7 @@ function providerOptionsForAffinity(
   if (!key) return base;
   const openai = {
     ...((base as { openai?: Record<string, unknown> } | undefined)?.openai ?? {}),
-    promptCacheKey: key,
+    promptCacheKey: boundPromptCacheKey(key),
   };
   return { ...(base ?? {}), openai } as Parameters<typeof streamText>[0]["providerOptions"];
 }
@@ -91,14 +92,16 @@ export function fromStreamText(config: StreamTextConfig): Reasoner {
   return {
     async prewarm(ctx: ReasonerPrewarmContext): Promise<void> {
       affinity.promptCacheKey = ctx.sessionId;
+      const { system, ...settings } = config;
       const result = streamText({
-        ...config,
-        system: ctx.systemPrompt ?? config.system,
+        ...settings,
+        instructions: ctx.systemPrompt ?? system,
+        allowSystemInMessages: true,
         messages: prewarmMessages(ctx),
         maxOutputTokens: 1,
         providerOptions: providerOptionsForAffinity(ctx.sessionId, config.providerOptions),
       });
-      await drainPrewarmStream(result.fullStream);
+      await drainPrewarmStream(result.stream);
     },
     stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {
       return streamFromStreamText(config, turn, affinity);
@@ -134,13 +137,16 @@ async function* streamFromStreamText(
   affinity: AffinityState,
 ): AsyncGenerator<ReasoningPart> {
   const messages = buildMessagesForTurn(turn);
+  const { system, ...settings } = config;
   const result = streamText({
-    ...config,
+    ...settings,
+    instructions: system,
+    allowSystemInMessages: true,
     messages,
     abortSignal: turn.signal,
     providerOptions: providerOptionsForAffinity(affinity.promptCacheKey, config.providerOptions),
   });
-  yield* mapTextStreamParts(result.fullStream, modelIdentity(config.model));
+  yield* mapTextStreamParts(result.stream, modelIdentity(config.model));
 }
 
 async function* streamFromFactory(factory: AISDKStreamFactory, turn: ReasonerTurn): AsyncGenerator<ReasoningPart> {
@@ -176,7 +182,6 @@ async function* mapTextStreamParts(
   identity: { provider?: string; model?: string } = {},
 ): AsyncGenerator<ReasoningPart> {
   let accumulatedText = "";
-  let sawFinish = false;
 
   for await (const part of source) {
     switch (part.type) {
@@ -228,7 +233,6 @@ async function* mapTextStreamParts(
         }
         break;
       case "finish":
-        sawFinish = true;
         if (part.finishReason === "stop" || part.finishReason === "tool-calls" || part.finishReason === "length") {
           yield {
             type: "finish",
@@ -240,28 +244,18 @@ async function* mapTextStreamParts(
           };
           return;
         }
-        if (
-          part.finishReason === "error" ||
-          part.finishReason === "content-filter" ||
-          part.finishReason === "other" ||
-          part.finishReason === "unknown"
-        ) {
-          yield toErrorPart(
-            new Error(
-              `AI SDK provider did not complete normally: ${formatFinishReason(part.finishReason, part.rawFinishReason)}`,
-            ),
-          );
-          return;
-        }
-        break;
+        yield toErrorPart(
+          new Error(
+            `AI SDK provider did not complete normally: ${formatFinishReason(part.finishReason, part.rawFinishReason)}`,
+          ),
+        );
+        return;
       default:
         break;
     }
   }
 
-  if (!sawFinish) {
-    yield toErrorPart(new Error("AI SDK stream ended without a provider finish reason"));
-  }
+  yield toErrorPart(new Error("AI SDK stream ended without a provider finish reason"));
 }
 
 export function modelIdentity(model: StreamTextConfig["model"]): { provider?: string; model?: string } {
@@ -274,12 +268,14 @@ export function modelIdentity(model: StreamTextConfig["model"]): { provider?: st
 }
 
 function toReasonerUsage(u: LanguageModelUsage): ReasonerUsage {
+  const cachedInputTokens = u.inputTokenDetails?.cacheReadTokens;
+  const reasoningTokens = u.outputTokenDetails?.reasoningTokens;
   return {
     ...(u.inputTokens !== undefined ? { inputTokens: u.inputTokens } : {}),
     ...(u.outputTokens !== undefined ? { outputTokens: u.outputTokens } : {}),
     ...(u.totalTokens !== undefined ? { totalTokens: u.totalTokens } : {}),
-    ...(u.cachedInputTokens !== undefined ? { cachedInputTokens: u.cachedInputTokens } : {}),
-    ...(u.reasoningTokens !== undefined ? { reasoningTokens: u.reasoningTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
   };
 }
 

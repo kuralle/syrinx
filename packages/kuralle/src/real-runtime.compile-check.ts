@@ -1,4 +1,4 @@
-import type { HarnessStreamPart, Runtime } from "@kuralle-agents/core";
+import type { Runtime, StreamPart } from "@kuralle-agents/core";
 import { fromKuralleRuntime, type KuralleRuntimeLike } from "./from-kuralle.js";
 
 declare const realRuntime: Runtime;
@@ -20,5 +20,5 @@ type BridgedPartType =
 
 type _AssertTrue<T extends true> = T;
 type _BridgedPartTypesStillExistUpstream = _AssertTrue<
-  BridgedPartType extends HarnessStreamPart["type"] ? true : false
+  BridgedPartType extends StreamPart["type"] ? true : false
 >;

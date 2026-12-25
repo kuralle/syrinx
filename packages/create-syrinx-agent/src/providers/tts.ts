@@ -1,7 +1,7 @@
 import type { TtsProvider } from "../options.js";
 import type { StageProvider } from "./types.js";
 
-const PKG_VERSION = "^6.0.1";
+const PKG_VERSION = "^6.1.0";
 
 export const TTS_STAGE_PROVIDERS: Readonly<Record<TtsProvider, StageProvider | undefined>> = {
   cartesia: {

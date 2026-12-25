@@ -1,5 +1,6 @@
 import type { PipelineBus } from "@kuralle-syrinx/core";
 import {
+  RetryError,
   type ModelMessage,
   type TextStreamPart,
   type ToolSet,
@@ -151,6 +152,10 @@ export class ReasoningBridge implements VoicePlugin {
     if (this.opts.onResumeConflict === "replay") {
       throw new Error("onResumeConflict 'replay' not yet supported — use 'restart'");
     }
+  }
+
+  get speculative(): boolean {
+    return this.opts.speculative === true;
   }
 
   injectContext(text: string): void {
@@ -395,7 +400,7 @@ export class ReasoningBridge implements VoicePlugin {
         kind: "llm.error",
         contextId,
         timestampMs: Date.now(),
-        component: "bridge" as const,
+        component: "llm" as const,
         category,
         cause: err instanceof Error ? err : new Error(String(err)),
         isRecoverable: isRecoverable(category),
@@ -593,6 +598,15 @@ export class ReasoningBridge implements VoicePlugin {
                   },
                 });
                 break;
+              case "stage-timing":
+                push(Route.Main, {
+                  kind: "metric.conversation",
+                  contextId,
+                  timestampMs: Date.now(),
+                  name: `reasoner.${part.stage}_ms`,
+                  value: String(Math.round(part.durationMs)),
+                });
+                break;
               case "client-message":
                 push(Route.Main, {
                   kind: "llm.client_message",
@@ -704,7 +718,7 @@ export class ReasoningBridge implements VoicePlugin {
               kind: "llm.error",
               contextId,
               timestampMs: Date.now(),
-              component: "bridge" as const,
+              component: "llm" as const,
               category: ErrorCategory.InternalFault,
               cause: new Error(`AI SDK turn ended on finishReason "${finishReason ?? "null"}"`),
               isRecoverable: true,
@@ -749,12 +763,12 @@ export class ReasoningBridge implements VoicePlugin {
           if (signal.aborted) return;
           const category = categorizeLlmError(err);
           const recoverable = isRecoverable(category);
-          if (!recoverable || emittedDelta || attempt >= this.retryConfig.maxAttempts) {
+          if (!recoverable || emittedDelta || RetryError.isInstance(err) || attempt >= this.retryConfig.maxAttempts) {
             push(Route.Critical, {
               kind: "llm.error",
               contextId,
               timestampMs: Date.now(),
-              component: "bridge" as const,
+              component: "llm" as const,
               category,
               cause: err instanceof Error ? err : new Error(String(err)),
               isRecoverable: recoverable,

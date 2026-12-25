@@ -52,7 +52,7 @@ interface TurnState {
 }
 
 export class PipecatEOSPlugin implements VoicePlugin {
-  readonly endpointingCapability = { owner: "smart_turn" as const };
+  readonly endpointingCapability = { owner: "smart_turn" as const, supportsSpeculative: true };
 
   private bus: PipelineBus | null = null;
   private disposers: Array<() => void> = [];

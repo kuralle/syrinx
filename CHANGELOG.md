@@ -2,6 +2,55 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## 6.1.0 — 2026-12-25
+
+This release moves to AI SDK 7, adds two ways to pair a fast talker with a slower thinker, and makes
+failures and wasted settings visible.
+
+### Upgrade from 6.0.1
+
+- **AI SDK:** install `ai` 7 and `@ai-sdk/openai` 4. `fromStreamText` keeps its `system` option.
+- **`fromAiSdkAgent` and `fromStreamFactory`:** set `allowSystemInMessages: true` on your
+  `ToolLoopAgent` or `streamText` call. AI SDK 7 rejects system messages in the history without it.
+- **`gpt-6-luna`:** you can remove `forceReasoning: true`. With `@ai-sdk/openai` 4,
+  `reasoningEffort: 'none'` is enough to send `"reasoning": { "effort": "none" }`.
+- **Error labels:** a failed LLM turn now has `stage: 'llm.error'`, or `component: 'llm.error'` in the
+  browser. It was `bridge.error`. Update any filter that uses the old name.
+- **Exhaustive `ReasoningPart` switches:** handle the new `stage-timing` part.
+- **`agents` 0.19:** use Wrangler 4.105.0 or later. Older versions fail WebSocket upgrades in local
+  development with `startActiveSpan is not a function`.
+- **Kuralle 0.28 and later:** remove `allowedTools: []` from skills. Kuralle now rejects it.
+
+### Added
+
+- **`core`:** `createTalkerThinkerReasoner` joins a fast talker and a grounded thinker in one reply.
+  `TALKER_THINKER_PROMPT_MIXIN` holds the prompt rules for the talker.
+- **`core`:** `BackgroundThinker` runs a reasoner beside the call. It speaks the answer when the line is
+  quiet, or at once with `scheduling: 'INTERRUPT'`.
+- **`core`:** `boundPromptCacheKey` shortens a prompt cache key to 64 characters and keeps keys distinct.
+- **`core`:** reasoners can yield `stage-timing`. The time is reported as `reasoner.retrieval_ms`,
+  `reasoner.routing_ms` or `reasoner.tool_ms`.
+- **`server-websocket`, `browser-client`:** the `metrics` message carries `retrievalMs`.
+- **`kuralle`:** retrieval time is reported for each turn.
+
+### Changed
+
+- **`aisdk`:** requires `ai` 7.
+- **`core`:** a session with `speculative: true` prints a warning and records
+  `speculative.unsupported_stt` when no active plugin sends an early end-of-turn signal.
+- **`create-syrinx-agent`:** new projects use AI SDK 7, `agents` 0.19 and Wrangler 4.105.0.
+
+### Fixed
+
+- **`core`:** every component error is printed with `console.error`. An LLM failure could leave the
+  caller in silence with nothing in the log.
+- **`core`:** an HTTP status inside a wrapped error now sets the error category. A `402` that the AI SDK
+  had wrapped was treated as an internal fault.
+- **`aisdk`:** a turn is not retried again after the AI SDK has used up its own retries.
+- **`aisdk`:** session IDs longer than 64 characters no longer make OpenAI reject the request.
+- **`kuralle`:** the adapter reads the event format of Kuralle 0.18 and later. A failed Kuralle turn
+  ends with an error instead of an empty reply.
+
 ## 6.0.1 — 2026-12-25
 
 This release makes cascaded replies start sooner, stops repeated words in transcripts and lets
