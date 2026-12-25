@@ -1,6 +1,7 @@
 import {
   Route,
   assertAudioPayload,
+  audioBytesPerSample,
   optionalStringConfig,
   readProviderRetryConfig,
   requireStringConfig,
@@ -8,6 +9,8 @@ import {
   type AudioFormat,
   type PipelineBus,
   type PluginConfig,
+  type TextToSpeechWordTimestampsPacket,
+  type TtsWordTimestamp,
   type VoicePlugin,
 } from "@kuralle-syrinx/core";
 import {
@@ -20,6 +23,7 @@ import {
   type WireProtocol,
 } from "@kuralle-syrinx/tts-core";
 import { elevenLabsAudioFormat } from "./audio-format.js";
+import { WordAligner, readCharacterAlignment } from "./word-alignment.js";
 import type { SocketData, SocketFactory } from "@kuralle-syrinx/ws";
 
 const KEEP_ALIVE_INTERVAL_MS = 10_000;
@@ -38,6 +42,7 @@ export class ElevenLabsWireProtocol implements WireProtocol {
   private readonly charactersByKey = new Map<AttributionKey, number>();
   private readonly initializedKeys = new Set<AttributionKey>();
   private readonly billedKeys = new Set<AttributionKey>();
+  private readonly alignersByKey = new Map<AttributionKey, WordAligner>();
 
   constructor(private readonly cfg: ElevenLabsWireConfig) {}
 
@@ -66,6 +71,7 @@ export class ElevenLabsWireProtocol implements WireProtocol {
     this.charactersByKey.delete(key);
     this.initializedKeys.delete(key);
     this.billedKeys.delete(key);
+    this.alignersByKey.delete(key);
     return [JSON.stringify({ context_id: key, close_context: true })];
   }
 
@@ -84,6 +90,8 @@ export class ElevenLabsWireProtocol implements WireProtocol {
     }
 
     const events: WireEvent[] = [];
+    const alignment = contextId ? readCharacterAlignment(msg) : null;
+    const words = alignment ? this.alignerFor(key).push(alignment) : [];
     const audioB64 = typeof msg["audio"] === "string" ? msg["audio"] : "";
     if (audioB64.length > 0) {
       if (!contextId) {
@@ -93,6 +101,7 @@ export class ElevenLabsWireProtocol implements WireProtocol {
           const bytes = new Uint8Array(decodeStrictBase64(audioB64, "ElevenLabs TTS provider audio"));
           assertAudioPayload(this.cfg.audioFormat, bytes);
           events.push({ type: "audio", key, pcm: bytes });
+          this.alignerFor(key).noteAudio(this.durationMs(bytes));
           const characters = this.charactersByKey.get(key) ?? 0;
           if (!this.billedKeys.has(key) && characters > 0) {
             this.billedKeys.add(key);
@@ -118,14 +127,40 @@ export class ElevenLabsWireProtocol implements WireProtocol {
       }
     }
 
-    if (isFinalFlag(msg) && contextId) {
+    const final = isFinalFlag(msg) && contextId !== "";
+    if (final) words.push(...(this.alignersByKey.get(key)?.finish() ?? []));
+    if (words.length > 0) events.push(wordTimestamps(key, words));
+
+    if (final) {
       events.push({ type: "context_end", key });
+      this.alignersByKey.delete(key);
       this.charactersByKey.delete(key);
       this.billedKeys.delete(key);
       this.initializedKeys.delete(key);
     }
     return events;
   }
+
+  private alignerFor(key: AttributionKey): WordAligner {
+    const aligner = this.alignersByKey.get(key) ?? new WordAligner();
+    this.alignersByKey.set(key, aligner);
+    return aligner;
+  }
+
+  private durationMs(audio: Uint8Array): number {
+    const { encoding, sampleRateHz } = this.cfg.audioFormat;
+    return (audio.byteLength / audioBytesPerSample(encoding) / sampleRateHz) * 1000;
+  }
+}
+
+function wordTimestamps(key: AttributionKey, words: readonly TtsWordTimestamp[]): WireEvent {
+  return {
+    type: "sideband",
+    key,
+    route: Route.Main,
+    build: (contextId, timestampMs) =>
+      ({ kind: "tts.word_timestamps", contextId, timestampMs, words }) satisfies TextToSpeechWordTimestampsPacket,
+  };
 }
 
 export class ElevenLabsTTSPlugin implements VoicePlugin {
@@ -159,6 +194,7 @@ export class ElevenLabsTTSPlugin implements VoicePlugin {
         const params = new URLSearchParams({
           model_id: modelId,
           output_format: outputFormat,
+          sync_alignment: "true",
         });
         if (languageCode) params.set("language_code", languageCode);
         const separator = baseUrl.includes("?") ? "&" : "?";

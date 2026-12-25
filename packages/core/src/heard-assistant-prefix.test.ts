@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import {
   HEARD_PREFIX_CHARS_PER_SECOND,
@@ -21,30 +19,30 @@ describe("computeHeardAssistantPrefix", () => {
       ],
     });
     expect(result.heard).toBe("Alpha beta");
-    expect(result.usedEstimate).toBe(false);
+    expect(result.precision).toBe("exact");
   });
 
   it("estimates a shorter prefix without word timings", () => {
     const result = computeHeardAssistantPrefix({
       emittedText: FULL,
       playedOutMs: 400,
-      wordTimestamps: undefined,
+      wordTimestamps: [],
     });
     expect(result.heard.length).toBeGreaterThan(0);
     expect(result.heard.length).toBeLessThan(FULL.length);
     expect(result.heard).not.toBe(FULL);
     expect(result.heard.endsWith(" ")).toBe(false);
-    expect(result.usedEstimate).toBe(true);
+    expect(result.precision).toBe("estimated");
   });
 
   it("returns empty prefix for 0 ms playout without timings", () => {
     const result = computeHeardAssistantPrefix({
       emittedText: FULL,
       playedOutMs: 0,
-      wordTimestamps: undefined,
+      wordTimestamps: [],
     });
     expect(result.heard).toBe("");
-    expect(result.usedEstimate).toBe(true);
+    expect(result.precision).toBe("unavailable");
   });
 
   it("clamps to full text when playout exceeds the estimated length", () => {
@@ -52,10 +50,10 @@ describe("computeHeardAssistantPrefix", () => {
     const result = computeHeardAssistantPrefix({
       emittedText: FULL,
       playedOutMs: longPlayoutMs,
-      wordTimestamps: undefined,
+      wordTimestamps: [],
     });
     expect(result.heard).toBe(FULL);
-    expect(result.usedEstimate).toBe(true);
+    expect(result.precision).toBe("estimated");
   });
 });
 

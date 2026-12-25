@@ -46,6 +46,7 @@ import {
   socketDataToBytes,
 } from "./inbound-audio.js";
 import { TurnMetricsTracker, type TurnTimestampState } from "./turn-metrics.js";
+import { onUserTurnEnd } from "./user-turn-end.js";
 
 export interface EdgeRecorder {
   onUserAudio(contextId: string, audio: Uint8Array, sampleRateHz: number): void;
@@ -465,15 +466,14 @@ function wireEdgeSessionEvents(
       ttsSequences.delete(end.contextId);
       sendJson(socket, { type: "tts_end", ...(end.contextId ? { turnId: end.contextId } : {}) });
     }),
-    session.bus.on("eos.turn_complete", (pkt) => {
-      const turn = pkt as { contextId: string; text?: string };
+    onUserTurnEnd(session.bus, (turn) => {
       const committedUser = session
         .committedTranscript(turn.contextId)
         .find((message) => message.role === "user");
       sendJson(socket, {
         type: "turn_complete",
         turnId: turn.contextId,
-        transcript: committedUser?.text ?? turn.text ?? "",
+        transcript: committedUser?.text ?? turn.text,
       });
     }),
     session.bus.on("interrupt.detected", (pkt) => {

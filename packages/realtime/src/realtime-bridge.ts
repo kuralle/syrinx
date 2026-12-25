@@ -1,14 +1,20 @@
 import {
   Route,
+  asExchangeId,
+  asResponseId,
+  asTurnId,
+  assistantResponseCompleted,
+  assistantResponseInterrupted,
+  assistantResponseStarted,
   categorizeLlmError,
+  userTurnCommitted,
   type DelegateQueryPacket,
   type DelegateResultPacket,
   type EndOfSpeechPacket,
   type InterruptTtsPacket,
   type InterruptionDetectedPacket,
   type LlmErrorPacket,
-  type LlmDeltaPacket,
-  type LlmResponseDonePacket,
+  type ExchangeId,
   type LlmToolCallPacket,
   type LlmToolResultPacket,
   type PipelineBus,
@@ -16,13 +22,14 @@ import {
   type RealtimeResumptionHandlePacket,
   type Reasoner,
   type ReasonerMessage,
+  type ResponseId,
   type UserAudioReceivedPacket,
   type UserTextReceivedPacket,
   type SttResultPacket,
   type TextToSpeechAudioPacket,
-  type TextToSpeechEndPacket,
   type TextToSpeechPlayoutProgressPacket,
   type TurnChangePacket,
+  type TurnId,
   type VoicePlugin,
 } from "@kuralle-syrinx/core";
 import {
@@ -63,18 +70,39 @@ export interface RealtimeBridgeOptions {
   readonly delegateAckScheduling?: "SILENT" | "WHEN_IDLE" | "INTERRUPT";
 }
 
+interface Exchange {
+  readonly exchangeId: ExchangeId;
+  readonly turnId: TurnId;
+  readonly ownsContext: boolean;
+  contextId: string;
+  speechEndedAtMs: number | null;
+  userText: string;
+  userFragments: string;
+  committed: boolean;
+  answered: boolean;
+}
+
+interface Response {
+  readonly responseId: ResponseId;
+  readonly exchange: Exchange;
+  readonly contextId: string;
+  transcript: string;
+  deltas: string;
+  playedMs: number;
+  playoutComplete: boolean;
+  calledTool: boolean;
+  done: boolean;
+  interrupted: boolean;
+}
+
 export class RealtimeBridge implements VoicePlugin {
   private bus: PipelineBus | null = null;
-  private contextId = "";
-  private turnUserText = "";
-  private turnAssistantText = "";
-  private turnAssistantDeltas = "";
-  private pendingSpeechEndedAtMs: number | null = null;
+  private exchange: Exchange | null = null;
+  private response: Response | null = null;
   private sessionAbort: AbortController | null = null;
   private inflight: AbortController | undefined;
   private readonly delegateControllers = new Map<string, AbortController>();
   private delegateTask: Promise<void> | null = null;
-  private playedMs = 0;
   private audioRemainder: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
   private readonly uplinkResamplers = new Map<string, StreamingPcm16Resampler>();
   private readonly downlinkResamplers = new Map<string, StreamingPcm16Resampler>();
@@ -86,6 +114,10 @@ export class RealtimeBridge implements VoicePlugin {
     private readonly delegateToolName = "consult_knowledge",
     private readonly opts: RealtimeBridgeOptions = {},
   ) {}
+
+  private get contextId(): string {
+    return this.response?.contextId ?? "";
+  }
 
   injectContext(text: string): void {
     if (this.adapter.injectContext) {
@@ -109,20 +141,27 @@ export class RealtimeBridge implements VoicePlugin {
         );
       }),
       bus.on<UserTextReceivedPacket>("user.text_received", (pkt) => {
-        if (pkt.text.trim().length > 0) this.adapter.sendText?.(pkt.text);
+        if (pkt.text.trim().length === 0 || !this.adapter.sendText) return;
+        this.commitExternalTurn(bus, pkt);
+        this.adapter.sendText(pkt.text);
       }),
       bus.on<TextToSpeechPlayoutProgressPacket>("tts.playout_progress", (pkt) => {
-        if (pkt.contextId === this.contextId) this.playedMs = pkt.playedOutMs;
+        if (!this.response || pkt.contextId !== this.response.contextId) return;
+        this.response.playedMs = pkt.playedOutMs;
+        this.response.playoutComplete = pkt.complete;
       }),
-      bus.on<InterruptTtsPacket>("interrupt.tts", () => {
-        this.adapter.cancelResponse(this.playedMs);
+      bus.on<InterruptTtsPacket>("interrupt.tts", (pkt) => {
+        this.adapter.cancelResponse(this.response?.playedMs ?? 0);
         this.inflight?.abort();
+        if (this.response && pkt.contextId === this.response.contextId) this.interruptResponse(bus, this.response);
       }),
     );
 
     if (this.opts.syrinxTurns) {
       this.disposers.push(
-        bus.on("eos.turn_complete", () => {
+        bus.on<EndOfSpeechPacket>("eos.turn_complete", (pkt) => {
+          const typed = this.exchange;
+          if (!typed || typed.answered || typed.contextId !== pkt.contextId) this.commitExternalTurn(bus, pkt);
           this.adapter.requestResponse?.();
         }),
       );
@@ -172,24 +211,13 @@ export class RealtimeBridge implements VoicePlugin {
         break;
       case "transcript":
         if (ev.role === "user") {
-          if (ev.final) this.onFinalTranscript(bus, ev.text);
-        } else if (this.opts.textOnly) {
-          this.onTextOnlyAssistantTranscript(bus, ev.text, ev.final);
-        } else if (ev.final && ev.text.trim()) {
-          this.turnAssistantText = this.turnAssistantText
-            ? `${this.turnAssistantText} ${ev.text.trim()}`
-            : ev.text.trim();
-        } else if (!ev.final && ev.text) {
-          this.turnAssistantDeltas += ev.text;
-          bus.push(Route.Main, {
-            kind: "llm.delta",
-            contextId: this.contextId,
-            timestampMs: Date.now(),
-            text: ev.text,
-          });
+          this.onUserTranscript(bus, ev.text, ev.final);
+        } else if (this.response) {
+          this.onAssistantTranscript(bus, this.response, ev.text, ev.final);
         }
         break;
       case "tool_call":
+        if (this.response) this.response.calledTool = true;
         await this.handleToolCall(bus, ev);
         break;
       case "response_done":
@@ -531,43 +559,146 @@ export class RealtimeBridge implements VoicePlugin {
   }
 
   private onSpeechStopped(bus: PipelineBus): void {
-    const timestampMs = Date.now();
-    if (!this.contextId) {
-      this.pendingSpeechEndedAtMs = timestampMs;
-      return;
-    }
+    const exchange = this.exchange && !this.exchange.answered ? this.exchange : this.openExchange();
+    exchange.speechEndedAtMs = Date.now();
     bus.push(Route.Main, {
       kind: "vad.speech_ended",
-      contextId: this.contextId,
-      timestampMs,
+      contextId: exchange.contextId,
+      timestampMs: exchange.speechEndedAtMs,
     });
   }
 
+  private onUserTranscript(bus: PipelineBus, text: string, final: boolean): void {
+    if (this.opts.syrinxTurns) {
+      if (final && text.trim() && this.contextId) {
+        bus.push(Route.Main, userTranscript(this.contextId, Date.now(), text));
+      }
+      return;
+    }
+    if (!text.trim() && (final || !this.exchange?.userFragments)) return;
+    const exchange = this.exchangeForUserSpeech();
+    if (!final) {
+      exchange.userFragments += text;
+      return;
+    }
+    exchange.userFragments = "";
+    exchange.userText = exchange.userText ? `${exchange.userText} ${text.trim()}` : text;
+    this.commitUserTurn(bus, exchange, text, Date.now());
+  }
+
+  private exchangeForUserSpeech(): Exchange {
+    const exchange = this.exchange;
+    if (!exchange) return this.openExchange();
+    if (!exchange.answered) return exchange.ownsContext ? exchange : this.openExchange();
+    const live = this.response !== null && !this.response.done && !this.response.interrupted;
+    const awaitingText = exchange.userText === "" && exchange.ownsContext;
+    return awaitingText && (live || exchange.speechEndedAtMs !== null) ? exchange : this.openExchange();
+  }
+
+  private openExchange(contextId?: string): Exchange {
+    this.exchange = {
+      exchangeId: asExchangeId(crypto.randomUUID()),
+      turnId: asTurnId(crypto.randomUUID()),
+      ownsContext: contextId === undefined,
+      contextId: contextId ?? crypto.randomUUID(),
+      speechEndedAtMs: null,
+      userText: "",
+      userFragments: "",
+      committed: false,
+      answered: false,
+    };
+    return this.exchange;
+  }
+
+  private commitExternalTurn(bus: PipelineBus, pkt: UserTextReceivedPacket | EndOfSpeechPacket): void {
+    const exchange = this.openExchange(pkt.contextId);
+    exchange.userText = pkt.text;
+    exchange.committed = true;
+    bus.push(
+      Route.Main,
+      userTurnCommitted(pkt.contextId, pkt.timestampMs, exchange.turnId, exchange.exchangeId, pkt.text),
+    );
+  }
+
+  private commitUserTurn(bus: PipelineBus, exchange: Exchange, segment: string, timestampMs: number): void {
+    exchange.committed = true;
+    bus.push(
+      Route.Main,
+      { ...userTranscript(exchange.contextId, timestampMs, segment), isTurnFinal: true },
+      userTurnCommitted(
+        exchange.contextId,
+        timestampMs,
+        exchange.turnId,
+        exchange.exchangeId,
+        exchange.userText,
+      ),
+    );
+  }
+
+  private commitUntranscribedTurn(bus: PipelineBus, exchange: Exchange): void {
+    if (exchange.committed || this.opts.syrinxTurns) return;
+    const spoken = exchange.userFragments.trim();
+    if (!spoken && exchange.speechEndedAtMs === null) return;
+    exchange.userFragments = "";
+    exchange.userText = spoken;
+    this.commitUserTurn(bus, exchange, spoken, exchange.speechEndedAtMs ?? Date.now());
+  }
+
   private onResponseStarted(bus: PipelineBus): void {
-    const previousContextId = this.contextId;
-    this.contextId = crypto.randomUUID();
-    this.turnUserText = "";
-    this.turnAssistantText = "";
-    this.turnAssistantDeltas = "";
-    this.playedMs = 0;
+    const previous = this.response;
+    const continues = previous !== null && !previous.interrupted && (previous.calledTool || !previous.done);
+    if (previous && !previous.done) this.interruptResponse(bus, previous);
+
+    const exchange =
+      this.exchange && (continues || !this.exchange.answered) ? this.exchange : this.openExchange();
+    if (exchange.answered || !exchange.ownsContext) exchange.contextId = crypto.randomUUID();
+    exchange.answered = true;
+    const response: Response = {
+      responseId: asResponseId(crypto.randomUUID()),
+      exchange,
+      contextId: exchange.contextId,
+      transcript: "",
+      deltas: "",
+      playedMs: 0,
+      playoutComplete: false,
+      calledTool: false,
+      done: false,
+      interrupted: false,
+    };
+    this.response = response;
     this.audioRemainder = new Uint8Array(0);
     for (const resampler of this.downlinkResamplers.values()) resampler.reset();
-    if (this.pendingSpeechEndedAtMs !== null) {
-      bus.push(Route.Main, {
-        kind: "vad.speech_ended",
-        contextId: this.contextId,
-        timestampMs: this.pendingSpeechEndedAtMs,
-      });
-      this.pendingSpeechEndedAtMs = null;
-    }
-    const packet: TurnChangePacket = {
+
+    const timestampMs = Date.now();
+    const turnChange: TurnChangePacket = {
       kind: "turn.change",
-      contextId: this.contextId,
-      previousContextId,
+      contextId: response.contextId,
+      previousContextId: previous?.contextId ?? "",
       reason: "realtime_response_started",
-      timestampMs: Date.now(),
+      timestampMs,
     };
-    bus.push(Route.Main, packet);
+    bus.push(
+      Route.Main,
+      turnChange,
+      assistantResponseStarted(response.contextId, timestampMs, response.responseId, exchange.exchangeId),
+    );
+  }
+
+  private interruptResponse(bus: PipelineBus, response: Response): void {
+    if (response.interrupted) return;
+    if (response.done && (response.playoutComplete || response.playedMs <= 0)) return;
+    response.interrupted = true;
+    this.commitUntranscribedTurn(bus, response.exchange);
+    bus.push(
+      Route.Main,
+      assistantResponseInterrupted(
+        response.contextId,
+        Date.now(),
+        response.responseId,
+        response.exchange.exchangeId,
+        response.playedMs,
+      ),
+    );
   }
 
   private onAudio(bus: PipelineBus, pcm16: Uint8Array, sampleRateHz: number): void {
@@ -580,99 +711,48 @@ export class RealtimeBridge implements VoicePlugin {
     this.emitCoalescedAudio(bus, false);
   }
 
-  private onFinalTranscript(bus: PipelineBus, text: string): void {
-    if (!this.contextId || text.trim().length === 0) return;
-    this.turnUserText = text;
-    const packet: SttResultPacket = {
-      kind: "stt.result",
-      contextId: this.contextId,
-      timestampMs: Date.now(),
-      text,
-      confidence: 0,
-    };
-    bus.push(Route.Main, packet);
-  }
-
-  private onTextOnlyAssistantTranscript(bus: PipelineBus, text: string, final: boolean): void {
-    if (!this.contextId) return;
-    const timestampMs = Date.now();
-    if (!final && text) {
-      const delta: LlmDeltaPacket = {
-        kind: "llm.delta",
-        contextId: this.contextId,
-        timestampMs,
-        text,
-      };
-      bus.push(Route.Main, delta);
+  private onAssistantTranscript(bus: PipelineBus, response: Response, text: string, final: boolean): void {
+    const { contextId } = response;
+    if (!final) {
+      if (!text) return;
+      response.deltas += text;
+      bus.push(Route.Main, { kind: "llm.delta", contextId, timestampMs: Date.now(), text });
       return;
     }
-    if (final && text.trim()) {
-      const done: LlmResponseDonePacket = {
-        kind: "llm.done",
-        contextId: this.contextId,
-        timestampMs,
-        text,
-      };
-      bus.push(Route.Main, done);
+    const spoken = text.trim();
+    if (!spoken) return;
+    response.transcript = response.transcript ? `${response.transcript} ${spoken}` : spoken;
+    if (this.opts.textOnly) {
+      bus.push(Route.Main, { kind: "llm.done", contextId, timestampMs: Date.now(), text });
     }
   }
 
   private onResponseDone(bus: PipelineBus): void {
-    if (!this.contextId) return;
+    const response = this.response;
+    if (!response || response.done) return;
+    response.done = true;
+    const { contextId, exchange } = response;
+    const text = response.transcript || response.deltas.trim();
+    const timestampMs = Date.now();
+
     if (!this.opts.textOnly) {
       this.emitCoalescedAudio(bus, true);
       this.audioRemainder = new Uint8Array(0);
     }
-
-    const timestampMs = Date.now();
-    const transcripts: SttResultPacket[] = this.turnUserText
-      ? [{
-          kind: "stt.result",
-          contextId: this.contextId,
-          timestampMs,
-          text: this.turnUserText,
-          confidence: 0,
-        }]
-      : [];
-    const turnComplete: EndOfSpeechPacket = {
-      kind: "eos.turn_complete",
-      contextId: this.contextId,
-      timestampMs,
-      text: this.turnUserText,
-      transcripts,
-      endpointingOwner: "timer",
-      endpointingReason: "end_of_speech",
-    };
-
-    if (this.opts.textOnly) {
-      if (!this.opts.syrinxTurns) bus.push(Route.Main, turnComplete);
-      return;
-    }
-
-    const ttsEnd: TextToSpeechEndPacket = {
-      kind: "tts.end",
-      contextId: this.contextId,
-      timestampMs,
-    };
-    const assistantText = this.turnAssistantText.trim() || this.turnAssistantDeltas.trim();
-    if (assistantText) {
-      const done: LlmResponseDonePacket = {
-        kind: "llm.done",
-        contextId: this.contextId,
-        timestampMs,
-        text: assistantText,
-      };
-      if (this.turnAssistantDeltas.length === 0) {
-        bus.push(Route.Main, {
-          kind: "llm.delta",
-          contextId: this.contextId,
-          timestampMs,
-          text: assistantText,
-        });
+    this.commitUntranscribedTurn(bus, exchange);
+    if (!this.opts.textOnly && text) {
+      if (response.deltas.length === 0) {
+        bus.push(Route.Main, { kind: "llm.delta", contextId, timestampMs, text });
       }
-      bus.push(Route.Main, done);
+      bus.push(Route.Main, { kind: "llm.done", contextId, timestampMs, text });
     }
-    bus.push(Route.Main, turnComplete, ttsEnd);
+    if (!response.interrupted) {
+      bus.push(
+        Route.Main,
+        assistantResponseCompleted(contextId, timestampMs, response.responseId, exchange.exchangeId, text),
+      );
+    }
+    if (!this.opts.textOnly) bus.push(Route.Main, { kind: "tts.end", contextId, timestampMs });
   }
 
   private emitCoalescedAudio(bus: PipelineBus, flush: boolean): void {
@@ -732,6 +812,10 @@ export class RealtimeBridge implements VoicePlugin {
     };
     bus.push(Route.Critical, packet);
   }
+}
+
+function userTranscript(contextId: string, timestampMs: number, text: string): SttResultPacket {
+  return { kind: "stt.result", contextId, timestampMs, text, confidence: 0 };
 }
 
 function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {

@@ -1,4 +1,5 @@
 import type { AudioEncoding } from "./media-plane.js";
+import type { ExchangeId, ResponseId, TurnId } from "./ids.js";
 import type { WordTiming } from "./interaction-policy.js";
 import type { EndpointingOwner, SttReconfigurePartial } from "./plugin-contract.js";
 
@@ -217,6 +218,33 @@ export interface TurnChangePacket extends VoicePacket {
   readonly kind: "turn.change";
   readonly previousContextId: string;
   readonly reason: string;
+}
+
+export interface UserTurnCommittedPacket extends VoicePacket {
+  readonly kind: "user.turn_committed";
+  readonly turnId: TurnId;
+  readonly exchangeId: ExchangeId;
+  readonly text: string;
+}
+
+export interface AssistantResponseStartedPacket extends VoicePacket {
+  readonly kind: "assistant.response_started";
+  readonly responseId: ResponseId;
+  readonly exchangeId: ExchangeId;
+}
+
+export interface AssistantResponseCompletedPacket extends VoicePacket {
+  readonly kind: "assistant.response_completed";
+  readonly responseId: ResponseId;
+  readonly exchangeId: ExchangeId;
+  readonly text: string;
+}
+
+export interface AssistantResponseInterruptedPacket extends VoicePacket {
+  readonly kind: "assistant.response_interrupted";
+  readonly responseId: ResponseId;
+  readonly exchangeId: ExchangeId;
+  readonly playedOutMs: number;
 }
 
 export type DtmfDigit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "*" | "#";
@@ -543,6 +571,12 @@ export type InterruptPacket =
   | InterruptSttPacket
   | TurnChangePacket;
 
+export type DuplexTimelinePacket =
+  | UserTurnCommittedPacket
+  | AssistantResponseStartedPacket
+  | AssistantResponseCompletedPacket
+  | AssistantResponseInterruptedPacket;
+
 export type LlmPacket =
   | LlmDeltaPacket
   | LlmResponseDonePacket
@@ -609,6 +643,10 @@ export interface PacketKindMap {
   "interrupt.llm": InterruptLlmPacket;
   "interrupt.stt": InterruptSttPacket;
   "turn.change": TurnChangePacket;
+  "user.turn_committed": UserTurnCommittedPacket;
+  "assistant.response_started": AssistantResponseStartedPacket;
+  "assistant.response_completed": AssistantResponseCompletedPacket;
+  "assistant.response_interrupted": AssistantResponseInterruptedPacket;
   "dtmf.received": DtmfReceivedPacket;
   "dtmf.send": DtmfSendPacket;
   "call.transfer": CallTransferPacket;

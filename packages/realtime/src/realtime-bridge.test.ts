@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -8,7 +6,8 @@ import {
   VoiceAgentSession,
   type DelegateQueryPacket,
   type DelegateResultPacket,
-  type EndOfSpeechPacket,
+  type AssistantResponseCompletedPacket,
+  type UserTurnCommittedPacket,
   type InterruptTtsPacket,
   type InterruptionDetectedPacket,
   type LlmDeltaPacket,
@@ -27,7 +26,7 @@ import {
 } from "@kuralle-syrinx/core";
 
 import type { RealtimeAdapter, RealtimeEvent } from "./realtime-adapter.js";
-import { RealtimeBridge } from "./realtime-bridge.js";
+import { RealtimeBridge, type RealtimeBridgeOptions } from "./realtime-bridge.js";
 
 class FakeRealtimeAdapter implements RealtimeAdapter {
   readonly caps: RealtimeAdapter["caps"];
@@ -159,7 +158,7 @@ describe("RealtimeBridge", () => {
     expect(adapter.requestResponseCalls).toBe(0);
   });
 
-  it("maps one turn to turn.change → tts.audio → eos.turn_complete → tts.end with one contextId", async () => {
+  it("maps one turn to turn.change → tts.audio → user.turn_committed → tts.end with one contextId", async () => {
     const adapter = new FakeRealtimeAdapter();
     const bridge = new RealtimeBridge(adapter);
     const bus = new PipelineBusImpl();
@@ -167,7 +166,7 @@ describe("RealtimeBridge", () => {
     const packets: VoicePacket[] = [];
     bus.on("turn.change", (pkt) => { packets.push(pkt as TurnChangePacket); });
     bus.on("tts.audio", (pkt) => { packets.push(pkt as TextToSpeechAudioPacket); });
-    bus.on("eos.turn_complete", (pkt) => { packets.push(pkt as EndOfSpeechPacket); });
+    bus.on("user.turn_committed", (pkt) => { packets.push(pkt as UserTurnCommittedPacket); });
     bus.on("tts.end", (pkt) => { packets.push(pkt as TextToSpeechEndPacket); });
     bus.on("stt.result", (pkt) => { packets.push(pkt as SttResultPacket); });
 
@@ -194,18 +193,18 @@ describe("RealtimeBridge", () => {
 
     const turnChanges = packets.filter((p): p is TurnChangePacket => p.kind === "turn.change");
     const audio = packets.filter((p): p is TextToSpeechAudioPacket => p.kind === "tts.audio");
-    const turnComplete = packets.filter((p): p is EndOfSpeechPacket => p.kind === "eos.turn_complete");
+    const commits = packets.filter((p): p is UserTurnCommittedPacket => p.kind === "user.turn_committed");
     const ends = packets.filter((p): p is TextToSpeechEndPacket => p.kind === "tts.end");
 
     expect(turnChanges).toHaveLength(1);
     expect(audio.length).toBeGreaterThan(0);
-    expect(turnComplete).toHaveLength(1);
+    expect(commits).toHaveLength(1);
     expect(ends).toHaveLength(1);
 
     const contextId = turnChanges[0]!.contextId;
     expect(contextId.length).toBeGreaterThan(0);
     expect(audio.every((frame) => frame.contextId === contextId)).toBe(true);
-    expect(turnComplete[0]!.contextId).toBe(contextId);
+    expect(commits[0]!.contextId).toBe(contextId);
     expect(ends[0]!.contextId).toBe(contextId);
     expect(audio.every((frame) => frame.sampleRateHz === 16_000)).toBe(true);
     expect(audio.every((frame) => frameDurationMs(frame) <= 20)).toBe(true);
@@ -304,7 +303,6 @@ describe("RealtimeBridge", () => {
     const started = bus.start();
     await bridge.initialize(bus, {});
 
-    // Endpointing owns the user-turn signal → one requestResponse.
     bus.push(Route.Main, {
       kind: "eos.turn_complete",
       contextId: "user-turn",
@@ -313,7 +311,6 @@ describe("RealtimeBridge", () => {
     await waitForCondition(() => adapter.requestResponseCalls >= 1);
     expect(adapter.requestResponseCalls).toBe(1);
 
-    // Full provider response cycle must not re-emit eos.turn_complete → requestResponse.
     adapter.emit({ type: "response_started" });
     adapter.emit({ type: "transcript", role: "assistant", text: "hi", final: true });
     adapter.emit({ type: "response_done" });
@@ -401,7 +398,6 @@ describe("RealtimeBridge", () => {
 
     await waitForCondition(() => adapter.injectedToolResults.length === 1);
 
-    // The bus packet keeps the raw answer; the front model receives the G1 envelope (default).
     expect(toolResults).toHaveLength(1);
     expect(toolResults[0]!.result).toBe(answerText);
     expect(adapter.injectedToolResults[0]!.toolId).toBe("call_delegate_1");
@@ -716,8 +712,6 @@ describe("RealtimeBridge", () => {
     expect(clientMessages).toEqual([
       expect.objectContaining({ kind: "llm.client_message", payload: { card: "invoice" } }),
     ]);
-    // The delegate's front-model tool-result relay never sees this payload — it
-    // must not leak into what gets spoken/injected back to the realtime front.
     expect(adapter.injectedToolResults[0]!.text).not.toContain("card");
     expect(results[0]).toMatchObject({ answer: "Here is your invoice." });
 
@@ -1048,7 +1042,7 @@ describe("RealtimeBridge", () => {
     await waitForCondition(() => adapter.injectedToolResults.length === 1);
     expect(frontCalls).toEqual([{ toolName: "wait_for_user", args: { reason: "hold music" } }]);
     expect(adapter.injectedToolResults[0]).toEqual({ toolId: "call_front", text: "acknowledged" });
-    expect(errors).toEqual([]); // front tools must NOT abort the turn
+    expect(errors).toEqual([]);
 
     await bridge.close();
     bus.stop();
@@ -1090,9 +1084,6 @@ describe("RealtimeBridge", () => {
   });
 
   it("R-13: surfaces the assistant transcript as llm.delta/llm.done (client captions data)", async () => {
-    // Regression guard for #6: a realtime turn's assistant words must reach the bus as
-    // llm.delta/llm.done — VoiceAgentSession turns those into agent_text_delta/agent_finished,
-    // which the edge protocol forwards to the client as agent_chunk/agent_end.
     const adapter = new FakeRealtimeAdapter();
     const bridge = new RealtimeBridge(adapter);
     const bus = new PipelineBusImpl();
@@ -1139,7 +1130,6 @@ describe("RealtimeBridge", () => {
     });
 
     await waitForCondition(() => recorded.length >= 1);
-    // Give any accidental second emission a chance to land before asserting the count.
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(recorded).toHaveLength(1);
@@ -1237,9 +1227,6 @@ describe("RealtimeBridge", () => {
   });
 
   it("surfaces a delta-only assistant transcript (Gemini Live: no final transcript event)", async () => {
-    // Gemini Live streams the assistant transcript as non-final fragments and never emits a
-    // final transcript. The bridge must still surface the concatenated words as llm.delta/llm.done
-    // so client captions work — without double-counting providers (OpenAI) that DO send a final.
     const adapter = new FakeRealtimeAdapter();
     const bridge = new RealtimeBridge(adapter);
     const bus = new PipelineBusImpl();
@@ -1476,10 +1463,6 @@ describe("RealtimeBridge", () => {
   });
 
   it("BUG1: a barge-in DURING the reasoner gap drains speech_started, fires interrupt.detected, and aborts the delegate before it completes", async () => {
-    // The barge-in is delivered on the adapter EVENT STREAM (not a direct interrupt.tts bus
-    // push). With the old serial pump, awaiting the delegate froze the pump for the whole
-    // reasoner gap, so this speech_started stayed queued and never became interrupt.detected —
-    // the unwanted answer was then voiced over the user. The delegate must run off the pump.
     const adapter = new FakeRealtimeAdapter();
     let delegateSignal: AbortSignal | undefined;
     let reasonerCompleted = false;
@@ -1487,8 +1470,6 @@ describe("RealtimeBridge", () => {
       stream: ({ signal }) => {
         delegateSignal = signal;
         return (async function* () {
-          // The ~1.5–3s reasoner "thinking gap", exaggerated: the barge-in must abort it, not
-          // wait it out.
           await new Promise((resolve) => setTimeout(resolve, 60_000));
           reasonerCompleted = true;
           yield { type: "finish", reason: "stop", text: "unwanted late answer" };
@@ -1510,7 +1491,6 @@ describe("RealtimeBridge", () => {
 
     await session.start();
 
-    // Turn A: front model responds, emits audio, then calls the delegate tool.
     adapter.emit({ type: "response_started" });
     await waitForCondition(() => turnChanges.length >= 1);
     adapter.emit({ type: "audio", pcm16: frameSizedPcm24k(), sampleRateHz: 24_000 });
@@ -1521,14 +1501,11 @@ describe("RealtimeBridge", () => {
       args: { query: "late add policy" },
     });
 
-    // Delegate is now in flight (reasoner sleeping) — signal wired, not yet aborted.
     await waitForCondition(() => delegateSignal !== undefined);
     expect(delegateSignal!.aborted).toBe(false);
 
-    // User barges in mid-gap, on the adapter event stream.
     adapter.emit({ type: "speech_started" });
 
-    // The pump kept draining: speech_started → interrupt.detected → session → interrupt.tts → abort.
     await waitForCondition(() => interruptDetected.length >= 1);
     await waitForCondition(() => delegateSignal!.aborted);
     expect(reasonerCompleted).toBe(false);
@@ -1544,7 +1521,6 @@ describe("RealtimeBridge", () => {
       stream: ({ signal }) => {
         delegateSignal = signal;
         return (async function* () {
-          // A slow reasoner turn — the cancellation must abort it, not wait it out.
           await new Promise((resolve) => setTimeout(resolve, 60_000));
           reasonerCompleted = true;
           yield { type: "finish", reason: "stop", text: "never sent — call was cancelled" };
@@ -1622,17 +1598,11 @@ describe("RealtimeBridge", () => {
 
     adapter.emit({ type: "tool_call_cancelled", toolIds: ["some_other_unrelated_call"] });
 
-    // No signal to wait on for an absence — give the (already-queued) event a real tick to
-    // land, matching the pump's actual scheduling, then assert the in-flight turn is untouched.
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(delegateSignal!.aborted).toBe(false);
 
     await session.close();
   });
-
-  // ── Half-cascade C1: textOnly routing ────────────────────────────────────
-  // In text-only mode the bridge streams assistant transcript into the cascade
-  // llm.delta → segmenter → tts.text path. The TTS plugin owns tts.end.
 
   it("textOnly: streams assistant transcript deltas as llm.delta in order as they arrive", async () => {
     const adapter = new FakeRealtimeAdapter();
@@ -1674,14 +1644,12 @@ describe("RealtimeBridge", () => {
     adapter.emit({ type: "response_started" });
     adapter.emit({ type: "transcript", role: "assistant", text: "Hello ", final: false });
     adapter.emit({ type: "transcript", role: "assistant", text: "world.", final: false });
-    // C0 adapter output_text.done carries the FULL accumulated text — must not re-emit as delta.
     adapter.emit({ type: "transcript", role: "assistant", text: "Hello world.", final: true });
 
     await waitForCondition(() => dones.length === 1);
     expect(deltas.map((d) => d.text)).toEqual(["Hello ", "world."]);
     expect(dones).toHaveLength(1);
     expect(dones[0]!.text).toBe("Hello world.");
-    // No extra full-text llm.delta for the final event.
     expect(deltas.some((d) => d.text === "Hello world.")).toBe(false);
 
     await bridge.close();
@@ -1708,7 +1676,7 @@ describe("RealtimeBridge", () => {
     });
     adapter.emit({ type: "response_done" });
 
-    await waitForCondition(() => true); // allow pump to drain
+    await waitForCondition(() => true);
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(audio).toHaveLength(0);
 
@@ -1725,11 +1693,11 @@ describe("RealtimeBridge", () => {
     const deltas: LlmDeltaPacket[] = [];
     const dones: LlmResponseDonePacket[] = [];
     const ends: TextToSpeechEndPacket[] = [];
-    const turnCompletes: EndOfSpeechPacket[] = [];
+    const completed: AssistantResponseCompletedPacket[] = [];
     bus.on("llm.delta", (pkt) => { deltas.push(pkt as LlmDeltaPacket); });
     bus.on("llm.done", (pkt) => { dones.push(pkt as LlmResponseDonePacket); });
     bus.on("tts.end", (pkt) => { ends.push(pkt as TextToSpeechEndPacket); });
-    bus.on("eos.turn_complete", (pkt) => { turnCompletes.push(pkt as EndOfSpeechPacket); });
+    bus.on("assistant.response_completed", (pkt) => { completed.push(pkt as AssistantResponseCompletedPacket); });
 
     const started = bus.start();
     await bridge.initialize(bus, {});
@@ -1741,21 +1709,17 @@ describe("RealtimeBridge", () => {
     const deltasBeforeDone = deltas.length;
 
     adapter.emit({ type: "response_done" });
-    await waitForCondition(() => turnCompletes.length === 1);
+    await waitForCondition(() => completed.length === 1);
 
-    // No duplicate display-only llm.delta/llm.done from onResponseDone.
     expect(deltas).toHaveLength(deltasBeforeDone);
     expect(dones).toHaveLength(1);
-    // TTS plugin owns tts.end in text-only mode — bridge must not force it.
     expect(ends).toHaveLength(0);
-    expect(turnCompletes).toHaveLength(1);
+    expect(completed).toHaveLength(1);
 
     await bridge.close();
     bus.stop();
     await started;
   });
-
-  // ── NON_BLOCKING delegate dispatch ───────────────────────────────────────
 
   it("NON_BLOCKING delegate: acks with WHEN_IDLE+willContinue immediately, then injects the terminal answer with default INTERRUPT scheduling", async () => {
     const adapter = new FakeRealtimeAdapter({ supportsToolBehavior: true });
@@ -1783,7 +1747,6 @@ describe("RealtimeBridge", () => {
       args: { query: "when does the office open" },
     });
 
-    // The ack must land before the reasoner ever resolves — nothing has released it yet.
     await waitForCondition(() => adapter.injectedToolResults.length === 1);
     expect(adapter.injectedToolResults[0]!.toolId).toBe("call_nb_ack");
     expect(adapter.injectedToolResults[0]!.opts).toEqual({ scheduling: "WHEN_IDLE", willContinue: true });
@@ -1833,7 +1796,7 @@ describe("RealtimeBridge", () => {
   });
 
   it("NON_BLOCKING is ignored (blocking, byte-for-byte) when the adapter lacks supportsToolBehavior", async () => {
-    const adapter = new FakeRealtimeAdapter(); // supportsToolBehavior absent
+    const adapter = new FakeRealtimeAdapter();
     const reasoner: Reasoner = {
       stream: () => (async function* () {
         yield { type: "finish", reason: "stop", text: "blocking answer" };
@@ -1857,7 +1820,6 @@ describe("RealtimeBridge", () => {
     });
 
     await waitForCondition(() => adapter.injectedToolResults.length === 1);
-    // No ack, and the single terminal inject carries no opts — the original two-arg call.
     expect(adapter.injectedToolResults[0]!.opts).toBeUndefined();
     expect(JSON.parse(adapter.injectedToolResults[0]!.text)).toMatchObject({ response_text: "blocking answer" });
 
@@ -1870,8 +1832,6 @@ describe("RealtimeBridge", () => {
     const adapter = new FakeRealtimeAdapter({ supportsToolBehavior: true });
     const reasoner: Reasoner = {
       stream: ({ signal }) => (async function* () {
-        // Deliberately does not check `signal` before yielding — the bridge, not the reasoner,
-        // must be the one that stops a late answer from reaching the front.
         await waitForCondition(() => signal.aborted);
         yield { type: "finish", reason: "stop", text: "late answer after cancel" };
       })(),
@@ -1895,12 +1855,9 @@ describe("RealtimeBridge", () => {
       args: { query: "q" },
     });
 
-    // Only the ack so far.
     await waitForCondition(() => adapter.injectedToolResults.length === 1);
     adapter.emit({ type: "tool_call_cancelled", toolIds: ["call_nb_cancel"] });
 
-    // The reasoner now unblocks (it was waiting on signal.aborted) and yields its answer —
-    // the bus keeps the observability record, but the adapter must never see it.
     await waitForCondition(() => results.length === 1);
     expect(results[0]).toMatchObject({ answer: "late answer after cancel" });
     expect(adapter.injectedToolResults).toHaveLength(1);
@@ -1909,8 +1866,6 @@ describe("RealtimeBridge", () => {
     bus.stop();
     await started;
   });
-
-  // ── Front tools off the pump ─────────────────────────────────────────────
 
   it("a slow onFrontToolCall does not delay draining the next adapter event (front tools run off the pump)", async () => {
     const adapter = new FakeRealtimeAdapter();
@@ -1928,8 +1883,6 @@ describe("RealtimeBridge", () => {
 
     adapter.emit({ type: "response_started" });
     adapter.emit({ type: "tool_call", toolId: "call_slow_front", toolName: "wait_for_user", args: {} });
-    // The front tool handler is now pending indefinitely — the pump must still drain the next
-    // event instead of freezing on the await (mirrors BUG1 for the delegate path).
     adapter.emit({ type: "speech_started" });
 
     await waitForCondition(() => interrupts.length >= 1);
@@ -1942,5 +1895,280 @@ describe("RealtimeBridge", () => {
     await bridge.close();
     bus.stop();
     await started;
+  });
+
+  describe("dual timeline", () => {
+    const TIMELINE = [
+      "eos.turn_complete",
+      "vad.speech_ended",
+      "stt.result",
+      "user.turn_committed",
+      "turn.change",
+      "assistant.response_started",
+      "llm.done",
+      "assistant.response_completed",
+      "assistant.response_interrupted",
+      "tts.end",
+    ];
+
+    type TimelinePacket = VoicePacket & {
+      readonly exchangeId?: string;
+      readonly turnId?: string;
+      readonly responseId?: string;
+      readonly text?: string;
+      readonly isTurnFinal?: boolean;
+      readonly playedOutMs?: number;
+    };
+
+    async function openTimeline(opts: RealtimeBridgeOptions = {}) {
+      const adapter = new FakeRealtimeAdapter();
+      const bridge = new RealtimeBridge(adapter, undefined, undefined, opts);
+      const bus = new PipelineBusImpl();
+      buses.push(bus);
+      const packets: TimelinePacket[] = [];
+      for (const kind of TIMELINE) bus.on(kind, (pkt) => { packets.push(pkt as TimelinePacket); });
+      const started = bus.start();
+      await bridge.initialize(bus, {});
+      return {
+        adapter,
+        bus,
+        packets,
+        kinds: () => packets.map((packet) => packet.kind),
+        of: (kind: string) => packets.filter((packet) => packet.kind === kind),
+        close: async () => {
+          await bridge.close();
+          bus.stop();
+          await started;
+        },
+      };
+    }
+
+    it("commits the user turn before the response starts when the transcript arrives first", async () => {
+      const t = await openTimeline();
+      t.adapter.emit({ type: "speech_stopped" });
+      t.adapter.emit({ type: "transcript", role: "user", text: "What are the fees?", final: true });
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "transcript", role: "assistant", text: "Ten dollars.", final: true });
+      t.adapter.emit({ type: "response_done" });
+      await waitForCondition(() => t.of("tts.end").length === 1);
+
+      expect(t.kinds()).toEqual([
+        "vad.speech_ended",
+        "stt.result",
+        "user.turn_committed",
+        "turn.change",
+        "assistant.response_started",
+        "llm.done",
+        "assistant.response_completed",
+        "tts.end",
+      ]);
+      expect(new Set(t.packets.map((packet) => packet.contextId)).size).toBe(1);
+      expect(t.of("stt.result")[0]).toMatchObject({ text: "What are the fees?", isTurnFinal: true });
+      const [commit] = t.of("user.turn_committed");
+      const [begun] = t.of("assistant.response_started");
+      const [completed] = t.of("assistant.response_completed");
+      expect(commit).toMatchObject({ text: "What are the fees?", exchangeId: begun!.exchangeId });
+      expect(completed).toMatchObject({
+        text: "Ten dollars.",
+        exchangeId: begun!.exchangeId,
+        responseId: begun!.responseId,
+      });
+      await t.close();
+    });
+
+    it("commits at the transcript when it lands mid-response, still ahead of completion", async () => {
+      const t = await openTimeline();
+      t.adapter.emit({ type: "speech_stopped" });
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "transcript", role: "user", text: "Hello?", final: true });
+      t.adapter.emit({ type: "response_done" });
+      await waitForCondition(() => t.of("assistant.response_completed").length === 1);
+
+      expect(t.of("user.turn_committed")).toHaveLength(1);
+      expect(t.kinds().indexOf("user.turn_committed")).toBeLessThan(t.kinds().indexOf("assistant.response_completed"));
+      await t.close();
+    });
+
+    it("commits from speech_stopped when no transcript arrived, then fills in a late one under the same ids", async () => {
+      const t = await openTimeline();
+      t.adapter.emit({ type: "speech_stopped" });
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "response_done" });
+      t.adapter.emit({ type: "transcript", role: "user", text: "Late words.", final: true });
+      await waitForCondition(() => t.of("user.turn_committed").length === 2);
+
+      const [blank, late] = t.of("user.turn_committed");
+      expect(blank).toMatchObject({ text: "", timestampMs: t.of("vad.speech_ended")[0]!.timestampMs });
+      expect(late).toMatchObject({ text: "Late words.", exchangeId: blank!.exchangeId, turnId: blank!.turnId });
+      expect(t.of("stt.result").every((packet) => packet.isTurnFinal === true)).toBe(true);
+      expect(t.kinds().indexOf("user.turn_committed")).toBeLessThan(t.kinds().indexOf("assistant.response_completed"));
+      await t.close();
+    });
+
+    it("commits accumulated transcript fragments when the provider never marks one final", async () => {
+      const t = await openTimeline();
+      t.adapter.emit({ type: "transcript", role: "user", text: "What", final: false });
+      t.adapter.emit({ type: "transcript", role: "user", text: " time is it?", final: false });
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "response_done" });
+      await waitForCondition(() => t.of("assistant.response_completed").length === 1);
+
+      expect(t.of("user.turn_committed").map((packet) => packet.text)).toEqual(["What time is it?"]);
+      await t.close();
+    });
+
+    it("does not invent a user turn for a greeting", async () => {
+      const t = await openTimeline();
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "transcript", role: "assistant", text: "Hi, how can I help?", final: true });
+      t.adapter.emit({ type: "response_done" });
+      await waitForCondition(() => t.of("assistant.response_completed").length === 1);
+      expect(t.of("user.turn_committed")).toHaveLength(0);
+      expect(t.of("stt.result")).toHaveLength(0);
+
+      t.adapter.emit({ type: "transcript", role: "user", text: "Fees please.", final: true });
+      t.adapter.emit({ type: "response_started" });
+      await waitForCondition(() => t.of("assistant.response_started").length === 2);
+      const [greeting, answer] = t.of("assistant.response_started");
+      expect(answer!.exchangeId).not.toBe(greeting!.exchangeId);
+      expect(t.of("user.turn_committed")[0]!.exchangeId).toBe(answer!.exchangeId);
+      await t.close();
+    });
+
+    it("keeps a tool follow-up response in the exchange that asked for it", async () => {
+      const t = await openTimeline();
+      t.adapter.emit({ type: "speech_stopped" });
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "tool_call", toolId: "t1", toolName: "consult_knowledge", args: {} });
+      t.adapter.emit({ type: "response_done" });
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "response_done" });
+      await waitForCondition(() => t.of("assistant.response_completed").length === 2);
+
+      const [first, second] = t.of("assistant.response_started");
+      expect(second!.exchangeId).toBe(first!.exchangeId);
+      expect(second!.responseId).not.toBe(first!.responseId);
+      expect(second!.contextId).not.toBe(first!.contextId);
+      expect(t.of("user.turn_committed")).toHaveLength(1);
+      await t.close();
+    });
+
+    it("reports a barge-in as assistant.response_interrupted with the played position, never as completed", async () => {
+      const t = await openTimeline();
+      t.adapter.emit({ type: "speech_stopped" });
+      t.adapter.emit({ type: "response_started" });
+      await waitForCondition(() => t.of("assistant.response_started").length === 1);
+      const { contextId, responseId, exchangeId } = t.of("assistant.response_started")[0]!;
+      t.bus.push(Route.Main, {
+        kind: "tts.playout_progress",
+        contextId,
+        timestampMs: Date.now(),
+        playedOutMs: 340,
+        complete: false,
+      } as VoicePacket);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      t.bus.push(Route.Critical, { kind: "interrupt.tts", contextId, timestampMs: Date.now() });
+      await waitForCondition(() => t.of("assistant.response_interrupted").length === 1);
+      t.adapter.emit({ type: "response_done" });
+      await waitForCondition(() => t.of("tts.end").length === 1);
+
+      expect(t.of("assistant.response_interrupted")).toEqual([
+        expect.objectContaining({ contextId, responseId, exchangeId, playedOutMs: 340 }),
+      ]);
+      expect(t.of("assistant.response_completed")).toHaveLength(0);
+      expect(t.adapter.cancelCalls).toEqual([340]);
+      await t.close();
+    });
+
+    it("leaves a fully played response completed when a later interrupt names it", async () => {
+      const t = await openTimeline();
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "response_done" });
+      await waitForCondition(() => t.of("tts.end").length === 1);
+      const { contextId } = t.of("assistant.response_started")[0]!;
+      t.bus.push(Route.Main, {
+        kind: "tts.playout_progress",
+        contextId,
+        timestampMs: Date.now(),
+        playedOutMs: 500,
+        complete: true,
+      } as VoicePacket);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      t.bus.push(Route.Critical, { kind: "interrupt.tts", contextId, timestampMs: Date.now() });
+      await waitForCondition(() => t.adapter.cancelCalls.length === 1);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(t.of("assistant.response_interrupted")).toHaveLength(0);
+      await t.close();
+    });
+
+    it("correlates a typed turn with the response it triggers", async () => {
+      const t = await openTimeline();
+      t.bus.push(Route.Main, {
+        kind: "user.text_received",
+        contextId: "typed-1",
+        timestampMs: 5,
+        text: "When is the deadline?",
+      } as VoicePacket);
+      await waitForCondition(() => t.adapter.sentText.length === 1);
+      t.adapter.emit({ type: "response_started" });
+      await waitForCondition(() => t.of("assistant.response_started").length === 1);
+
+      const [commit] = t.of("user.turn_committed");
+      expect(commit).toMatchObject({ contextId: "typed-1", text: "When is the deadline?" });
+      expect(t.of("assistant.response_started")[0]!.exchangeId).toBe(commit!.exchangeId);
+      expect(t.of("stt.result")).toHaveLength(0);
+      await t.close();
+    });
+
+    it("lets Syrinx endpointing own the commit in syrinxTurns mode", async () => {
+      const t = await openTimeline({ syrinxTurns: true, textOnly: true });
+      t.bus.push(Route.Main, {
+        kind: "eos.turn_complete",
+        contextId: "user-1",
+        timestampMs: 5,
+        text: "Hello",
+        transcripts: [],
+      } as VoicePacket);
+      await waitForCondition(() => t.adapter.requestResponseCalls === 1);
+      t.adapter.emit({ type: "response_started" });
+      t.adapter.emit({ type: "transcript", role: "assistant", text: "Hi.", final: true });
+      t.adapter.emit({ type: "response_done" });
+      await waitForCondition(() => t.of("assistant.response_completed").length === 1);
+
+      expect(t.of("user.turn_committed")).toEqual([expect.objectContaining({ contextId: "user-1", text: "Hello" })]);
+      expect(t.of("assistant.response_completed")[0]).toMatchObject({
+        text: "Hi.",
+        exchangeId: t.of("user.turn_committed")[0]!.exchangeId,
+      });
+      expect(t.of("eos.turn_complete")).toHaveLength(1);
+      expect(t.of("tts.end")).toHaveLength(0);
+      await t.close();
+    });
+  });
+
+  it("anchors native turn latency on speech end and never routes the turn through eos.turn_complete", async () => {
+    const adapter = new FakeRealtimeAdapter();
+    const session = new VoiceAgentSession({ plugins: {}, endpointingOwner: "timer" });
+    session.registerPlugin("realtime", new RealtimeBridge(adapter));
+    const latencies: Array<Record<string, unknown>> = [];
+    const eos: VoicePacket[] = [];
+    session.on("turn_latency", (event) => { latencies.push(event); });
+    session.bus.on("eos.turn_complete", (pkt) => { eos.push(pkt); });
+    let responding = false;
+    session.bus.on("assistant.response_started", () => { responding = true; });
+    await session.start();
+
+    adapter.emit({ type: "speech_stopped" });
+    adapter.emit({ type: "transcript", role: "user", text: "Fees?", final: true });
+    adapter.emit({ type: "response_started" });
+    await waitForCondition(() => responding);
+    adapter.emit({ type: "audio", pcm16: frameSizedPcm24k(), sampleRateHz: 24_000 });
+    adapter.emit({ type: "response_done" });
+
+    await waitForCondition(() => latencies.length === 1);
+    expect(latencies[0]).toMatchObject({ anchor: "speech_end", eouDelayMs: expect.any(Number) });
+    expect(eos).toHaveLength(0);
+    await session.close();
   });
 });

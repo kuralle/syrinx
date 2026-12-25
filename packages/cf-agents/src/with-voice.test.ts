@@ -1,14 +1,13 @@
-// SPDX-License-Identifier: MIT
-//
-// Integration: drives the real `runVoiceEdgeWebSocketConnection` + real
-// `VoiceAgentSession` through the mixin, using a faithful fake Agent base (the
-// capture-and-patch lifecycle the agents SDK applies) and a fake Connection.
-// Only the leaf providers (stt/tts plugins, reasoner) are stubbed.
-
 import { describe, it, expect, vi } from "vitest";
 import {
   PipelineBusImpl,
   Route,
+  asExchangeId,
+  asResponseId,
+  asTurnId,
+  assistantResponseCompleted,
+  assistantResponseInterrupted,
+  userTurnCommitted,
   type PipelineBus,
   type Reasoner,
   type UserAudioReceivedPacket,
@@ -27,10 +26,6 @@ import {
 import * as withVoiceModule from "./with-voice.js";
 import type { VoicePipelineFields, VoicePipelineContext } from "./build-session.js";
 
-/**
- * In-memory emulation of the DO-SQLite statements SqliteReasonerSessionStore issues,
- * shared across agent instances to simulate one Durable Object across evictions.
- */
 function sqliteFake() {
   const history = new Map<string, Array<{ seq: number; role: string; content: string; tool_call_id: string | null }>>();
   const handles = new Map<string, string>();
@@ -73,7 +68,6 @@ function sqliteFake() {
   return { sql, history, handles };
 }
 
-/** Controllable fake realtime front — `emit()` pushes provider events into the bridge. */
 class FakeFront implements RealtimeAdapter {
   readonly caps = {
     inputSampleRateHz: 24_000,
@@ -113,8 +107,6 @@ class FakeFront implements RealtimeAdapter {
   }
 }
 
-// --- Fakes ---------------------------------------------------------------
-
 class FakeAgentBase {
   name = "inst-1";
   env: Record<string, unknown>;
@@ -139,8 +131,6 @@ class FakeAgentBase {
     return [];
   }
 
-  // Tagged-template stand-in; the durable-history path issues real statements
-  // against it (subclasses can back it with an in-memory emulation).
   sql(_strings?: TemplateStringsArray, ..._values: unknown[]): unknown[] {
     return [];
   }
@@ -187,7 +177,6 @@ const jsonFrames = (conn: FakeConnection): Array<Record<string, unknown>> =>
 
 const stubPlugin = (): VoicePlugin => ({ initialize: async () => {}, close: async () => {} });
 const stubReasoner = (): Reasoner => ({
-  // eslint-disable-next-line require-yield
   stream: async function* () {
     return;
   },
@@ -198,17 +187,12 @@ const cascadedPipeline = (): VoicePipelineFields<Record<string, unknown>> => ({
   tts: () => ({ plugin: stubPlugin(), config: { voice_id: "v" } }),
 });
 
-// withVoice's base constraint is the real Agent surface; the fake satisfies the
-// runtime contract but not its exact tagged-template `sql` type — cast for the test.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const asBase = (cls: unknown): any => cls;
 
 const ctx = () => ({ request: new Request("https://agent.test/agents/voice/inst-1?sessionId=test-session") });
 const ctxForSession = (sessionId: string) => ({
   request: new Request(`https://agent.test/agents/voice/inst-1?sessionId=${encodeURIComponent(sessionId)}`),
 });
-
-// --- Tests ---------------------------------------------------------------
 
 describe("withVoice(Agent)", () => {
   it("starts a Syrinx voice session on connect and sends a `ready` frame", async () => {
@@ -238,12 +222,12 @@ describe("withVoice(Agent)", () => {
 
     agent.onConnect(conn, ctx());
     await vi.waitFor(() => expect(agent.keepAliveCalls).toBe(1));
-    expect(agent.onConnectCalls).toBe(1); // base hook still ran
+    expect(agent.onConnectCalls).toBe(1);
     expect(agent.disposeCalls).toBe(0);
 
     agent.onClose(conn, 1000, "bye", true);
-    expect(agent.onCloseCalls).toBe(1); // base hook still ran
-    expect(agent.disposeCalls).toBe(1); // lease released
+    expect(agent.onCloseCalls).toBe(1);
+    expect(agent.disposeCalls).toBe(1);
   });
 
   it("pumps inbound frames into the running session without throwing", async () => {
@@ -257,7 +241,6 @@ describe("withVoice(Agent)", () => {
     agent.onConnect(conn, ctx());
     await vi.waitFor(() => expect(jsonFrames(conn).some((f) => f["type"] === "ready")).toBe(true));
 
-    // A ping after ready is handled as a no-op by the edge protocol.
     expect(() => agent.onMessage(conn, JSON.stringify({ type: "ping" }))).not.toThrow();
   });
 
@@ -273,7 +256,7 @@ describe("withVoice(Agent)", () => {
     }
     const VoiceAgent = withVoice<Record<string, unknown>, ReturnType<typeof asBase>>(
       asBase(RuntimeAgent),
-      { ...cascadedPipeline() }, // no explicit reasoner
+      { ...cascadedPipeline() },
     );
     const agent = new VoiceAgent({});
     const conn = fakeConnection();
@@ -287,7 +270,7 @@ describe("withVoice(Agent)", () => {
   it("reports an initialization error frame when a cascaded agent has no brain", async () => {
     const VoiceAgent = withVoice<Record<string, unknown>, ReturnType<typeof asBase>>(
       asBase(FakeAgentBase),
-      { ...cascadedPipeline() }, // no reasoner, no runtime
+      { ...cascadedPipeline() },
     );
     const agent = new VoiceAgent({});
     const conn = fakeConnection();
@@ -321,14 +304,12 @@ describe("withVoice(Agent)", () => {
     const sidA = await sid(a);
     const sidB = await sid(b);
 
-    expect(sidA).not.toBe(sidB); // not shared -> no cross-wiring
-    expect(sidA).not.toBe("inst-1"); // not defaulted to the agent name
+    expect(sidA).not.toBe(sidB);
+    expect(sidA).not.toBe("inst-1");
     expect(sidB).not.toBe("inst-1");
   });
 
   it("transport:\"twilio\" speaks Media Streams — a μ-law media frame reaches the engine", async () => {
-    // Capture engine-ward audio so we can prove the Twilio runner decoded the μ-law
-    // media event and pushed it onto the session bus (no edge-protocol error frame).
     const captured: UserAudioReceivedPacket[] = [];
     const capturingStt = (): VoicePlugin => ({
       initialize: async (bus: PipelineBus) => {
@@ -349,7 +330,6 @@ describe("withVoice(Agent)", () => {
 
     agent.onConnect(conn, ctx());
 
-    // Twilio handshake, then a non-silent μ-law 8 kHz frame (160 samples = 20ms).
     const tone = Int16Array.from({ length: 160 }, (_, i) => Math.round(8000 * Math.sin(i / 4)));
     const payload = Buffer.from(encodePcm16ToMuLaw(tone)).toString("base64");
     agent.onMessage(conn, JSON.stringify({ event: "connected", protocol: "Call", version: "1.0.0" }));
@@ -361,9 +341,7 @@ describe("withVoice(Agent)", () => {
     agent.onMessage(conn, JSON.stringify({ event: "media", streamSid: "MZ1", media: { payload } }));
 
     await vi.waitFor(() => expect(captured.length).toBeGreaterThan(0));
-    // Resampled 8 kHz → 16 kHz engine PCM: non-empty audio reached the engine.
     expect(captured[0]!.audio.byteLength).toBeGreaterThan(0);
-    // No edge-protocol error frame (the Twilio runner accepted the handshake).
     expect(jsonFrames(conn).some((f) => f["type"] === "error")).toBe(false);
   });
 
@@ -429,7 +407,6 @@ describe("withVoice(Agent)", () => {
     agent.onConnect(conn, ctx());
     await vi.waitFor(() => expect(jsonFrames(conn).some((f) => f["type"] === "ready")).toBe(true));
 
-    // The front model starts the turn, then invokes the delegate tool — the latency-mask moment.
     front.emit({ type: "response_started" });
     front.emit({ type: "tool_call", toolId: "t1", toolName: "consult_knowledge", args: { query: "fees" } });
 
@@ -437,7 +414,6 @@ describe("withVoice(Agent)", () => {
     expect(calls[0]!.toolName).toBe("consult_knowledge");
     expect(calls[0]!.args).toEqual({ query: "fees" });
     expect(calls[0]!.sessionId).toBe("test-session");
-    // The app gets the real connection — it can `connection.send(...)` a preamble/earcon trigger.
     expect(calls[0]!.connection).toBe(conn);
   });
 
@@ -572,7 +548,6 @@ describe("withVoice(Agent)", () => {
     front.emit({ type: "tool_call", toolId: "t1", toolName: "consult_knowledge", args: { query: "x" } });
 
     await vi.waitFor(() => expect(answered.length).toBeGreaterThan(0));
-    // The connection stays usable after both hooks threw.
     expect(() => agent.onMessage(conn, JSON.stringify({ type: "ping" }))).not.toThrow();
   });
 
@@ -629,7 +604,6 @@ describe("withVoice(Agent)", () => {
     expect(() => {
       front.emit({ type: "tool_call", toolId: "t1", toolName: "consult_knowledge", args: { query: "x" } });
     }).not.toThrow();
-    // The connection stays usable (a ping after the throwing hook is still handled).
     await new Promise((r) => setTimeout(r, 10));
     expect(() => agent.onMessage(conn, JSON.stringify({ type: "ping" }))).not.toThrow();
   });
@@ -662,7 +636,6 @@ describe("withVoice(Agent)", () => {
         }),
       });
 
-    // First lifetime: one spoken exchange lands in the durable transcript.
     const FirstAgent = makeAgentClass();
     const first = new FirstAgent({});
     const firstConn = fakeConnection("c1");
@@ -675,20 +648,17 @@ describe("withVoice(Agent)", () => {
     await vi.waitFor(() => expect(db.history.get("test-session")?.length).toBe(2));
     first.onClose(firstConn, 1000, "evicted", true);
 
-    // Second lifetime (fresh class + instance = evicted DO, same SQLite).
     const SecondAgent = makeAgentClass();
     const second = new SecondAgent({});
     const secondConn = fakeConnection("c2");
     second.onConnect(secondConn, ctx());
     await vi.waitFor(() => expect(jsonFrames(secondConn).some((f) => f["type"] === "ready")).toBe(true));
 
-    // The front factory sees the prior transcript via ctx.resume.
     expect(seenResume[1]?.history()).toEqual([
       { role: "user", content: "What are the fees?" },
       { role: "assistant", content: "Fees are 5000 rupees." },
     ]);
 
-    // A delegate turn hands the reasoner the same prior context (re-seeded, R6).
     fronts[1]!.emit({ type: "response_started" });
     fronts[1]!.emit({ type: "tool_call", toolId: "t1", toolName: "consult_knowledge", args: { query: "deadlines?" } });
     await vi.waitFor(() => expect(capturedMessages.length).toBeGreaterThan(0));
@@ -738,13 +708,7 @@ describe("withVoice(Agent)", () => {
   });
 
   it("wires the realtime turn observer's bus subscriptions regardless of durableHistory (extracted from the durable branch)", async () => {
-    // At HEAD the llm.done/eos.turn_complete subscriptions live inside
-    // `if (durable && ...)`, so with durableHistory: false neither subscription is
-    // ever created — VoiceAgentSession's own built-in "eos.turn_complete" handler
-    // (voice-agent-session.ts) is the only one registered. Spying on the bus class's
-    // own `on` method (not the with-voice module) sidesteps ESM same-module binding
-    // limits and observes real subscription registration on the real session bus.
-    const countEosSubscriptions = async (durableHistory: boolean): Promise<number> => {
+    const countCommitSubscriptions = async (durableHistory: boolean): Promise<number> => {
       const front = new FakeFront();
       const onSpy = vi.spyOn(PipelineBusImpl.prototype, "on");
       const VoiceAgent = withVoice<Record<string, unknown>, ReturnType<typeof asBase>>(
@@ -755,158 +719,105 @@ describe("withVoice(Agent)", () => {
       const conn = fakeConnection();
       agent.onConnect(conn, ctx());
       await vi.waitFor(() => expect(jsonFrames(conn).some((f) => f["type"] === "ready")).toBe(true));
-      const count = onSpy.mock.calls.filter((call) => call[0] === "eos.turn_complete").length;
+      const count = onSpy.mock.calls.filter((call) => call[0] === "user.turn_committed").length;
       onSpy.mockRestore();
       return count;
     };
 
-    const withDurableHistory = await countEosSubscriptions(true);
-    const withoutDurableHistory = await countEosSubscriptions(false);
+    const withDurableHistory = await countCommitSubscriptions(true);
+    const withoutDurableHistory = await countCommitSubscriptions(false);
 
-    // More than VoiceAgentSession's own built-in subscription — the turn observer's
-    // subscription is present too.
     expect(withoutDurableHistory).toBeGreaterThan(1);
-    // And identical to the durableHistory: true case — proof the subscription no
-    // longer depends on the persistence flag.
     expect(withoutDurableHistory).toBe(withDurableHistory);
   });
 
-  it("observeRealtimeTurns pairs llm.done (assistant) with the eos.turn_complete (user) that follows it, once per turn", async () => {
-    const bus = new PipelineBusImpl();
-    const turns: RealtimeTurn[] = [];
-    withVoiceModule.observeRealtimeTurns(bus, (turn) => turns.push(turn));
-    void bus.start();
-
-    // The bridge pushes llm.done BEFORE eos.turn_complete for the same contextId —
-    // the assistant half must be buffered until the turn's eos.turn_complete arrives.
-    bus.push(Route.Main, {
-      kind: "llm.done",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "Fees are 5000 rupees.",
-    });
-    bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "What are the fees?",
-      transcripts: [],
-    });
-
-    await vi.waitFor(() => expect(turns).toHaveLength(1));
-    expect(turns[0]).toEqual({
-      turnId: "turn-1",
-      userText: "What are the fees?",
-      assistantText: "Fees are 5000 rupees.",
-    });
-    bus.stop();
-  });
-
-  it("observeRealtimeTurns correlates llm.done/eos.turn_complete per contextId — two interleaved turns don't cross-wire their assistant halves", async () => {
-    const bus = new PipelineBusImpl();
-    const turns: RealtimeTurn[] = [];
-    withVoiceModule.observeRealtimeTurns(bus, (turn) => turns.push(turn));
-    void bus.start();
-
-    // Both llm.done packets land before either turn's eos.turn_complete — a
-    // correlation that keys on order rather than contextId would hand turn-1 the
-    // wrong (or the last-seen) assistant text.
-    bus.push(Route.Main, {
-      kind: "llm.done",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "Answer one.",
-    });
-    bus.push(Route.Main, {
-      kind: "llm.done",
-      contextId: "turn-2",
-      timestampMs: Date.now(),
-      text: "Answer two.",
-    });
-    bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-1",
-      timestampMs: Date.now(),
-      text: "Question one?",
-      transcripts: [],
-    });
-    bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-2",
-      timestampMs: Date.now(),
-      text: "Question two?",
-      transcripts: [],
-    });
-    // turn-3 has no llm.done of its own (e.g. the front answered with no delegate
-    // consult in time) — its pairing must not pick up a stale assistant text.
-    bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "turn-3",
-      timestampMs: Date.now(),
-      text: "Question three?",
-      transcripts: [],
-    });
-
-    await vi.waitFor(() => expect(turns).toHaveLength(3));
-    expect(turns[0]).toEqual({ turnId: "turn-1", userText: "Question one?", assistantText: "Answer one." });
-    expect(turns[1]).toEqual({ turnId: "turn-2", userText: "Question two?", assistantText: "Answer two." });
-    expect(turns[2]).toEqual({ turnId: "turn-3", userText: "Question three?" });
-    bus.stop();
-  });
-
-  it("observeRealtimeTurns bounds the pendingAssistant map — interrupted turns evict oldest-first, not grow forever", async () => {
-    // An interrupted turn is an llm.done whose eos.turn_complete never arrives, so its
-    // buffered assistant half is never deleted. The map lives for the whole Durable
-    // Object session, so unbounded growth is one orphan per interrupted turn.
-    //
-    // The map is closure-private, so eviction is asserted through behaviour: after
-    // overflowing the cap with interrupted turns, the OLDEST entry must be gone while
-    // the NEWEST survives. At HEAD nothing is evicted, so the oldest still carries its
-    // assistant text and the first expectation below fails — that is the red gate.
-    const CAP = 64;
-    const bus = new PipelineBusImpl();
-    const turns: RealtimeTurn[] = [];
-    withVoiceModule.observeRealtimeTurns(bus, (turn) => turns.push(turn));
-    void bus.start();
-
-    // CAP + 1 interrupted turns: each gets an llm.done, none gets an eos.turn_complete.
-    for (let i = 0; i < CAP + 1; i++) {
-      bus.push(Route.Main, {
-        kind: "llm.done",
-        contextId: `orphan-${i}`,
-        timestampMs: Date.now(),
-        text: `Answer ${i}.`,
-      });
+  describe("observeRealtimeTurns", () => {
+    function observeTurns(heardText?: (contextId: string) => string | undefined) {
+      const bus = new PipelineBusImpl();
+      const turns: RealtimeTurn[] = [];
+      withVoiceModule.observeRealtimeTurns(bus, (turn) => turns.push(turn), heardText);
+      void bus.start();
+      return {
+        bus,
+        turns,
+        commit: (exchange: string, text: string) =>
+          bus.push(Route.Main, userTurnCommitted(`user-${exchange}`, 1, asTurnId(`turn-${exchange}`), asExchangeId(exchange), text)),
+        complete: (contextId: string, exchange: string, text: string) =>
+          bus.push(Route.Main, assistantResponseCompleted(contextId, 2, asResponseId(contextId), asExchangeId(exchange), text)),
+        interrupt: (contextId: string, exchange: string) =>
+          bus.push(Route.Main, assistantResponseInterrupted(contextId, 2, asResponseId(contextId), asExchangeId(exchange), 300)),
+      };
     }
-    // Nothing has completed a turn yet — an llm.done alone never reports a turn.
-    await vi.waitFor(() => expect(turns).toHaveLength(0));
 
-    // Now complete the oldest and the newest. Inserting orphan-64 pushed orphan-0 out.
-    bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: "orphan-0",
-      timestampMs: Date.now(),
-      text: "Oldest question?",
-      transcripts: [],
-    });
-    bus.push(Route.Main, {
-      kind: "eos.turn_complete",
-      contextId: `orphan-${CAP}`,
-      timestampMs: Date.now(),
-      text: "Newest question?",
-      transcripts: [],
+    it("pairs the committed user turn with the response that completes its exchange", async () => {
+      const t = observeTurns();
+      t.commit("x1", "What are the fees?");
+      t.complete("r1", "x1", "Fees are 5000 rupees.");
+      await vi.waitFor(() => expect(t.turns).toHaveLength(1));
+      expect(t.turns).toEqual([
+        { turnId: "r1", userText: "What are the fees?", assistantText: "Fees are 5000 rupees." },
+      ]);
+      t.bus.stop();
     });
 
-    await vi.waitFor(() => expect(turns).toHaveLength(2));
-    // Evicted: the turn still commits, it just carries no stale assistant half.
-    expect(turns[0]).toEqual({ turnId: "orphan-0", userText: "Oldest question?" });
-    // Retained: eviction took the oldest, never the most recent.
-    expect(turns[1]).toEqual({
-      turnId: `orphan-${CAP}`,
-      userText: "Newest question?",
-      assistantText: `Answer ${CAP}.`,
+    it("correlates by exchange, so interleaved exchanges never swap halves", async () => {
+      const t = observeTurns();
+      t.commit("x1", "Question one?");
+      t.commit("x2", "Question two?");
+      t.complete("r2", "x2", "Answer two.");
+      t.complete("r1", "x1", "Answer one.");
+      t.complete("r3", "x3", "Greeting.");
+      await vi.waitFor(() => expect(t.turns).toHaveLength(3));
+      expect(t.turns).toEqual([
+        { turnId: "r2", userText: "Question two?", assistantText: "Answer two." },
+        { turnId: "r1", userText: "Question one?", assistantText: "Answer one." },
+        { turnId: "r3", assistantText: "Greeting." },
+      ]);
+      t.bus.stop();
     });
-    bus.stop();
+
+    it("reports the user text once when an exchange takes two responses", async () => {
+      const t = observeTurns();
+      t.commit("x1", "What is the fee?");
+      t.complete("r1", "x1", "");
+      t.complete("r2", "x1", "Ten dollars.");
+      await vi.waitFor(() => expect(t.turns).toHaveLength(2));
+      expect(t.turns).toEqual([
+        { turnId: "r1", userText: "What is the fee?" },
+        { turnId: "r2", assistantText: "Ten dollars." },
+      ]);
+      t.bus.stop();
+    });
+
+    it("reports an interrupted response with what the caller heard, and once only", async () => {
+      const t = observeTurns((contextId) => (contextId === "r1" ? "Fees are" : undefined));
+      t.commit("x1", "What are the fees?");
+      t.interrupt("r1", "x1");
+      t.complete("r2", "x2", "Done.");
+      t.interrupt("r2", "x2");
+      t.complete("r3", "x3", "Bye.");
+      await vi.waitFor(() => expect(t.turns).toHaveLength(3));
+      expect(t.turns).toEqual([
+        { turnId: "r1", userText: "What are the fees?", assistantText: "Fees are" },
+        { turnId: "r2", assistantText: "Done." },
+        { turnId: "r3", assistantText: "Bye." },
+      ]);
+      t.bus.stop();
+    });
+
+    it("bounds unanswered user turns, evicting the oldest first", async () => {
+      const CAP = 64;
+      const t = observeTurns();
+      for (let i = 0; i <= CAP; i += 1) t.commit(`x${i}`, `Question ${i}?`);
+      t.complete("oldest", "x0", "A.");
+      t.complete("newest", `x${CAP}`, "B.");
+      await vi.waitFor(() => expect(t.turns).toHaveLength(2));
+      expect(t.turns).toEqual([
+        { turnId: "oldest", assistantText: "A." },
+        { turnId: "newest", userText: `Question ${CAP}?`, assistantText: "B." },
+      ]);
+      t.bus.stop();
+    });
   });
 
   it("commits the observed turn user-then-assistant when durable history is on", async () => {
@@ -1041,16 +952,13 @@ describe("withVoice(Agent)", () => {
 
     front.emit({ type: "response_started" });
     front.emit({ type: "tool_call", toolId: "t1", toolName: "consult_knowledge", args: { query: "fees" } });
-    // The front only has an answer to speak once the delegate has returned it (G1:
-    // `require_repeat_verbatim`) — wait for that real dependency, same as the G1/G2 tests
-    // above, instead of firing the assistant's final transcript unconditionally.
     await vi.waitFor(() => expect(results).toHaveLength(1));
     front.emit({ type: "transcript", role: "user", text: "What are the fees?", final: true });
     front.emit({ type: "transcript", role: "assistant", text: "5000 rupees.", final: true });
     front.emit({ type: "response_done" });
 
     await vi.waitFor(() => expect(turns).toHaveLength(1));
-    expect(results).toHaveLength(1); // onDelegateResult is additive, not replaced by onTurn
+    expect(results).toHaveLength(1);
     expect(turns[0]).toMatchObject({
       sessionId: "test-session",
       userText: "What are the fees?",
@@ -1061,22 +969,6 @@ describe("withVoice(Agent)", () => {
   });
 
   it("proves the ordering onTurn's consulted flag depends on: delegate_result is recorded before the turn commits", async () => {
-    // `dispatchDelegate` in realtime-bridge.ts explicitly runs the reasoner OFF the serial
-    // event pump (so barge-in stays responsive during the "thinking gap") — the pump does NOT
-    // await the delegate before draining the next adapter event. So the pump alone gives no
-    // ordering guarantee: an earlier version of this test fired tool_call and the assistant's
-    // final transcript back-to-back with no wait, and observed onTurn fire with consulted:
-    // false BEFORE delegate_result — i.e. the hazard the spec warns about, reproduced.
-    //
-    // The real guarantee is a provider-protocol one, not a pump one: a real front only has an
-    // answer to VOICE once it has received the injected tool result (G1 envelope,
-    // `require_repeat_verbatim`), and injection happens synchronously right after delegate.result
-    // is pushed (realtime-bridge.ts `runDelegate`, the `bus.push(delegateResult)` /
-    // `injectToolResult` pair). A provider cannot finalize the assistant transcript for a
-    // delegate-answered turn before it has that answer to repeat. This test simulates that real
-    // dependency (wait for the delegate to resolve before the turn's assistant transcript can
-    // exist) rather than assuming pump ordering, and the resulting order proves consulted reads
-    // correctly under it.
     const front = new FakeFront();
     const order: string[] = [];
     const VoiceAgent = withVoice<Record<string, unknown>, ReturnType<typeof asBase>>(
@@ -1111,9 +1003,6 @@ describe("withVoice(Agent)", () => {
   });
 
   it("keeps consulted: true when the turn commits before delegate_result arrives (NON_BLOCKING)", async () => {
-    // A NON_BLOCKING tool call (42da625, Gemini Live) lets the front keep talking and commit
-    // the turn WITHOUT waiting for the reasoner's answer — the inverse of the ordering the test
-    // above relies on. delegate_result arrives strictly after this turn's eos.turn_complete.
     const front = new FakeFront();
     const turns: TurnContext[] = [];
     const results: DelegateResultContext[] = [];
@@ -1147,7 +1036,6 @@ describe("withVoice(Agent)", () => {
     front.emit({ type: "response_done" });
 
     await vi.waitFor(() => expect(turns).toHaveLength(1));
-    // The turn committed before the reasoner resolved — the precondition for the hazard.
     expect(results).toHaveLength(0);
     expect(turns[0]).toMatchObject({ consulted: true });
 
@@ -1221,7 +1109,6 @@ describe("withVoice(Agent)", () => {
     await vi.waitFor(() => expect(turns).toHaveLength(3));
 
     expect(turns.map((t) => t.userText)).toEqual(["Turn one?", "Turn two?", "Turn three?"]);
-    // The connection stays usable after both a throw and a rejection.
     expect(() => agent.onMessage(conn, JSON.stringify({ type: "ping" }))).not.toThrow();
   });
 
@@ -1229,15 +1116,11 @@ describe("withVoice(Agent)", () => {
     const CAP = 64;
     const tracker = withVoiceModule.createConsultedTurnTracker(CAP);
 
-    // CAP + 1 recorded turns, none consumed yet — the newest insertion must evict the oldest.
     for (let i = 0; i <= CAP; i++) tracker.record(`turn-${i}`);
 
-    // Evicted: consume() reports false (and cannot double-report on a repeat call).
     expect(tracker.consume("turn-0")).toBe(false);
     expect(tracker.consume("turn-0")).toBe(false);
-    // Retained: eviction took the oldest, never the most recent.
     expect(tracker.consume(`turn-${CAP}`)).toBe(true);
-    // consume() clears on read — a second consume of the same id reports false.
     expect(tracker.consume(`turn-${CAP}`)).toBe(false);
   });
 

@@ -1,7 +1,10 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
-import { InMemoryReasonerSessionStore, PipelineBusImpl, Route } from "@kuralle-syrinx/core";
+import {
+  InMemoryReasonerSessionStore,
+  PipelineBusImpl,
+  Route,
+  TURN_COMPLETION_PROMPT_MIXIN,
+} from "@kuralle-syrinx/core";
 import type {
   EndOfSpeechPacket,
   InterruptLlmPacket,
@@ -17,10 +20,17 @@ import type {
   TextToSpeechWordTimestampsPacket,
   TtsWordTimestamp,
   SttResultPacket,
+  VoicePacket,
 } from "@kuralle-syrinx/core";
 import type { FinishReason, ModelMessage, TextStreamPart, ToolSet } from "ai";
 import { fromStreamFactory } from "./from-ai-sdk.js";
-import { ReasoningBridge, type RunPointer, type RunStore } from "./index.js";
+import {
+  ReasoningBridge,
+  type ReasoningBridgeOptions,
+  type RunPointer,
+  type RunStore,
+  type TurnCompletionTaggingOptions,
+} from "./index.js";
 
 const ZERO_USAGE = {
   inputTokens: 0,
@@ -199,7 +209,6 @@ describe("ReasoningBridge", () => {
       grounded: true,
     });
     expect((delegatePackets[1]!.packet as { durationMs: number }).durationMs).toBeGreaterThanOrEqual(0);
-    // delegate.query precedes the reasoner's first output.
     const queryIndex = packets.findIndex(({ packet }) => (packet as { kind?: string }).kind === "delegate.query");
     const firstDeltaIndex = packets.findIndex(({ packet }) => (packet as { kind?: string }).kind === "llm.delta");
     expect(queryIndex).toBeGreaterThanOrEqual(0);
@@ -324,18 +333,12 @@ describe("ReasoningBridge", () => {
       }),
     });
 
-    // Ordering: the client-message must land strictly between the two llm.delta
-    // pushes it was yielded between — that ordering IS the reason this seam is a
-    // ReasoningPart on the shared stream rather than a side callback.
     const kinds = packets.map(({ packet }) => (packet as { kind?: string }).kind);
     const deltaIndices = kinds.reduce<number[]>((acc, k, i) => (k === "llm.delta" ? [...acc, i] : acc), []);
     const cmIndex = kinds.indexOf("llm.client_message");
     expect(cmIndex).toBeGreaterThan(deltaIndices[0]!);
     expect(cmIndex).toBeLessThan(deltaIndices[1]!);
 
-    // Hard requirement: the payload must never reach TTS. ReasoningBridge never
-    // constructs a tts.text packet at all (that is voice-agent-session's job, fed
-    // only from llm.delta) — assert none appeared here.
     expect(kinds.includes("tts.text")).toBe(false);
 
     bus.stop();
@@ -355,9 +358,6 @@ describe("ReasoningBridge", () => {
           }
           turn.signal.addEventListener("abort", () => resolve(), { once: true });
         });
-        // Racing the abort: the reasoner still tries to emit a client-message after
-        // the turn was cancelled. ReasoningBridge's `if (signal.aborted) return;`
-        // guard must stop this from ever reaching the bus.
         yield { type: "client-message", payload: { card: "late" } };
       },
     };
@@ -382,9 +382,6 @@ describe("ReasoningBridge", () => {
   });
 
   it("accepts the truncated reply on token-limit finish (fails the turn, never the call)", async () => {
-    // A `length` finish means the model hit the token cap: the streamed reply is
-    // truncated but usable. It must be spoken and the call kept up (L2) — never
-    // escalated to a session-killing llm.error.
     const packets: Array<{ route: Route; packet: unknown }> = [];
     const plugin = new ReasoningBridge(fromStreamFactory(async function* () {
       yield textDelta("This answer is incomplete");
@@ -401,14 +398,11 @@ describe("ReasoningBridge", () => {
     await drain;
     await plugin.close();
 
-    // The partial reply is committed as a normal turn completion.
     expect(packets).toContainEqual({
       route: Route.Main,
       packet: expect.objectContaining({ kind: "llm.done", contextId: "turn-1", text: "This answer is incomplete" }),
     });
-    // No session-killing error was emitted.
     expect(packets.some(({ packet }) => (packet as { kind?: string }).kind === "llm.error")).toBe(false);
-    // The truncation is observable for telemetry.
     expect(packets.some(({ packet }) => (packet as { kind?: string; name?: string }).name === "llm.finish_length_truncated")).toBe(true);
   });
 
@@ -434,7 +428,7 @@ describe("ReasoningBridge", () => {
       packet: expect.objectContaining({
         kind: "llm.error",
         contextId: "turn-1",
-        isRecoverable: true, // recoverable → fallback spoken, session stays open
+        isRecoverable: true,
       } satisfies Partial<LlmErrorPacket>),
     });
     expect(packets.some(({ packet }) => (packet as { kind?: string }).kind === "llm.done")).toBe(false);
@@ -514,13 +508,11 @@ describe("ReasoningBridge", () => {
     const drain = bus.start();
     await plugin.initialize(bus, baseConfig());
 
-    // Turn 1 generates fully and is committed to history (full text).
     bus.push(Route.Main, turnComplete("turn-1", "first question"));
     await waitFor(() => hasPacket(packets, "llm.done", "turn-1"));
 
-    // Only the first sentence reached TTS before the user barged in.
     bus.push(Route.Main, ttsText("turn-1", "Sentence one."));
-    await new Promise((resolve) => setTimeout(resolve, 10)); // tts.text dispatched before the Critical interrupt
+    await new Promise((resolve) => setTimeout(resolve, 10));
     bus.push(Route.Critical, interruptLlm("turn-1"));
     await waitFor(() => hasMetric(packets, "llm.history_truncated_to_spoken"));
 
@@ -538,11 +530,7 @@ describe("ReasoningBridge", () => {
     ]);
   });
 
-  // G25 / VE-04: word-level precision tests
   it("uses word timestamps + playout position to compute exact spoken prefix at word boundaries", async () => {
-    // Deadlock regression scenario (G2 prior revert): full generation committed to
-    // history, then user barges in during playback. The spoken prefix must be
-    // exactly the words whose endMs falls before the playout cutoff.
     const packets: Array<{ route: Route; packet: unknown }> = [];
     const capturedMessages: ModelMessage[][] = [];
     const plugin = new ReasoningBridge(fromStreamFactory(async function* ({ messages }) {
@@ -559,12 +547,9 @@ describe("ReasoningBridge", () => {
     const drain = bus.start();
     await plugin.initialize(bus, baseConfig());
 
-    // Turn 1 generates fully and commits to history.
     bus.push(Route.Main, turnComplete("turn-word", "first question"));
     await waitFor(() => hasPacket(packets, "llm.done", "turn-word"));
 
-    // Word timestamps for the generated text (cumulative from context start).
-    // Playout was at 450ms when the user barged in — only "Hello world" was heard.
     bus.push(Route.Main, wordTimestamps("turn-word", [
       { word: "Hello",  startMs: 0,   endMs: 200 },
       { word: "world",  startMs: 220, endMs: 400 },
@@ -574,7 +559,6 @@ describe("ReasoningBridge", () => {
     bus.push(Route.Main, playoutProgress("turn-word", 450, false));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // Barge-in during playback (the previously-deadlocking scenario, now non-blocking).
     bus.push(Route.Critical, interruptLlm("turn-word"));
     await waitFor(() => hasMetric(packets, "llm.history_truncated_to_spoken"));
 
@@ -585,7 +569,6 @@ describe("ReasoningBridge", () => {
     await drain;
     await plugin.close();
 
-    // History must contain ONLY words heard (endMs <= 450ms), not the full text.
     expect(capturedMessages[1]).toEqual([
       { role: "user", content: "first question" },
       { role: "assistant", content: "Hello world" },
@@ -613,7 +596,6 @@ describe("ReasoningBridge", () => {
     bus.push(Route.Main, turnComplete("turn-fallback", "first question"));
     await waitFor(() => hasPacket(packets, "llm.done", "turn-fallback"));
 
-    // Only the first sentence reached TTS (no word timestamps — fallback path).
     bus.push(Route.Main, ttsText("turn-fallback", "Sentence one."));
     await new Promise((resolve) => setTimeout(resolve, 10));
     bus.push(Route.Critical, interruptLlm("turn-fallback"));
@@ -626,7 +608,6 @@ describe("ReasoningBridge", () => {
     await drain;
     await plugin.close();
 
-    // Without word timestamps, history is the full tts.text sent before interrupt.
     expect(capturedMessages[1]).toEqual([
       { role: "user", content: "first question" },
       { role: "assistant", content: "Sentence one." },
@@ -654,7 +635,6 @@ describe("ReasoningBridge", () => {
     bus.push(Route.Main, turnComplete("turn-noplayout", "first question"));
     await waitFor(() => hasPacket(packets, "llm.done", "turn-noplayout"));
 
-    // Word timestamps present but NO tts.playout_progress → falls back to spokenByContext.
     bus.push(Route.Main, ttsText("turn-noplayout", "Hello world foo."));
     bus.push(Route.Main, wordTimestamps("turn-noplayout", [
       { word: "Hello", startMs: 0, endMs: 200 },
@@ -672,7 +652,6 @@ describe("ReasoningBridge", () => {
     await drain;
     await plugin.close();
 
-    // Falls back to the full tts.text sent (no playout position to cut it).
     expect(capturedMessages[1]).toEqual([
       { role: "user", content: "first question" },
       { role: "assistant", content: "Hello world foo." },
@@ -712,8 +691,6 @@ describe("ReasoningBridge", () => {
       ),
     );
 
-    // The session spoke "Hello", then the user barged in mid-generation (G10 makes
-    // this interrupt land while generation is still streaming).
     bus.push(Route.Main, ttsText("turn-1", "Hello"));
     await new Promise((resolve) => setTimeout(resolve, 10));
     bus.push(Route.Critical, interruptLlm("turn-1"));
@@ -738,7 +715,6 @@ describe("ReasoningBridge durable session (G4/WBS-4)", () => {
   it("re-seeds context from the session store after a simulated eviction; no double-answer", async () => {
     const store = new InMemoryReasonerSessionStore();
 
-    // First lifetime: one committed turn, then the host is evicted (bridge closed).
     const first = new ReasoningBridge(
       fromStreamFactory(async function* () {
         yield textDelta("Answer one.");
@@ -756,8 +732,6 @@ describe("ReasoningBridge durable session (G4/WBS-4)", () => {
     await firstDrain;
     await first.close();
 
-    // Second lifetime: a fresh bridge over the same store must hand the reasoner
-    // the prior turn as context — and must not re-answer it.
     const seenMessages: Array<ReasonerTurn["messages"]> = [];
     const secondReasoner: Reasoner = {
       stream: (turn) => {
@@ -773,7 +747,6 @@ describe("ReasoningBridge durable session (G4/WBS-4)", () => {
     const bus = new PipelineBusImpl({ onPacket: (_route, packet) => packets.push({ packet }) });
     const drain = bus.start();
     await second.initialize(bus, baseConfig());
-    // Nothing speaks spontaneously on resume (no double-answer).
     expect(packets.some(({ packet }) => (packet as { kind?: string }).kind === "llm.done")).toBe(false);
 
     bus.push(Route.Main, turnComplete("turn-2", "Second question"));
@@ -786,7 +759,6 @@ describe("ReasoningBridge durable session (G4/WBS-4)", () => {
       { role: "user", content: "First question" },
       { role: "assistant", content: "Answer one." },
     ]);
-    // The store now carries both turns for the next resume.
     expect(store.load("s1")).toEqual([
       { role: "user", content: "First question" },
       { role: "assistant", content: "Answer one." },
@@ -811,7 +783,6 @@ describe("ReasoningBridge durable session (G4/WBS-4)", () => {
 
     bus.push(Route.Main, turnComplete("turn-1", "Hi"));
     await waitFor(() => packets.some(({ packet }) => (packet as { kind?: string }).kind === "llm.done"));
-    // What actually reached TTS before the barge-in.
     bus.push(Route.Main, {
       kind: "tts.text",
       contextId: "turn-1",
@@ -1045,6 +1016,189 @@ function eosRetracted(contextId: string): { kind: "eos.retracted"; contextId: st
   return { kind: "eos.retracted", contextId, timestampMs: Date.now() };
 }
 
+describe("ReasoningBridge turn completion tagging", () => {
+  type Seen = { readonly kind: string; readonly contextId: string; readonly text?: string; readonly name?: string; readonly value?: string };
+
+  async function openTagged(
+    replies: ReadonlyArray<readonly string[]>,
+    tagging: Partial<TurnCompletionTaggingOptions> = {},
+    options: Partial<ReasoningBridgeOptions> = {},
+  ) {
+    const turns: ReasonerTurn[] = [];
+    const signals: AbortSignal[] = [];
+    const reasoner: Reasoner = {
+      stream: (turn) => {
+        const chunks = replies[turns.length] ?? ["✓ Fallthrough."];
+        turns.push(turn);
+        signals.push(turn.signal);
+        return (async function* (): AsyncGenerator<ReasoningPart> {
+          for (const text of chunks) yield { type: "text-delta", text };
+          yield { type: "finish", reason: "stop", text: chunks.join("") };
+        })();
+      },
+    };
+    const packets: Seen[] = [];
+    const bridge = new ReasoningBridge(reasoner, {
+      ...options,
+      turnCompletionTagging: { enabled: true, shortWaitMs: 40, longWaitMs: 120, ...tagging },
+    });
+    const bus = new PipelineBusImpl({ onPacket: (_route, packet) => packets.push(packet as Seen) });
+    const drain = bus.start();
+    await bridge.initialize(bus, baseConfig());
+    const spoken = (contextId?: string) =>
+      packets
+        .filter((packet) => packet.kind === "llm.delta" && (contextId === undefined || packet.contextId === contextId))
+        .map((packet) => packet.text)
+        .join("");
+    const metrics = (name: string) => packets.filter((packet) => packet.name === name).map((packet) => packet.value);
+    return {
+      bridge,
+      bus,
+      packets,
+      turns,
+      signals,
+      spoken,
+      metrics,
+      done: () => packets.filter((packet) => packet.kind === "llm.done"),
+      close: async () => {
+        await bridge.close();
+        bus.stop();
+        await drain;
+      },
+    };
+  }
+
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("strips the complete marker from speech, llm.done and history", async () => {
+    const t = await openTagged([["✓", " The fee", " is ten."], ["✓ Bye."]]);
+    t.bus.push(Route.Main, turnComplete("t1", "What is the fee?"));
+    await waitFor(() => t.done().length === 1);
+    t.bus.push(Route.Main, turnComplete("t2", "Thanks."));
+    await waitFor(() => t.done().length === 2);
+
+    expect(t.spoken("t1")).toBe("The fee is ten.");
+    expect(t.done()[0]).toMatchObject({ contextId: "t1", text: "The fee is ten." });
+    expect(t.metrics("turn.held_by_llm")).toEqual([]);
+    expect(t.turns[0]!.messages[0]).toEqual({ role: "system", content: TURN_COMPLETION_PROMPT_MIXIN });
+    expect(t.turns[1]!.messages).toContainEqual(expect.objectContaining({ role: "assistant", content: "The fee is ten." }));
+    await t.close();
+  });
+
+  it("speaks an unmarked reply unchanged", async () => {
+    const t = await openTagged([["Ten", " dollars."]]);
+    t.bus.push(Route.Main, turnComplete("t1", "Fee?"));
+    await waitFor(() => t.done().length === 1);
+    expect(t.spoken()).toBe("Ten dollars.");
+    await t.close();
+  });
+
+  it("leaves the prompt alone when the mixin is off, and the reply alone when tagging is off", async () => {
+    const noMixin = await openTagged([["✓ Hi."]], { injectPromptMixin: false });
+    noMixin.bus.push(Route.Main, turnComplete("t1", "Hello"));
+    await waitFor(() => noMixin.done().length === 1);
+    expect(JSON.stringify(noMixin.turns[0]!.messages)).not.toContain("◐");
+    expect(noMixin.spoken()).toBe("Hi.");
+    await noMixin.close();
+
+    const off = await openTagged([["✓ Hi."]], { enabled: false });
+    off.bus.push(Route.Main, turnComplete("t1", "Hello"));
+    await waitFor(() => off.done().length === 1);
+    expect(off.spoken()).toBe("✓ Hi.");
+    await off.close();
+  });
+
+  it.each([
+    ["○", "short"],
+    ["◐", "long"],
+  ])("holds the turn on %s and answers the merged follow-up once", async (marker, value) => {
+    const t = await openTagged([[marker, " never spoken"], ["✓ Five days."]], { shortWaitMs: 400, longWaitMs: 400 });
+    t.bus.push(Route.Main, turnComplete("t1", "I would like to"));
+    await waitFor(() => t.metrics("turn.held_by_llm").length === 1);
+    await pause(20);
+    expect(t.metrics("turn.held_by_llm")).toEqual([value]);
+    expect(t.signals[0]!.aborted).toBe(true);
+    expect(t.spoken()).toBe("");
+    expect(t.done()).toEqual([]);
+
+    t.bus.push(Route.Main, turnComplete("t2", "book a room"));
+    await waitFor(() => t.done().length === 1);
+    expect(t.turns[1]!.userText).toBe("I would like to book a room");
+    expect(t.turns[1]!.messages.filter((message) => message.role === "user")).toEqual([]);
+    expect(t.spoken()).toBe("Five days.");
+
+    await pause(450);
+    expect(t.turns).toHaveLength(2);
+    expect(t.metrics("turn.hold_expired")).toEqual([]);
+    await t.close();
+  });
+
+  it("accumulates across consecutive holds", async () => {
+    const t = await openTagged([["○"], ["○"], ["✓ Sure."]], { shortWaitMs: 400 });
+    t.bus.push(Route.Main, turnComplete("t1", "Can you"));
+    await waitFor(() => t.metrics("turn.held_by_llm").length === 1);
+    t.bus.push(Route.Main, turnComplete("t2", "please book"));
+    await waitFor(() => t.metrics("turn.held_by_llm").length === 2);
+    t.bus.push(Route.Main, turnComplete("t3", "a room?"));
+    await waitFor(() => t.done().length === 1);
+    expect(t.turns[2]!.userText).toBe("Can you please book a room?");
+    await t.close();
+  });
+
+  it("answers the held text untagged when the user stays silent", async () => {
+    const t = await openTagged([["○"], ["Shall I continue?"]]);
+    t.bus.push(Route.Main, turnComplete("t1", "I was thinking"));
+    await waitFor(() => t.done().length === 1);
+    expect(t.metrics("turn.hold_expired")).toHaveLength(1);
+    expect(t.turns).toHaveLength(2);
+    expect(t.turns[1]!.userText).toBe("I was thinking");
+    expect(JSON.stringify(t.turns[1]!.messages)).not.toContain("◐");
+    expect(t.done()[0]).toMatchObject({ contextId: "t1", text: "Shall I continue?" });
+    await t.close();
+  });
+
+  it("waits out the hold again while the user is still speaking", async () => {
+    const t = await openTagged([["○"], ["Yes?"]], { shortWaitMs: 150 });
+    t.bus.push(Route.Main, turnComplete("t1", "So"));
+    await waitFor(() => t.metrics("turn.held_by_llm").length === 1);
+    await pause(100);
+    t.bus.push(Route.Main, { kind: "vad.speech_started", contextId: "t2", timestampMs: Date.now(), confidence: 1 } as VoicePacket);
+    await pause(100);
+    expect(t.turns).toHaveLength(1);
+    await waitFor(() => t.done().length === 1);
+    await t.close();
+  });
+
+  it("drops the hold on interrupt.llm and on close", async () => {
+    const interrupted = await openTagged([["○"]]);
+    interrupted.bus.push(Route.Main, turnComplete("t1", "I was"));
+    await waitFor(() => interrupted.metrics("turn.held_by_llm").length === 1);
+    interrupted.bus.push(Route.Critical, { kind: "interrupt.llm", contextId: "t1", timestampMs: Date.now() } as VoicePacket);
+    await pause(100);
+    expect(interrupted.turns).toHaveLength(1);
+    await interrupted.close();
+
+    const closed = await openTagged([["○"]]);
+    closed.bus.push(Route.Main, turnComplete("t1", "I was"));
+    await waitFor(() => closed.metrics("turn.held_by_llm").length === 1);
+    await closed.close();
+    await pause(100);
+    expect(closed.turns).toHaveLength(1);
+  });
+
+  it("does not hold on a speculative draft; the committed turn decides", async () => {
+    const t = await openTagged([["○"], ["✓ Ten dollars."]], {}, { speculative: true });
+    t.bus.push(Route.Main, eosInterim("t1", "what is the"));
+    await waitFor(() => t.signals[0]?.aborted === true);
+    expect(t.metrics("turn.held_by_llm")).toEqual([]);
+    t.bus.push(Route.Main, turnComplete("t1", "what is the"));
+    await waitFor(() => t.done().length === 1);
+    expect(t.spoken()).toBe("Ten dollars.");
+    expect(t.turns).toHaveLength(2);
+    await t.close();
+  });
+});
+
 describe("ReasoningBridge speculative generation", () => {
   function kinds(packets: Array<{ packet: unknown }>): string[] {
     return packets.map(({ packet }) => (packet as { kind: string }).kind);
@@ -1066,7 +1220,6 @@ describe("ReasoningBridge speculative generation", () => {
     await plugin.initialize(bus, baseConfig());
 
     bus.push(Route.Main, eosInterim("turn-1", "what are the lab fees"));
-    // Give the draft time to stream fully — nothing may reach the bus yet.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(kinds(packets)).not.toContain("llm.delta");
     expect(kinds(packets)).not.toContain("llm.done");
@@ -1078,7 +1231,7 @@ describe("ReasoningBridge speculative generation", () => {
     await drain;
     await plugin.close();
 
-    expect(streams).toBe(1); // the draft WAS the generation — no second LLM call
+    expect(streams).toBe(1);
     expect(packets).toContainEqual({
       route: Route.Main,
       packet: expect.objectContaining({ kind: "llm.delta", contextId: "turn-1", text: "The fee is ten dollars." }),
@@ -1109,16 +1262,15 @@ describe("ReasoningBridge speculative generation", () => {
     bus.push(Route.Main, eosRetracted("turn-1"));
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    // The user finishes the real utterance later; a fresh generation answers it.
     bus.push(Route.Main, turnComplete("turn-1", "book a room for tomorrow"));
     await waitFor(() => kinds(packets).includes("llm.done"));
     bus.stop();
     await drain;
     await plugin.close();
 
-    expect(streams).toBe(2); // draft + fresh confirmed run
+    expect(streams).toBe(2);
     const deltas = packets.filter(({ packet }) => (packet as { kind: string }).kind === "llm.delta");
-    expect(deltas).toHaveLength(1); // the discarded draft's delta never surfaced
+    expect(deltas).toHaveLength(1);
   });
 
   it("regenerates when the confirmed transcript differs from the draft's", async () => {
@@ -1209,10 +1361,6 @@ describe("ReasoningBridge speculative generation", () => {
     await plugin.close();
   });
 
-  // processTurn snapshots the turn text at entry, and startSpeculativeDraft calls
-  // it while the user is still speaking. If a later stt.result landed and the
-  // draft were still accepted, history would keep the snapshot and lose the rest
-  // of the turn.
   it("does not lose a late final from history when a speculative draft is in flight", async () => {
     const store = new InMemoryReasonerSessionStore();
     const plugin = new ReasoningBridge(
@@ -1237,7 +1385,6 @@ describe("ReasoningBridge speculative generation", () => {
     bus.push(Route.Main, eosInterim(ctx, "does biology 101 have a lab fee"));
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    // A further final lands while the draft is buffered.
     bus.push(Route.Main, {
       kind: "stt.result",
       contextId: ctx,

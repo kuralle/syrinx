@@ -30,12 +30,15 @@ import type {
   TextToSpeechEndPacket,
   TextToSpeechPlayoutProgressPacket,
   TextToSpeechWordTimestampsPacket,
-  TtsWordTimestamp,
   SpeechToTextAudioPacket,
   SttResultPacket,
   SttInterimPacket,
   SttPartialPacket,
   TurnChangePacket,
+  UserTurnCommittedPacket,
+  AssistantResponseStartedPacket,
+  AssistantResponseCompletedPacket,
+  AssistantResponseInterruptedPacket,
   VadAudioPacket,
   VadSpeechStartedPacket,
   VadSpeechActivityPacket,
@@ -60,9 +63,9 @@ import { takeFirstFragment } from "./voice-text.js";
 import { takeCompleteVoiceText, isCompleteVoiceText, appendVoiceText, normalizeForSpeech } from "./voice-text.js";
 import {
   HEARD_PREFIX_ESTIMATED_METRIC,
-  computeHeardAssistantPrefix,
+  HEARD_PREFIX_PRECISION_METRIC,
 } from "./heard-assistant-prefix.js";
-import { TtsPlayoutClock } from "./tts-playout-clock.js";
+import { PlayoutLedger } from "./playout-ledger.js";
 import { TurnArbiter, isBackchannel } from "./turn-arbiter.js";
 import { InteractionCoordinator } from "./interaction-coordinator.js";
 import { isLifecycleInteractionPolicy, type InteractionPolicy, type WordTiming } from "./interaction-policy.js";
@@ -304,7 +307,7 @@ export class VoiceAgentSession {
   private busStartPromise: Promise<void> | null = null;
   private closePromise: Promise<void> | null = null;
   private readonly scheduler: Scheduler;
-  private readonly ttsPlayout: TtsPlayoutClock;
+  private readonly playout: PlayoutLedger;
   private interruptedGenerationContextIds = new Set<string>();
   private generatingContextIds = new Set<string>();
   private ttsTextBuffers = new Map<string, TtsTextBuffer>();
@@ -357,8 +360,6 @@ export class VoiceAgentSession {
   private userSpeaking = false;
   private lastFinalizedContextId = "";
   private readonly sttPartialWordTimings = new Map<string, readonly WordTiming[]>();
-  private readonly wordTimestampsByContext = new Map<string, TtsWordTimestamp[]>();
-  private readonly playedOutMsByContext = new Map<string, number>();
   private readonly turnLocalizationStates = new Map<
     string,
     { infrastructureBreached: boolean; conversationFlagged: boolean }
@@ -377,7 +378,7 @@ export class VoiceAgentSession {
     this.emitsBackchannel = config.emitsBackchannel === true;
     this.config = config;
     this.scheduler = config.scheduler ?? new TimerScheduler();
-    this.ttsPlayout = new TtsPlayoutClock(this.scheduler);
+    this.playout = new PlayoutLedger(this.scheduler);
     this.sttForceFinalizeTimeoutMs = config.sttForceFinalizeTimeoutMs ?? 7000;
     this.minInterruptionMs = config.minInterruptionMs ?? 280;
     this.delayCueAfterMs = config.delayCueAfterMs ?? 2000;
@@ -464,7 +465,7 @@ export class VoiceAgentSession {
     this.ruleBasedPolicy = new RuleBasedInteractionPolicy({
       bus: this.bus,
       primarySpeakerGate: this.primarySpeakerGate,
-      ttsPlayout: this.ttsPlayout,
+      ttsPlayout: this.playout.clock,
       minInterruptionMs: this.minInterruptionMs,
       scheduler: this.scheduler,
     });
@@ -483,7 +484,7 @@ export class VoiceAgentSession {
       scheduler: this.scheduler,
       caps: { emitsBackchannel: this.emitsBackchannel },
       isUserSpeaking: () => this.userSpeaking,
-      isTtsActive: () => this.ttsPlayout.activeContexts().length > 0,
+      isTtsActive: () => this.playout.clock.activeContexts().length > 0,
       onBackchannelEmitted: (contextId) => {
         this.timingFor(contextId).backchannelUsed = true;
       },
@@ -498,7 +499,7 @@ export class VoiceAgentSession {
     this.watchdogs = new VoiceSessionWatchdogs({
       bus: this.bus,
       plugins: this.plugins,
-      ttsPlayout: this.ttsPlayout,
+      ttsPlayout: this.playout.clock,
       sttForceFinalizeTimeoutMs: this.sttForceFinalizeTimeoutMs,
       vaqiMissedResponseMs: this.vaqiMissedResponseMs,
       ttsStallMs: this.ttsStallMs,
@@ -649,7 +650,7 @@ export class VoiceAgentSession {
     this.interaction.dispose();
     this.watchdogs.dispose();
     this.observabilityObserver.dispose();
-    this.ttsPlayout.clear();
+    this.playout.clearAll();
     for (const contextId of this.pendingInteractionPlayoutTimers) {
       this.scheduler.cancel(interactionPlayoutTimerKey(contextId));
     }
@@ -693,7 +694,7 @@ export class VoiceAgentSession {
   }
 
   requestClientInterrupt(contextId: string): void {
-    if (this.ttsPlayout.isActive(contextId)) {
+    if (this.playout.clock.isActive(contextId)) {
       this.turnArbiter.commitClientInterrupt(contextId);
       return;
     }
@@ -936,6 +937,11 @@ export class VoiceAgentSession {
     });
     this.bus.on("eos.turn_complete", this.handleTurnComplete.bind(this));
     this.bus.on("eos.interim", this.handleEosInterim.bind(this));
+
+    this.bus.on("user.turn_committed", this.handleUserTurnCommitted.bind(this));
+    this.bus.on("assistant.response_started", this.handleAssistantResponseStarted.bind(this));
+    this.bus.on("assistant.response_completed", this.handleAssistantResponseCompleted.bind(this));
+    this.bus.on("assistant.response_interrupted", this.handleAssistantResponseInterrupted.bind(this));
 
     this.bus.on("llm.delta", this.handleLlmDelta.bind(this));
     this.bus.on("llm.client_message", this.handleLlmClientMessage.bind(this));
@@ -1358,7 +1364,7 @@ export class VoiceAgentSession {
       return;
     }
 
-    const otherTtsActive = this.ttsPlayout.activeContexts().some((c) => c !== pkt.contextId);
+    const otherTtsActive = this.playout.clock.activeContexts().some((c) => c !== pkt.contextId);
     if (otherTtsActive && isBackchannel(pkt.text)) {
       this.bus.push(Route.Background, make.metric(pkt.contextId, "turn.backchannel_dropped", pkt.text));
       this.emitAcousticSignal(pkt.contextId, pkt.timestampMs, "backchannel", { text: pkt.text });
@@ -1377,8 +1383,9 @@ export class VoiceAgentSession {
     this.pendingTurnLatency.delete(pkt.contextId);
     this.interruptedGenerationContextIds.delete(pkt.contextId);
     this.fallbackInjectedContexts.delete(pkt.contextId);
+    if (!this.playout.clock.isActive(pkt.contextId)) this.playout.clear(pkt.contextId);
 
-    for (const activeCtx of this.ttsPlayout.activeContexts()) {
+    for (const activeCtx of this.playout.clock.activeContexts()) {
       if (activeCtx !== pkt.contextId) this.cancelStaleGeneration(activeCtx, pkt.timestampMs);
     }
 
@@ -1414,6 +1421,7 @@ export class VoiceAgentSession {
       timing.fillerUsed = true;
       timing.firstTtsTextMs ??= pkt.timestampMs;
       this.bus.push(Route.Main, make.ttsText(pkt.contextId, Date.now(), fillerText));
+      this.playout.noteEmittedText(pkt.contextId, fillerText);
       this.bus.push(Route.Background, make.metric(pkt.contextId, "filler.started", fillerText));
     }
 
@@ -1421,6 +1429,54 @@ export class VoiceAgentSession {
       Route.Main,
       make.userInput(pkt.contextId, Date.now(), pkt.text, languageFromTranscripts(pkt.transcripts)),
     );
+  }
+
+  private handleUserTurnCommitted(pkt: UserTurnCommittedPacket): void {
+    if (this.lastFinalizedContextId === pkt.contextId) return;
+    this.lastFinalizedContextId = pkt.contextId;
+    this.interaction.reset(pkt.contextId);
+    this.currentTurnId = pkt.contextId;
+    this.idleTimeout.setContextId(pkt.contextId);
+    if (!this.firstTtsAudioFired.has(pkt.contextId)) {
+      const timing = this.timingFor(pkt.contextId);
+      if (timing.firstLlmDeltaMs === undefined) timing.eosMs ??= pkt.timestampMs;
+    }
+    this.debugPush({
+      component: "eos",
+      type: "turn_committed",
+      data: { context_id: pkt.contextId, exchange_id: pkt.exchangeId, turn_id: pkt.turnId, text: pkt.text },
+      timestampMs: pkt.timestampMs,
+    });
+    this.bus.push(Route.Main, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
+    this.bus.push(Route.Main, make.userInput(pkt.contextId, Date.now(), pkt.text, languageFromTranscripts([])));
+  }
+
+  private handleAssistantResponseStarted(pkt: AssistantResponseStartedPacket): void {
+    const timing = this.turnTimings.get(pkt.contextId);
+    if (timing) timing.eosMs ??= pkt.timestampMs;
+    this.debugResponse("response_started", pkt);
+  }
+
+  private handleAssistantResponseCompleted(pkt: AssistantResponseCompletedPacket): void {
+    this.bus.push(Route.Main, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
+    this.debugResponse("response_completed", pkt);
+  }
+
+  private handleAssistantResponseInterrupted(pkt: AssistantResponseInterruptedPacket): void {
+    this.debugResponse("response_interrupted", pkt, { played_out_ms: String(pkt.playedOutMs) });
+  }
+
+  private debugResponse(
+    type: string,
+    pkt: AssistantResponseStartedPacket | AssistantResponseCompletedPacket | AssistantResponseInterruptedPacket,
+    extra: Record<string, string> = {},
+  ): void {
+    this.debugPush({
+      component: "llm",
+      type,
+      data: { context_id: pkt.contextId, response_id: pkt.responseId, exchange_id: pkt.exchangeId, ...extra },
+      timestampMs: pkt.timestampMs,
+    });
   }
 
   private handleEosInterim(pkt: InterimEndOfSpeechPacket): void {
@@ -1526,6 +1582,7 @@ export class VoiceAgentSession {
       const spoken = normalizeForSpeech(complete.text);
       this.bus.push(Route.Main, make.ttsText(contextId, Date.now(), spoken));
       buffer.emitted = appendVoiceText(buffer.emitted, spoken);
+      this.playout.noteEmittedText(contextId, spoken);
       buffer.dispatched = true;
     }
     buffer.pending = complete.remaining;
@@ -1541,6 +1598,7 @@ export class VoiceAgentSession {
       if (timing) timing.firstTtsTextMs ??= tsMs ?? Date.now();
       this.bus.push(Route.Main, make.ttsText(contextId, Date.now(), tail));
       buffer.emitted = appendVoiceText(buffer.emitted, tail);
+      this.playout.noteEmittedText(contextId, tail);
       buffer.pending = "";
       this.bus.push(
         Route.Background,
@@ -1855,10 +1913,10 @@ export class VoiceAgentSession {
 
     const audioDurationMs = estimateAudioDurationMs(audio, sampleRateHz, frame.encoding);
     const now = Date.now();
-    this.ttsPlayout.noteAudio(frame.contextId, audioDurationMs, now);
+    this.playout.noteAudio(frame.contextId, audioDurationMs, now);
     this.observeAssistantAudio(frame);
 
-    const playoutEndMs = this.ttsPlayout.playoutEnd(frame.contextId);
+    const playoutEndMs = this.playout.clock.playoutEnd(frame.contextId);
     this.idleTimeout.extend(playoutEndMs !== undefined ? Math.max(0, playoutEndMs - now) : audioDurationMs);
 
     if (this.debugEvents.locked) {
@@ -1905,8 +1963,8 @@ export class VoiceAgentSession {
       this.emitTurnLatency(pkt.contextId, firstAudioMs);
     }
     const now = Date.now();
-    this.ttsPlayout.scheduleRelease(pkt.contextId, now);
-    const playoutEndMs = this.ttsPlayout.playoutEnd(pkt.contextId);
+    this.playout.scheduleRelease(pkt.contextId, now);
+    const playoutEndMs = this.playout.clock.playoutEnd(pkt.contextId);
     const remainingMs = playoutEndMs === undefined ? 0 : Math.max(0, playoutEndMs - now);
     this.scheduleInteractionPlayoutTick(pkt.contextId, remainingMs);
     this.watchdogs.clearTtsStallTimerFor(pkt.contextId);
@@ -1923,7 +1981,7 @@ export class VoiceAgentSession {
     this.pendingInteractionPlayoutTimers.add(contextId);
     this.scheduler.schedule(interactionPlayoutTimerKey(contextId), delayMs, () => {
       this.pendingInteractionPlayoutTimers.delete(contextId);
-      if (this.ttsPlayout.isActive(contextId)) return;
+      if (this.playout.clock.isActive(contextId)) return;
       this.segmentation.onPlayoutComplete(contextId);
       this.interaction.observe({
         kind: "playout_tick",
@@ -1941,8 +1999,9 @@ export class VoiceAgentSession {
 
   private handleTtsPlayoutProgress(pkt: TextToSpeechPlayoutProgressPacket): void {
     this.cancelInteractionPlayoutTick(pkt.contextId);
-    this.ttsPlayout.noteProgress(pkt.contextId, pkt.complete, pkt.playedOutMs);
-    this.playedOutMsByContext.set(pkt.contextId, pkt.playedOutMs);
+    if (!this.interruptedGenerationContextIds.has(pkt.contextId)) {
+      this.playout.noteProgress(pkt.contextId, pkt.complete, pkt.playedOutMs);
+    }
     if (pkt.complete) {
       this.segmentation.onPlayoutComplete(pkt.contextId);
     }
@@ -1956,44 +2015,27 @@ export class VoiceAgentSession {
   }
 
   private handleTtsWordTimestamps(pkt: TextToSpeechWordTimestampsPacket): void {
-    const existing = this.wordTimestampsByContext.get(pkt.contextId);
-    if (existing) {
-      for (const word of pkt.words) existing.push(word);
-    } else {
-      this.wordTimestampsByContext.set(pkt.contextId, [...pkt.words]);
-    }
-  }
-
-  private computeHeardAssistantPrefix(contextId: string): { heard: string; usedEstimate: boolean } {
-    return computeHeardAssistantPrefix({
-      emittedText: this.ttsTextBuffers.get(contextId)?.emitted ?? "",
-      playedOutMs: this.playedOutMsByContext.get(contextId),
-      wordTimestamps: this.wordTimestampsByContext.get(contextId),
-    });
-  }
-
-  private clearAssistantTranscriptState(contextId: string): void {
-    this.wordTimestampsByContext.delete(contextId);
-    this.playedOutMsByContext.delete(contextId);
+    if (this.interruptedGenerationContextIds.has(pkt.contextId)) return;
+    this.playout.noteWordTimestamps(pkt.contextId, pkt.words);
   }
 
   private handleInterruptDetected(pkt: InterruptionDetectedPacket): void {
     this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
     this.cancelInteractionPlayoutTick(pkt.contextId);
-    const playedMs = this.ttsPlayout.positionMs(pkt.contextId) ?? 0;
-    const { heard, usedEstimate } = this.computeHeardAssistantPrefix(pkt.contextId);
-    this.segmentation.onAssistantBargeIn(pkt.contextId, playedMs);
-    if (
-      usedEstimate &&
-      (this.ttsTextBuffers.get(pkt.contextId)?.emitted ?? "").trim().length > 0
-    ) {
+    const { heard, playedOutMs, precision } = this.playout.commitBargeIn(pkt.contextId);
+    this.segmentation.onAssistantBargeIn(pkt.contextId, playedOutMs);
+    this.segmentation.setAssistantHeardPrefix(pkt.contextId, heard, playedOutMs);
+    if (this.playout.emittedText(pkt.contextId)) {
       this.bus.push(
         Route.Background,
-        make.metric(pkt.contextId, HEARD_PREFIX_ESTIMATED_METRIC, String(playedMs), pkt.timestampMs),
+        make.metric(pkt.contextId, HEARD_PREFIX_PRECISION_METRIC, precision, pkt.timestampMs),
       );
     }
-    if (usedEstimate || heard) {
-      this.segmentation.setAssistantHeardPrefix(pkt.contextId, heard, playedMs);
+    if (precision === "estimated") {
+      this.bus.push(
+        Route.Background,
+        make.metric(pkt.contextId, HEARD_PREFIX_ESTIMATED_METRIC, String(playedOutMs), pkt.timestampMs),
+      );
     }
     this.interruptedGenerationContextIds.add(pkt.contextId);
     this.failPendingToolCues(pkt.contextId);
@@ -2005,8 +2047,7 @@ export class VoiceAgentSession {
     this.turnTimings.delete(pkt.contextId);
     this.firstLlmDeltaReceived.delete(pkt.contextId);
     this.ttsTextBuffers.delete(pkt.contextId);
-    this.clearAssistantTranscriptState(pkt.contextId);
-    this.ttsPlayout.release(pkt.contextId);
+    this.playout.clear(pkt.contextId);
     this.watchdogs.clearTtsStallTimerFor(pkt.contextId);
     this.debugPush({
       component: "turn",
@@ -2047,8 +2088,7 @@ export class VoiceAgentSession {
     this.turnTimings.delete(contextId);
     this.firstLlmDeltaReceived.delete(contextId);
     this.ttsTextBuffers.delete(contextId);
-    this.clearAssistantTranscriptState(contextId);
-    this.ttsPlayout.release(contextId);
+    this.playout.clear(contextId);
     this.watchdogs.clearTtsStallTimerFor(contextId);
     this.bus.push(Route.Critical, make.recordAssistantTruncate(contextId, Date.now()));
     this.bus.push(Route.Critical, make.interruptTts(contextId, timestampMs));
@@ -2277,6 +2317,6 @@ export class VoiceAgentSession {
   }
 
   private latestActiveTtsContextId(): string {
-    return this.ttsPlayout.latestActive();
+    return this.playout.clock.latestActive();
   }
 }

@@ -1,6 +1,6 @@
-// SPDX-License-Identifier: MIT
-
 import {
+  type AssistantResponseStartedPacket,
+  type UserTurnCommittedPacket,
   Route,
   type ConversationMetricPacket,
   type EndOfSpeechPacket,
@@ -19,7 +19,6 @@ import {
   type VoiceAgentSessionEvents,
 } from "@kuralle-syrinx/core";
 
-/** The session's `turn_latency` event, verbatim except the top-level `tsMs`/`turnId`. */
 export type TurnLatencyEvent = Parameters<VoiceAgentSessionEvents["turn_latency"]>[0];
 
 export interface TurnTimestampState {
@@ -31,13 +30,9 @@ export interface TurnTimestampState {
   firstAudioByteMs: number;
   firstAudioPlayedMs: number;
   lastAudioPlayedMs: number;
-  /** Who decided the turn ended — captured from the completing eos packet. */
   endpointingOwner?: TurnEndOwner;
-  /** Why the turn ended — captured from the completing eos packet. */
   endpointingReason?: TurnEndReason;
-  /** Set when the STT force-finalize watchdog fired for this turn. */
   forceFinalized?: boolean;
-  /** The session's own turn_latency decomposition for this turn, once observed. */
   turnLatency?: TurnLatencyEvent;
 }
 
@@ -45,7 +40,6 @@ export interface BrowserMetricsMessage {
   readonly type: "metrics";
   readonly turnId: string;
   readonly correlationId: string;
-  // ---- copied from the session's turn_latency event, same names, same anchor ----
   readonly ttfaMs: number;
   readonly anchor: "speech_end" | "eos";
   readonly unattributedMs: number;
@@ -57,13 +51,11 @@ export interface BrowserMetricsMessage {
   readonly llmCallCount?: number;
   readonly fillerUsed?: boolean;
   readonly backchannelUsed?: boolean;
-  // ---- transport-only: absolute marks and playout, which the session cannot see ----
   readonly speechEndMs?: number;
   readonly textReadyMs?: number;
   readonly firstAudioByteMs?: number;
   readonly firstAudioPlayedMs?: number;
   readonly lastAudioPlayedMs?: number;
-  /** anchor → first audio PLAYED, the number a caller experiences. Omitted when playout is not reported. */
   readonly ttfaPlayedMs?: number;
   readonly eouBudgetMs?: {
     readonly vadStopHangoverMs?: number;
@@ -71,22 +63,10 @@ export interface BrowserMetricsMessage {
     readonly endpointDelayMs?: number;
     readonly totalMs?: number;
   };
-  /** Which owner decided the turn ended. Omitted when the backend did not say. */
   readonly endpointingOwner?: TurnEndOwner;
-  /** Why the turn ended. Omitted when the backend did not say. */
   readonly endpointingReason?: TurnEndReason;
 }
 
-/**
- * The field set `buildBrowserMetricsMessage` populates for an audio-originated turn
- * (`vad.speech_ended` + `stt.result` + `llm.delta` + `tts.audio` all measured) —
- * everything EXCEPT `firstAudioPlayedMs`/`lastAudioPlayedMs`, which depend on a
- * playout-completion signal whose *source* legitimately differs per transport
- * (Node's browser websocket path paces server-side; the Workers/DO edge path is
- * client-paced). Both runtimes call this same builder and must emit this same core
- * set; the parity tests in both packages assert against this constant so a runtime
- * that silently drops the `metrics` message, or diverges in shape, fails loudly.
- */
 export const CORE_METRICS_FIELDS = [
   "type",
   "turnId",
@@ -129,7 +109,6 @@ function buildEouBudgetMs(state: TurnTimestampState): BrowserMetricsMessage["eou
   };
 }
 
-/** anchor → first audio PLAYED. Omitted when playout was never reported, or the anchor mark is missing. */
 function computeTtfaPlayedMs(turnLatency: TurnLatencyEvent, state: TurnTimestampState): number | undefined {
   if (state.firstAudioPlayedMs <= 0) return undefined;
   const anchorTimestampMs = turnLatency.anchor === "speech_end" ? state.speechEndMs : state.eosMs;
@@ -137,14 +116,6 @@ function computeTtfaPlayedMs(turnLatency: TurnLatencyEvent, state: TurnTimestamp
   return state.firstAudioPlayedMs - anchorTimestampMs;
 }
 
-/**
- * Builds the `metrics` wire message by copying the session's own `turn_latency`
- * decomposition and layering transport-only marks (absolute timestamps, playout) on
- * top — see the field-grouping comment on `BrowserMetricsMessage`. Returns
- * `undefined` when the session never measured a voice TTFA for this turn (a
- * text-injected turn, or a fallback turn) — the caller records
- * `metrics.unmeasured_turn` instead of emitting a zero-filled row.
- */
 export function buildBrowserMetricsMessage(
   turnId: string,
   state: TurnTimestampState,
@@ -153,10 +124,6 @@ export function buildBrowserMetricsMessage(
   if (!turnLatency) return undefined;
 
   const endpointingOwner = state.endpointingOwner;
-  // A force-finalize watchdog firing overrides the emitter's reason: the STT plugin
-  // that produced the completing eos cannot know the watchdog fired, but this mark
-  // (stt.force_finalized) arrives independently on the bus, so the truth wins here
-  // regardless of emitter.
   const endpointingReason = state.forceFinalized === true ? "force_finalized" : state.endpointingReason;
   const eouBudgetMs = buildEouBudgetMs(state);
   const ttfaPlayedMs = computeTtfaPlayedMs(turnLatency, state);
@@ -202,19 +169,6 @@ function emptyTurnState(): TurnTimestampState {
 }
 
 export interface TurnMetricsTrackerOptions {
-  /**
-   * Additionally finalize (emit + clear) a turn's metrics on `tts.end` when no
-   * `tts.playout_progress` completion has arrived yet. The Node browser websocket
-   * path always gets a `tts.playout_progress` completion shortly after `tts.end`
-   * from its own server-side pacer (playout-progress.ts) — turning this on there
-   * would race a premature, playout-less emission ahead of the real one, so it
-   * defaults off and Node leaves it unset. The Workers/DO edge path is
-   * client-paced (the browser reports playout over the wire); a client that never
-   * reports it — a non-browser client, or a text-only smoke probe — would
-   * otherwise leave a turn's metrics pending forever, so edge opts in. If a
-   * richer client-reported completion arrives after this floor already fired,
-   * it is a no-op: the turn was already finalized and cleared.
-   */
   readonly finalizeOnTtsEnd?: boolean;
 }
 
@@ -267,14 +221,20 @@ export class TurnMetricsTracker {
         const eos = pkt as EndOfSpeechPacket;
         const state = this.turnState(eos.contextId);
         if (state.eosMs === 0) state.eosMs = eos.timestampMs;
-        // First eos wins (mirrors eosMs): the completing eos is the first, and any
-        // duplicate is dropped downstream. Owner/reason are facts, not measurements.
         if (state.endpointingOwner === undefined && eos.endpointingOwner !== undefined) {
           state.endpointingOwner = eos.endpointingOwner;
         }
         if (state.endpointingReason === undefined && eos.endpointingReason !== undefined) {
           state.endpointingReason = eos.endpointingReason;
         }
+      }),
+      this.bus.on<UserTurnCommittedPacket>("user.turn_committed", (pkt) => {
+        const state = this.turnState(pkt.contextId);
+        if (state.eosMs === 0 && state.firstAudioByteMs === 0) state.eosMs = pkt.timestampMs;
+      }),
+      this.bus.on<AssistantResponseStartedPacket>("assistant.response_started", (pkt) => {
+        const state = this.turns.get(pkt.contextId);
+        if (state && state.speechEndMs > 0 && state.eosMs === 0) state.eosMs = pkt.timestampMs;
       }),
       this.bus.on("llm.delta", (pkt) => {
         const delta = pkt as LlmDeltaPacket;
@@ -299,10 +259,6 @@ export class TurnMetricsTracker {
         const progress = pkt as TextToSpeechPlayoutProgressPacket;
         const state = this.turns.get(progress.contextId);
         if (!state) return;
-        // The edge transport never emits `tts.playout_started` — the browser reports
-        // its own playout clock and that is forwarded here (edge.ts). So take the
-        // first progress report as the moment audio started playing. On the Node path
-        // `playout_started` has already set this, and the `=== 0` guard leaves it be.
         if (state.firstAudioPlayedMs === 0) state.firstAudioPlayedMs = progress.timestampMs;
         if (progress.complete) {
           state.lastAudioPlayedMs = progress.timestampMs;
@@ -314,15 +270,6 @@ export class TurnMetricsTracker {
         const end = pkt as TextToSpeechEndPacket;
         const state = this.turns.get(end.contextId);
         if (!state) return;
-        // `tts.end` means synthesis finished, which is EARLIER than playback finishing.
-        // So if this client is pacing playout, firing here would emit a poorer message
-        // and delete the turn before the real completion arrived — costing
-        // firstAudioPlayedMs, lastAudioPlayedMs, and downgrading ttfaPlayedMs to
-        // absent on this runtime only. That is the exact runtime drift this tracker
-        // exists to prevent.
-        //
-        // A non-zero firstAudioPlayedMs means playout has been reported, so wait.
-        // The floor is only for clients that never report at all.
         if (state.firstAudioPlayedMs !== 0) return;
         this.finalizeTurn(end.contextId, state);
       }),
@@ -332,11 +279,6 @@ export class TurnMetricsTracker {
     );
   }
 
-  /**
-   * Emits `metrics` from the stored turn_latency + marks, or — when the session
-   * never measured a voice TTFA for this turn — records `metrics.unmeasured_turn`
-   * instead of emitting a zero-filled row, so the gap is visible rather than silent.
-   */
   private finalizeTurn(turnId: string, state: TurnTimestampState): void {
     const message = buildBrowserMetricsMessage(turnId, state);
     if (message) {

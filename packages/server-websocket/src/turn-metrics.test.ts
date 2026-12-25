@@ -1,7 +1,5 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it, vi } from "vitest";
-import { Route, VoiceAgentSession, type ConversationMetricPacket } from "@kuralle-syrinx/core";
+import { Route, VoiceAgentSession, type ConversationMetricPacket, type VoicePacket } from "@kuralle-syrinx/core";
 import {
   buildBrowserMetricsMessage,
   TurnMetricsTracker,
@@ -93,11 +91,6 @@ describe("buildBrowserMetricsMessage", () => {
   });
 
   it("derives the message from the stored turn_latency, not by recomputing from marks (rule 6 sabotage)", () => {
-    // speechEndMs -> firstAudioByteMs implies a raw delta of 2000ms, but the session
-    // reported ttfaMs 1500 (e.g. a filler spoke first, or queuedMs skew). A regression
-    // that recomputes ttfaMs locally from these same marks instead of copying the
-    // session's value would report 2000 here — verified by sabotaging turn-metrics.ts
-    // to do exactly that and watching this test fail before restoring it.
     const message = buildBrowserMetricsMessage("turn-derived", {
       ...emptyMarks(),
       speechEndMs: 1000,
@@ -170,11 +163,6 @@ describe("buildBrowserMetricsMessage", () => {
 });
 
 describe("TurnMetricsTracker", () => {
-  // The edge/DO transport is client-paced: the browser reports its own playout clock
-  // and edge.ts forwards it, but nothing emits `tts.playout_started` there. These two
-  // pin down that `finalizeOnTtsEnd` is a floor for silent clients only — it must not
-  // pre-empt a client that IS reporting, because tts.end (synthesis done) always
-  // precedes playout completion (playback done).
   describe("finalizeOnTtsEnd — the edge floor", () => {
     const driveTurnToTtsEnd = (session: VoiceAgentSession, contextId: string): void => {
       session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId, timestampMs: 500 });
@@ -197,25 +185,20 @@ describe("TurnMetricsTracker", () => {
       void session.start();
 
       driveTurnToTtsEnd(session, "reporting");
-      // Browser starts playing and says so — no playout_started on this transport.
       session.bus.push(Route.Main, {
         kind: "tts.playout_progress", contextId: "reporting", timestampMs: 1200,
         playedOutMs: 40, complete: false,
       });
-      // Synthesis finishes BEFORE playback does. The floor must stay its hand here.
       session.bus.push(Route.Main, { kind: "tts.end", contextId: "reporting", timestampMs: 1300 });
       await new Promise((r) => setTimeout(r, 50));
       expect(emitted, "tts.end must not finalize a reporting client").toHaveLength(0);
 
-      // Playback actually finishes.
       session.bus.push(Route.Main, {
         kind: "tts.playout_progress", contextId: "reporting", timestampMs: 4000,
         playedOutMs: 2800, complete: true,
       });
       await waitForCondition(() => emitted.length === 1);
       const message = emitted[0];
-      // The whole point: these survive, and ttfaPlayedMs is measured to audio
-      // PLAYED, not to first byte — the same semantics the Node path reports.
       expect(message?.firstAudioPlayedMs).toBe(1200);
       expect(message?.lastAudioPlayedMs).toBe(4000);
       expect(message?.ttfaPlayedMs).toBe(700);
@@ -237,12 +220,8 @@ describe("TurnMetricsTracker", () => {
       await waitForCondition(() => emitted.length === 1);
 
       const message = emitted[0];
-      // The turn was measured (ttfaMs present) even though the finer llmTtftMs/
-      // ttsTtfbMs stages raced ahead of the session's own bookkeeping — see the
-      // transport-only firstAudioByteMs mark instead, which never depends on that.
       expect(message?.ttfaMs).toBeGreaterThan(0);
       expect(message?.firstAudioByteMs).toBe(1100);
-      // Never measured, so omitted rather than zeroed.
       expect(message?.firstAudioPlayedMs).toBeUndefined();
       expect(message?.lastAudioPlayedMs).toBeUndefined();
 
@@ -291,9 +270,6 @@ describe("TurnMetricsTracker", () => {
       timestampMs: 900,
       text: "hi there.",
     });
-    // Let the Main-route llm.delta (which sets the session's internal firstLlmDeltaMs/
-    // firstTtsTextMs) land before the Media-route tts.audio — Media drains on its own
-    // loop and can otherwise race ahead of a same-tick Main backlog.
     await new Promise((resolve) => setTimeout(resolve, 10));
     session.bus.push(Route.Media, {
       kind: "tts.audio",
@@ -348,9 +324,6 @@ describe("TurnMetricsTracker", () => {
       contextId: "turn-throttle",
       timestampMs: 1000,
     });
-    // A turn_latency measurement requires tts.audio (or tts.end) to anchor on — see
-    // voice-agent-session.ts emitTurnLatency. Without it, this turn stays unmeasured
-    // and buildBrowserMetricsMessage returns undefined regardless of playout marks.
     session.bus.push(Route.Media, {
       kind: "tts.audio",
       contextId: "turn-throttle",
@@ -494,8 +467,6 @@ describe("TurnMetricsTracker", () => {
     tracker.wire(disposers);
     void session.start();
 
-    // A text-injected turn: no vad.speech_ended / eos.turn_complete, so the session
-    // never anchors a turn_latency for it (see voice-agent-session.ts emitTurnLatency).
     session.bus.push(Route.Main, { kind: "llm.delta", contextId: "text-turn", timestampMs: 1000, text: "hi there." });
     session.bus.push(Route.Media, {
       kind: "tts.audio", contextId: "text-turn", timestampMs: 1350, audio: new Uint8Array(640), sampleRateHz: 16000,
@@ -526,9 +497,6 @@ describe("turn metrics — endpointing decision", () => {
   });
 
   it("overrides the reason to force_finalized when the watchdog fired, even if the emitter said end_of_speech", () => {
-    // The completing eos may come from the STT plugin, which cannot know the
-    // force-finalize watchdog fired underneath it. The tracker reads that mark
-    // independently, so the truth wins here regardless of emitter.
     const message = buildBrowserMetricsMessage("turn-forced", {
       ...emptyMarks(),
       endpointingOwner: "provider_stt",
@@ -557,7 +525,6 @@ describe("turn metrics — endpointing decision", () => {
     tracker.wire(disposers);
     void session.start();
 
-    // The completing eos carries owner=provider_stt, reason=end_of_speech ...
     session.bus.push(Route.Main, {
       kind: "eos.turn_complete",
       contextId: "turn-dec",
@@ -567,8 +534,6 @@ describe("turn metrics — endpointing decision", () => {
       endpointingOwner: "provider_stt",
       endpointingReason: "end_of_speech",
     });
-    // ... but the force-finalize watchdog fired for this turn — its mark arrives
-    // on the bus independently and must override the emitter's reason.
     session.bus.push(Route.Background, {
       kind: "metric.conversation",
       contextId: "turn-dec",
@@ -576,9 +541,6 @@ describe("turn metrics — endpointing decision", () => {
       name: "stt.force_finalized",
       value: "1",
     });
-    // The watchdog mark rides the lower-priority Background route, which the bus
-    // drains only after Main. Let it land before playout completes (as it does in
-    // production, where the watchdog fires during STT, long before playback ends).
     await new Promise((resolve) => setTimeout(resolve, 10));
     session.bus.push(Route.Media, {
       kind: "tts.audio",
@@ -587,8 +549,6 @@ describe("turn metrics — endpointing decision", () => {
       audio: new Uint8Array(640),
       sampleRateHz: 16000,
     });
-    // eos.turn_complete marks this context "generating", so emitTurnLatency defers
-    // to tts.end rather than firing immediately at tts.audio.
     session.bus.push(Route.Main, { kind: "tts.end", contextId: "turn-dec", timestampMs: 1150 });
     session.bus.push(Route.Main, {
       kind: "tts.playout_progress",
@@ -601,6 +561,38 @@ describe("turn metrics — endpointing decision", () => {
     await waitForCondition(() => emitted.length === 1);
     expect(emitted[0]!.endpointingOwner).toBe("provider_stt");
     expect(emitted[0]!.endpointingReason).toBe("force_finalized");
+
+    for (const dispose of disposers) dispose();
+    await session.close();
+  });
+
+  it("measures a native turn from its commit, with no eos packet and no endpointing owner", async () => {
+    const session = new VoiceAgentSession({ plugins: {} });
+    const emitted: BrowserMetricsMessage[] = [];
+    const tracker = new TurnMetricsTracker(session, (m) => emitted.push(m), undefined, { finalizeOnTtsEnd: true });
+    const disposers: Array<() => void> = [];
+    tracker.wire(disposers);
+    void session.start();
+    const contextId = "native-1";
+    const ids = { contextId, exchangeId: "x1" };
+
+    session.bus.push(Route.Main, { kind: "vad.speech_ended", contextId, timestampMs: 1000 } as VoicePacket);
+    session.bus.push(Route.Main, { kind: "user.turn_committed", ...ids, timestampMs: 1100, turnId: "t1", text: "Fees?" } as VoicePacket);
+    session.bus.push(Route.Main, { kind: "assistant.response_started", ...ids, timestampMs: 1150, responseId: "r1" } as VoicePacket);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    session.bus.push(Route.Media, {
+      kind: "tts.audio",
+      contextId,
+      timestampMs: 1300,
+      audio: new Uint8Array(640),
+      sampleRateHz: 16000,
+    } as VoicePacket);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    session.bus.push(Route.Main, { kind: "tts.end", contextId, timestampMs: 1400 } as VoicePacket);
+
+    await waitForCondition(() => emitted.length === 1);
+    expect(emitted[0]).toMatchObject({ turnId: contextId, anchor: "speech_end", ttfaMs: 300, eouDelayMs: 100 });
+    expect(emitted[0]!.endpointingOwner).toBeUndefined();
 
     for (const dispose of disposers) dispose();
     await session.close();

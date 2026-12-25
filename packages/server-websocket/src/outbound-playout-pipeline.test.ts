@@ -1,9 +1,7 @@
-// SPDX-License-Identifier: MIT
-
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { Route, VoiceAgentSession } from "@kuralle-syrinx/core";
+import { Route, VoiceAgentSession, type VoicePacket } from "@kuralle-syrinx/core";
 import { pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 import { BackgroundAudioMixer } from "./background-audio.js";
 import { wireTelephonyOutboundPipeline, installTelephonyTurnRotation, type RotatableTurnContext } from "./outbound-playout-pipeline.js";
@@ -155,7 +153,7 @@ describe("wireTelephonyOutboundPipeline overflow", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(stops).toEqual([]); // overflow is non-fatal — playout continues
+    expect(stops).toEqual([]);
     expect(discardedMetrics).toEqual([
       expect.objectContaining({
         name: "test.overflow_playout_cleared_ms",
@@ -209,10 +207,6 @@ describe("wireTelephonyOutboundPipeline.drainAndClose", () => {
 });
 
 describe("installTelephonyTurnRotation", () => {
-  // Regression for the telephony "deaf after turn 1" P0: a carrier gives one
-  // stream per call, but STT/TTS retire a contextId once its turn completes, so
-  // reusing a single callSid id muted the agent after turn 1. Every turn must get
-  // a fresh per-turn id with a turn.change boundary.
   it("rotates a per-turn contextId and emits turn.change on each completed turn", async () => {
     const session = new VoiceAgentSession({ plugins: {} });
     void session.start();
@@ -230,7 +224,6 @@ describe("installTelephonyTurnRotation", () => {
 
     installTelephonyTurnRotation(session, disposers, state);
 
-    // Turn 1 runs on the base id.
     expect(state.contextId).toBe("twilio-CA123");
 
     session.bus.push(Route.Main, { kind: "eos.turn_complete", contextId: "twilio-CA123", timestampMs: Date.now(), text: "one", transcripts: [] });
@@ -245,6 +238,34 @@ describe("installTelephonyTurnRotation", () => {
       { contextId: "twilio-CA123-t1", previousContextId: "twilio-CA123", reason: "telephony_turn_complete" },
       { contextId: "twilio-CA123-t2", previousContextId: "twilio-CA123-t1", reason: "telephony_turn_complete" },
     ]);
+
+    for (const dispose of disposers) dispose();
+    await session.close();
+  });
+
+  it("rotates once per turn a native front model commits", async () => {
+    const session = new VoiceAgentSession({ plugins: {} });
+    void session.start();
+    const disposers: Array<() => void> = [];
+    const state: RotatableTurnContext = { contextId: "call", contextBase: "call", turnCounter: 0 };
+    installTelephonyTurnRotation(session, disposers, state);
+    const commit = (contextId: string, exchangeId: string, text: string) =>
+      session.bus.push(Route.Main, {
+        kind: "user.turn_committed",
+        contextId,
+        timestampMs: Date.now(),
+        turnId: exchangeId,
+        exchangeId,
+        text,
+      } as VoicePacket);
+
+    commit("r1", "x1", "");
+    commit("r1", "x1", "late transcript");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(state.contextId).toBe("call-t1");
+    commit("r2", "x2", "next");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(state.contextId).toBe("call-t2");
 
     for (const dispose of disposers) dispose();
     await session.close();
@@ -299,13 +320,12 @@ describe("installTelephonyTurnRotation", () => {
       kind: "tts.audio",
       contextId: "turn-mix",
       timestampMs: Date.now(),
-      audio: pcm16SamplesToBytes(new Int16Array(4)), // silence in → ambient-only out
+      audio: pcm16SamplesToBytes(new Int16Array(4)),
       sampleRateHz: 16000,
     });
     await new Promise((r) => setTimeout(r, 20));
 
     expect(encodedChunks).toHaveLength(1);
-    // ambient 1000 × gain 0.5 × duck 0.5 = 250 layered under the (silent) speech
     expect(Array.from(encodedChunks[0]!)).toEqual([250, 250, 250, 250]);
 
     for (const dispose of disposers) dispose();

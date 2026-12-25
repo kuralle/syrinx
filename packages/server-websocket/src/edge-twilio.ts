@@ -25,6 +25,7 @@ import {
   type WorkersDurableObjectWebSocketContext,
 } from "@kuralle-syrinx/ws/workers";
 import type { SessionStore, ManagedSession } from "./session-store.js";
+import { onUserTurnEnd } from "./user-turn-end.js";
 
 const TWILIO_SAMPLE_RATE_HZ = 8_000;
 const TWILIO_FRAME_BYTES = 160;
@@ -215,7 +216,7 @@ export async function runTwilioEdgeWebSocketConnection(
         if (!streamSid) return;
         sendTwilioJson({ event: "clear", streamSid });
       }),
-      session.bus.on("eos.turn_complete", () => {
+      onUserTurnEnd(session.bus, () => {
         if (!contextBase) return;
         turnCounter += 1;
         contextId = `${contextBase}-t${String(turnCounter)}`;

@@ -1,11 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — AI SDK Bridge Plugin
-//
-// Bridges the PipelineBus to Vercel AI SDK for LLM inference.
-// Listens for EOS turn completions, calls LLM, pushes deltas + done + tool calls
-// into the bus. Handles LLM interrupts via AbortController.
-
 import type { PipelineBus } from "@kuralle-syrinx/core";
 import {
   type ModelMessage,
@@ -37,6 +29,9 @@ import {
   type HistoryCompactor,
   estimateHistoryTokens,
   safeCompactionBoundary,
+  TURN_COMPLETION_PROMPT_MIXIN,
+  TurnCompletionStreamFilter,
+  type TurnCompletionTag,
 } from "@kuralle-syrinx/core";
 
 export {
@@ -64,29 +59,53 @@ export interface RunStore {
   discard(contextId: string): void | Promise<void>;
 }
 
-/**
- * Gate for a speculative draft's side effects. While unpromoted, every bus push
- * and history/store mutation is buffered; promotion replays them in order and
- * lets the still-running stream continue live. A discarded draft's buffer is
- * simply dropped — the generation was never observable.
- */
 interface SpeculativeHold {
   buffered: Array<() => void>;
 }
 
 type HistoryMessage = { role: "system" | "user" | "assistant" | "tool"; content: string; toolCallId?: string };
 
-/**
- * Managed history compaction (RFC: Continuous-interaction architecture §2.4/§4 L3).
- * Optional — absent, `trimHistory()`'s bare slice() is the only bound, unchanged.
- */
 export interface HistoryCompactionOptions {
   readonly compactor: HistoryCompactor;
-  /** Token-estimate (chars/4) high-water mark that triggers compaction. Default 4000. */
   readonly highWaterTokens?: number;
-  /** Minimum most-recent messages always retained verbatim, never summarized. Default 8. */
   readonly retainMessages?: number;
 }
+
+export interface TurnCompletionTaggingOptions {
+  readonly enabled: boolean;
+  readonly shortWaitMs?: number;
+  readonly longWaitMs?: number;
+  readonly injectPromptMixin?: boolean;
+}
+
+export interface ReasoningBridgeOptions {
+  readonly runStore?: RunStore;
+  readonly onResumeConflict?: "restart" | "replay";
+  readonly sessionStore?: ReasonerSessionStore;
+  readonly sessionId?: string;
+  readonly historyCompaction?: HistoryCompactionOptions;
+  readonly speculative?: boolean;
+  readonly turnCompletionTagging?: TurnCompletionTaggingOptions;
+}
+
+interface TurnRun {
+  readonly hold?: SpeculativeHold;
+  readonly controller?: AbortController;
+  readonly iuId?: IncrementalUnitId;
+  readonly absorbedContextIds?: readonly string[];
+  readonly bypassTagging?: boolean;
+}
+
+interface HeldTurn {
+  readonly contextId: string;
+  readonly userText: string;
+  readonly absorbedContextIds: readonly string[];
+  readonly waitMs: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const DEFAULT_SHORT_WAIT_MS = 5_000;
+const DEFAULT_LONG_WAIT_MS = 10_000;
 
 export class ReasoningBridge implements VoicePlugin {
   private bus: PipelineBus | null = null;
@@ -100,7 +119,6 @@ export class ReasoningBridge implements VoicePlugin {
     content: string;
   }>();
   private activeGeneration: { contextId: string; controller: AbortController } | null = null;
-  // At most one speculative draft at a time; `hold` gates its side effects.
   private speculativeDraft: {
     contextId: string;
     userText: string;
@@ -108,87 +126,26 @@ export class ReasoningBridge implements VoicePlugin {
     hold: SpeculativeHold;
     id: IncrementalUnitId;
   } | null = null;
+  private heldTurn: HeldTurn | null = null;
   private iuLedger!: InMemoryIuLedger;
   private boundLedger: InMemoryIuLedger | null = null;
-  /** When true, VoiceAgentSession owns segmentation writes on this ledger. */
   private sessionOwnsSegmentation = false;
   private transcriptViews: TranscriptViews | null = null;
   private readonly epochByContext = new Map<string, number>();
   private turnEpochCounter = 0;
   private retryConfig: RetryConfig = readRetryConfig({});
   private disposers: Array<() => void> = [];
-  // G2/G25: per-turn state so a barged-in turn is remembered as what the user HEARD,
-  // not the full generated reply. Precision ladder:
-  //   1. Word timestamps (tts.word_timestamps) + playout position (tts.playout_progress)
-  //      → exact spoken prefix at word boundaries.
-  //   2. Fallback: spokenByContext (text sent to TTS) — approximate; may include audio
-  //      that was queued but not yet played out (TTS streams faster than realtime).
-  // `spokenByContext` accumulates tts.text; `assistantMsgByContext` holds the live
-  // history message object so it can be rewritten in place; `turnUserText` lets a
-  // mid-generation interrupt still record the turn.
   private spokenByContext = new Map<string, string>();
   private turnUserText = new Map<string, string>();
   private turnUserCommittedByContext = new Map<string, string>();
   private turnUserLiveByContext = new Map<string, string>();
   private assistantMsgByContext = new Map<string, { role: "assistant"; content: string }>();
-  // G25: word-level timestamps from TTS plugin (cumulative from context audio start).
   private wordTimestampsByContext = new Map<string, TtsWordTimestamp[]>();
-  // G25: latest playout position (ms from context audio start) from the paced transport.
-  // Present whenever a paced transport is wired — this includes the browser WebSocket
-  // path (it routes through the shared paced playout pipeline + PlayoutProgressEmitter)
-  // as well as telnyx/twilio/smartpbx. Only headless-direct (no playout clock) falls
-  // back to spokenByContext.
   private playedOutMsByContext = new Map<string, number>();
 
   constructor(
     private readonly reasoner: Reasoner,
-    private readonly opts: {
-      runStore?: RunStore;
-      onResumeConflict?: "restart" | "replay";
-      /**
-       * G4 durable session (RFC bimodel-delegate-seam): when set with `sessionId`, the
-       * bridge loads its conversation history from the store on initialize and persists
-       * the bounded snapshot after every committed (or interrupted-truncated) turn — a
-       * bridge re-created after host eviction resumes with the same context.
-       */
-      sessionStore?: ReasonerSessionStore;
-      sessionId?: string;
-      /**
-       * Replaces the bare trimHistory() slice() with a managed, observable
-       * transition: once history crosses `highWaterTokens`, the prefix down to a
-       * tool-pair-safe boundary is handed to `compactor` and swapped in for the
-       * NEXT turn — evaluated only after a turn completes, never mid-turn.
-       * Absent — today's silent slice() truncation, unchanged. `maxHistoryTurns`
-       * remains the hard ceiling / last-resort backstop regardless.
-       */
-      historyCompaction?: HistoryCompactionOptions;
-      /**
-       * Speculative generation (LiveKit preemptive-generation / Deepgram Flux
-       * eager-EOT semantics): start the LLM on `eos.interim` with every side effect
-       * held back; commit as-is when `eos.turn_complete` confirms the same
-       * transcript, regenerate when it differs, discard on `eos.retracted`.
-       * Parallelizes LLM TTFT with the endpoint-confirmation window. Opt-in:
-       * unconfirmed endpoints cost extra LLM calls (Deepgram measures +50–70% at
-       * eager thresholds 0.3–0.5). Drafts never consume a suspended-run pointer —
-       * `runStore` resume stays confirmed-turn-only.
-       *
-       * **Only enable this with a confidence-gated eager endpointer (Deepgram Flux).**
-       * Promotion requires `draft.userText === eos.text` — exact equality. Flux
-       * guarantees the EndOfTurn transcript matches the preceding EagerEndOfTurn when
-       * no TurnResumed intervened, so drafts promote. `PipecatEOSPlugin` instead pushes
-       * `eos.interim` on EVERY non-empty STT interim, and each interim discards the prior
-       * draft and starts a new call, so the surviving draft is built on an interim
-       * transcript that rarely matches the final one.
-       *
-       * Measured live on smart-turn, one turn, university fixture:
-       *   ON  — started 13, discarded 13, promoted 0; ttfa 1724ms, llmTtft 1269ms
-       *   OFF — started  0, discarded  0, promoted 0; ttfa 1302ms, llmTtft 1025ms
-       *
-       * Thirteen wasted LLM calls, zero promotions, and latency got *worse*. The lever
-       * is Flux-specific; on a per-interim endpointer it is pure cost.
-       */
-      speculative?: boolean;
-    } = {},
+    private readonly opts: ReasoningBridgeOptions = {},
   ) {
     if (this.opts.onResumeConflict === "replay") {
       throw new Error("onResumeConflict 'replay' not yet supported — use 'restart'");
@@ -237,27 +194,22 @@ export class ReasoningBridge implements VoicePlugin {
     this.maxHistoryTurns = readPositiveIntegerConfig(config["max_history_turns"], 12);
     this.retryConfig = readRetryConfig(config);
 
-    // G4: resume from durable history — the reasoner's next turn sees the same
-    // context as before the eviction/reconnect (R6). Load-only: nothing is spoken.
     if (this.opts.sessionStore && this.opts.sessionId) {
       const stored = await this.opts.sessionStore.load(this.opts.sessionId);
       this.history = stored.map((message) => ({ ...message }));
     }
 
-    // Listen for EOS turn completions
     this.disposers.push(
-      // Concurrent producer: a turn's LLM generation streams its own packets over
-      // (potentially) several seconds. Running it fire-and-forget keeps the pipeline
-      // bus drain loop free, so the llm.delta -> tts.text streaming it produces is
-      // dispatched as it arrives (not deferred until generation ends), and Critical
-      // interrupts are handled promptly mid-generation. processTurn supersedes any
-      // still-in-flight generation (see below).
       bus.on("eos.turn_complete", async (pkt: unknown) => {
         const eos = pkt as { text: string; contextId: string };
-        // R2: a draft for this exact transcript is already generating (or done) —
-        // promote it instead of paying a second LLM call. Flux guarantees the
-        // EndOfTurn transcript matches the preceding EagerEndOfTurn when no
-        // TurnResumed intervened, so commit-as-is is safe.
+        const held = this.releaseHeldTurn();
+        if (held) {
+          this.discardDraft();
+          const userText = this.mergeHeldTurn(held, eos.contextId, eos.text);
+          const absorbedContextIds = [...held.absorbedContextIds, held.contextId];
+          await this.processTurn(userText, eos.contextId, { absorbedContextIds });
+          return;
+        }
         const draft = this.speculativeDraft;
         if (
           draft &&
@@ -275,8 +227,6 @@ export class ReasoningBridge implements VoicePlugin {
           for (const flush of draft.hold.buffered.splice(0)) flush();
           return;
         }
-        // Stale, mismatched, or failed draft: its speculation was wrong — drop it
-        // and answer the confirmed transcript fresh.
         this.discardDraft();
         await this.processTurn(eos.text, eos.contextId);
       }, { concurrent: true }),
@@ -289,15 +239,11 @@ export class ReasoningBridge implements VoicePlugin {
         this.persistHistory();
       }),
 
-      // Track what was actually sent to TTS (fallback spoken approximation), per turn.
       bus.on("tts.text", (pkt: unknown) => {
         const t = pkt as { contextId: string; text: string };
         this.spokenByContext.set(t.contextId, (this.spokenByContext.get(t.contextId) ?? "") + t.text);
       }),
 
-      // G25: accumulate word-level timestamps from the TTS plugin (Cartesia etc.).
-      // These arrive as cumulative offsets from the context audio start and enable
-      // word-boundary precision when computing the spoken prefix on barge-in.
       bus.on("tts.word_timestamps", (pkt: unknown) => {
         const t = pkt as { contextId: string; words: TtsWordTimestamp[] };
         const existing = this.wordTimestampsByContext.get(t.contextId);
@@ -308,19 +254,15 @@ export class ReasoningBridge implements VoicePlugin {
         }
       }),
 
-      // G25: track realtime playout position from the paced transport. Absent on
-      // headless/browser paths; in that case we fall back to spokenByContext.
       bus.on("tts.playout_progress", (pkt: unknown) => {
         const p = pkt as { contextId: string; playedOutMs: number };
         this.playedOutMsByContext.set(p.contextId, p.playedOutMs);
       }),
 
-      // Listen for LLM interrupts. Abort generation AND rewrite the interrupted turn's
-      // history to the spoken prefix (G2/G25), so the model isn't left believing it
-      // said words the user never heard (nor amnesiac about the exchange).
       bus.on("interrupt.llm", (pkt: unknown) => {
         const contextId = (pkt as { contextId: string }).contextId;
         if (this.speculativeDraft?.contextId === contextId) this.discardDraft();
+        if (this.heldTurn?.contextId === contextId) this.releaseHeldTurn();
         if (this.activeGeneration?.contextId === contextId) {
           this.activeGeneration.controller.abort();
           this.activeGeneration = null;
@@ -334,7 +276,11 @@ export class ReasoningBridge implements VoicePlugin {
       bus.on("stt.interim", (pkt: unknown) => {
         const interim = pkt as SttInterimPacket;
         this.turnUserLiveByContext.set(interim.contextId, interim.text.trim());
+        this.extendHeldTurn();
       }),
+
+      bus.on("vad.speech_started", () => this.extendHeldTurn()),
+      bus.on("vad.speech_ended", () => this.extendHeldTurn()),
 
       bus.on("stt.result", (pkt: unknown) => {
         const result = pkt as SttResultPacket;
@@ -348,7 +294,7 @@ export class ReasoningBridge implements VoicePlugin {
         bus.on("eos.interim", async (pkt: unknown) => {
           const interim = pkt as { text?: string; contextId: string };
           const text = (interim.text ?? "").trim();
-          if (!text) return;
+          if (!text || this.heldTurn) return;
           await this.runDraft(text, interim.contextId);
         }, { concurrent: true }),
         bus.on("eos.retracted", (pkt: unknown) => {
@@ -359,7 +305,6 @@ export class ReasoningBridge implements VoicePlugin {
     }
   }
 
-  /** Start (or restart, if a newer eager endpoint supersedes) the speculative draft. */
   private async runDraft(userText: string, contextId: string): Promise<void> {
     this.discardDraft();
     this.metric(contextId, "speculative.draft_started");
@@ -370,7 +315,7 @@ export class ReasoningBridge implements VoicePlugin {
     const controller = new AbortController();
     const hold: SpeculativeHold = { buffered: [] };
     this.speculativeDraft = { contextId, userText, controller, hold, id };
-    await this.processTurn(userText, contextId, hold, controller, id);
+    await this.processTurn(userText, contextId, { hold, controller, iuId: id });
   }
 
   private iuIdFor(contextId: string): IncrementalUnitId {
@@ -403,6 +348,71 @@ export class ReasoningBridge implements VoicePlugin {
     }
   }
 
+  private holdTurn(
+    contextId: string,
+    userText: string,
+    tag: Exclude<TurnCompletionTag, "complete">,
+    absorbedContextIds: readonly string[],
+  ): void {
+    this.releaseHeldTurn();
+    const tagging = this.opts.turnCompletionTagging;
+    const short = tag === "incomplete_short";
+    const waitMs = short
+      ? (tagging?.shortWaitMs ?? DEFAULT_SHORT_WAIT_MS)
+      : (tagging?.longWaitMs ?? DEFAULT_LONG_WAIT_MS);
+    this.metric(contextId, "turn.held_by_llm", short ? "short" : "long");
+    this.heldTurn = { contextId, userText, absorbedContextIds, waitMs, timer: this.armHoldTimer(waitMs) };
+  }
+
+  private armHoldTimer(waitMs: number): ReturnType<typeof setTimeout> {
+    return setTimeout(() => void this.answerHeldTurn(), waitMs);
+  }
+
+  private extendHeldTurn(): void {
+    if (!this.heldTurn) return;
+    clearTimeout(this.heldTurn.timer);
+    this.heldTurn.timer = this.armHoldTimer(this.heldTurn.waitMs);
+  }
+
+  private releaseHeldTurn(): HeldTurn | null {
+    const held = this.heldTurn;
+    this.heldTurn = null;
+    if (held) clearTimeout(held.timer);
+    return held;
+  }
+
+  private async answerHeldTurn(): Promise<void> {
+    const held = this.releaseHeldTurn();
+    if (!held) return;
+    const { contextId, userText, absorbedContextIds } = held;
+    this.metric(contextId, "turn.hold_expired");
+    try {
+      await this.processTurn(userText, contextId, { absorbedContextIds, bypassTagging: true });
+    } catch (err) {
+      const category = categorizeLlmError(err);
+      this.bus?.push(Route.Critical, {
+        kind: "llm.error",
+        contextId,
+        timestampMs: Date.now(),
+        component: "bridge" as const,
+        category,
+        cause: err instanceof Error ? err : new Error(String(err)),
+        isRecoverable: isRecoverable(category),
+      });
+    }
+  }
+
+  private mergeHeldTurn(held: HeldTurn, contextId: string, text: string): string {
+    const next = this.effectiveTurnUserText(contextId, text);
+    const sameContext = held.contextId === contextId;
+    const merged =
+      sameContext && next.startsWith(held.userText) ? next : [held.userText, next].filter(Boolean).join(" ");
+    if (!sameContext) this.clearTurnState(held.contextId);
+    this.turnUserCommittedByContext.set(contextId, merged);
+    this.turnUserLiveByContext.delete(contextId);
+    return merged;
+  }
+
   private metric(contextId: string, name: string, value = "1"): void {
     this.bus?.push(Route.Background, {
       kind: "metric.conversation",
@@ -416,20 +426,17 @@ export class ReasoningBridge implements VoicePlugin {
   private async processTurn(
     userText: string,
     contextId: string,
-    hold?: SpeculativeHold,
-    presetController?: AbortController,
-    iuId?: IncrementalUnitId,
+    run: TurnRun = {},
   ): Promise<void> {
     if (!this.bus) return;
+    const { hold, iuId, absorbedContextIds = [] } = run;
 
     const effectiveUserText = this.effectiveTurnUserText(contextId, userText);
     this.turnUserText.set(contextId, effectiveUserText);
     userText = effectiveUserText;
 
-    // Handlers are concurrent, so a new turn can begin while a prior generation is
-    // still in flight. Supersede it: abort the previous controller before starting.
     this.activeGeneration?.controller.abort();
-    const controller = presetController ?? new AbortController();
+    const controller = run.controller ?? new AbortController();
     this.activeGeneration = { contextId, controller };
     const aid = this.assistantIuIdFor(contextId);
     if (!this.sessionOwnsSegmentation || !this.iuLedger.get(aid)) {
@@ -437,9 +444,6 @@ export class ReasoningBridge implements VoicePlugin {
     }
     const signal = controller.signal;
 
-    // R2: while a speculative hold is unpromoted, every push/mutation buffers.
-    // Packets are constructed eagerly (their timestamps are event time); only
-    // delivery is deferred. Promotion replays in order, then later effects run live.
     const isBuffering = (): boolean =>
       hold !== undefined &&
       iuId !== undefined &&
@@ -457,9 +461,11 @@ export class ReasoningBridge implements VoicePlugin {
       else fn();
     };
 
+    const tagging = run.bypassTagging ? undefined : this.opts.turnCompletionTagging;
     let reply = "";
     let emittedDelta = false;
     let committed = false;
+    let keepTurnState = false;
     let grounded = false;
     let passStartedMs = 0;
     let passTtftRecorded = false;
@@ -476,9 +482,6 @@ export class ReasoningBridge implements VoicePlugin {
       });
     };
 
-    // G2 observability: the turn's query is on its way to the reasoner (Background
-    // route, droppable — RFC bimodel-delegate-seam R4). Cascade turns have no
-    // front-model tool call, so toolId/toolName are absent.
     const queryStartedMs = Date.now();
     push(Route.Background, {
       kind: "delegate.query",
@@ -500,32 +503,48 @@ export class ReasoningBridge implements VoicePlugin {
           value: "1",
         });
         try {
-          // Drafts never consume a suspended-run pointer: takePending mutates the
-          // store, and a retracted draft would silently lose the resume.
           const pending = this.opts.runStore && !hold
             ? await Promise.resolve(this.opts.runStore.takePending(contextId))
             : null;
           const resuming = pending !== null;
+          const tagged = tagging?.enabled === true && !resuming;
+          let filter = tagged ? new TurnCompletionStreamFilter() : null;
+          const history = this.reasonerMessages(contextId, userText, absorbedContextIds);
+          const messages =
+            tagged && tagging.injectPromptMixin !== false
+              ? [{ role: "system" as const, content: TURN_COMPLETION_PROMPT_MIXIN }, ...history]
+              : history;
           const turn: ReasonerTurn = pending
-            ? { userText, messages: this.reasonerMessages(contextId, userText), signal, resume: { runId: pending.runId, data: userText } }
-            : { userText, messages: this.reasonerMessages(contextId, userText), signal };
+            ? { userText, messages, signal, resume: { runId: pending.runId, data: userText } }
+            : { userText, messages, signal };
+          const emitText = (text: string): void => {
+            if (text === "") return;
+            reply += text;
+            emittedDelta = true;
+            push(Route.Main, { kind: "llm.delta", contextId, timestampMs: Date.now(), text });
+          };
 
           let finishReason: "stop" | "tool" | "length" | null = null;
 
           for await (const part of withStreamIdleTimeout(this.reasoner.stream(turn), this.timeoutMs, signal)) {
             if (signal.aborted) return;
             switch (part.type) {
-              case "text-delta":
-                reply += part.text;
-                emittedDelta = true;
+              case "text-delta": {
                 recordPassTtft();
-                push(Route.Main, {
-                  kind: "llm.delta",
-                  contextId,
-                  timestampMs: Date.now(),
-                  text: part.text,
-                });
+                if (!filter) {
+                  emitText(part.text);
+                  break;
+                }
+                const { tag, emit } = filter.push(part.text);
+                if (tag && tag !== "complete" && !emittedDelta) {
+                  if (!isBuffering()) this.holdTurn(contextId, userText, tag, absorbedContextIds);
+                  keepTurnState = true;
+                  controller.abort();
+                  return;
+                }
+                emitText(emit);
                 break;
+              }
               case "tool-call":
                 recordPassTtft();
                 push(Route.Main, {
@@ -539,6 +558,7 @@ export class ReasoningBridge implements VoicePlugin {
                 break;
               case "tool-result":
                 grounded = true;
+                if (filter) filter = new TurnCompletionStreamFilter();
                 push(Route.Main, {
                   kind: "llm.tool_result",
                   contextId,
@@ -573,10 +593,6 @@ export class ReasoningBridge implements VoicePlugin {
                 });
                 break;
               case "client-message":
-                // Route.Main, same as llm.delta above — the push order within this
-                // single for-await loop IS the ordering guarantee (one queue, one
-                // writer). Never folded into `reply`/bufferTtsText, so it structurally
-                // cannot reach TTS (hard requirement — see the ReasoningPart doc comment).
                 push(Route.Main, {
                   kind: "llm.client_message",
                   contextId,
@@ -627,9 +643,6 @@ export class ReasoningBridge implements VoicePlugin {
                   name: "llm.finish_reason",
                   value: part.reason,
                 });
-                // Record billable token usage — the field the bridge used to drop.
-                // A turn with tool calls produces several finish parts; the session
-                // accumulator sums them, so emit per-finish rather than once per turn.
                 if (part.usage) {
                   push(Route.Background, {
                     kind: "usage.recorded",
@@ -682,12 +695,8 @@ export class ReasoningBridge implements VoicePlugin {
             }
           }
 
-          // A non-"stop" finish must fail the TURN, never the call (L2). Killing the
-          // session on a token-cap or unfinished-tool-loop hangs up the caller
-          // mid-conversation. `length` = token cap: the streamed reply is truncated
-          // but usable, so accept it and continue (fall through to llm.done). Any
-          // other non-"stop" reason (tool loop ended, null) = fail the turn
-          // recoverably — the caller hears the graceful fallback, the call stays up.
+          if (filter) emitText(filter.finish().emit);
+
           if (finishReason !== "stop" && finishReason !== "length") {
             if (signal.aborted) return;
             push(Route.Critical, {
@@ -711,8 +720,6 @@ export class ReasoningBridge implements VoicePlugin {
             });
           }
 
-          // Interrupted as generation finished — the interrupt handler owns the history
-          // for this turn (spoken prefix); don't commit the full reply or emit llm.done.
           if (signal.aborted) return;
 
           const answeredMs = Date.now();
@@ -722,7 +729,6 @@ export class ReasoningBridge implements VoicePlugin {
             timestampMs: answeredMs,
             text: reply,
           });
-          // G2 observability: the reasoner produced the turn's final answer.
           push(Route.Background, {
             kind: "delegate.result",
             contextId,
@@ -769,7 +775,7 @@ export class ReasoningBridge implements VoicePlugin {
       if (this.activeGeneration?.controller === controller) {
         this.activeGeneration = null;
       }
-      if (!committed) this.clearTurnState(contextId);
+      if (!committed && !keepTurnState) this.clearTurnState(contextId);
     }
   }
 
@@ -785,6 +791,7 @@ export class ReasoningBridge implements VoicePlugin {
 
   async close(): Promise<void> {
     this.discardDraft();
+    this.releaseHeldTurn();
     this.activeGeneration?.controller.abort();
     this.activeGeneration = null;
     for (const dispose of this.disposers.splice(0)) dispose();
@@ -807,13 +814,6 @@ export class ReasoningBridge implements VoicePlugin {
   }
 
   private rememberTurn(userText: string, assistantText: string, contextId: string): void {
-    // Resolve the user text now, not from the caller's closure. This is deferred
-    // into the speculative hold, so it runs at flush time -- but it was invoked
-    // with the text as it stood when the draft started, while the user was still
-    // speaking. Finals that landed since are in the accumulator and would
-    // otherwise be dropped from history, writing a truncated user turn. The
-    // discard path never hit this because it re-runs processTurn with the full
-    // text; the accepted path did.
     const resolvedUserText = this.effectiveTurnUserText(contextId, userText);
     if (!this.sessionOwnsSegmentation || !this.transcriptViews) {
       const assistantMsg = { role: "assistant" as const, content: assistantText };
@@ -832,12 +832,16 @@ export class ReasoningBridge implements VoicePlugin {
     }
   }
 
-  private reasonerMessages(contextId: string, userText: string): readonly ReasonerMessage[] {
+  private reasonerMessages(
+    contextId: string,
+    userText: string,
+    absorbedContextIds: readonly string[],
+  ): readonly ReasonerMessage[] {
     if (this.sessionOwnsSegmentation && this.transcriptViews) {
       const system = this.history.filter((message) => message.role === "system");
       const priorFromLedger = this.transcriptViews
         .committedTranscript()
-        .filter((message) => !message.iuId.startsWith(`${contextId}:`))
+        .filter((message) => ![contextId, ...absorbedContextIds].some((id) => message.iuId.startsWith(`${id}:`)))
         .map((message) => ({
           role: message.role,
           content: message.text,
@@ -868,7 +872,6 @@ export class ReasoningBridge implements VoicePlugin {
     );
   }
 
-  /** G4: persist the bounded history snapshot, best-effort off the hot path. */
   private persistHistory(): void {
     const store = this.opts.sessionStore;
     const sessionId = this.opts.sessionId;
@@ -883,15 +886,9 @@ export class ReasoningBridge implements VoicePlugin {
         () => undefined,
       );
     } catch {
-      /* persistence must never fail the turn */
     }
   }
 
-  /**
-   * G25: compute the spoken prefix — the assistant text the user actually heard before
-   * the barge-in. Uses word timestamps + playout position when available (exact at word
-   * boundaries), otherwise falls back to the accumulated text sent to TTS (approximate).
-   */
   private computeSpokenPrefix(contextId: string): string {
     const words = this.wordTimestampsByContext.get(contextId);
     const playedOutMs = this.playedOutMsByContext.get(contextId);
@@ -902,16 +899,6 @@ export class ReasoningBridge implements VoicePlugin {
     return (this.spokenByContext.get(contextId) ?? "").trim();
   }
 
-  /**
-   * Barge-in: rewrite the interrupted turn's history to what the user actually HEARD,
-   * not the full generated reply. Precision ladder (G25):
-   *   1. Word timestamps + playout position → exact word-boundary prefix.
-   *   2. Fallback: text sent to TTS — approximate (may include unplayed audio since
-   *      TTS streams faster than realtime; headless/browser paths have no playout clock).
-   * If the turn was committed (generation done before barge-in), truncates in place.
-   * If mid-generation (not yet committed), records what was sent. Either way the user
-   * utterance is preserved: neither divergent nor amnesiac.
-   */
   private commitInterruptedHistory(contextId: string): void {
     const spoken = this.computeSpokenPrefix(contextId);
     const aid = this.assistantIuIdFor(contextId);
@@ -948,8 +935,6 @@ export class ReasoningBridge implements VoicePlugin {
     } else {
       const userText = this.turnUserText.get(contextId);
       if (userText !== undefined) {
-        // Same late-resolve as rememberTurn: this value was captured when the
-        // turn started, and a barge-in here can land after further finals.
         this.history.push({ role: "user", content: this.effectiveTurnUserText(contextId, userText) });
         if (spoken) this.history.push({ role: "assistant", content: spoken });
         this.maybeCompactHistory(contextId);
@@ -963,7 +948,7 @@ export class ReasoningBridge implements VoicePlugin {
       name: "llm.history_truncated_to_spoken",
       value: String(spoken.length),
     });
-    this.persistHistory(); // G4: the durable snapshot reflects the heard prefix
+    this.persistHistory();
     this.clearTurnState(contextId);
   }
 
@@ -975,7 +960,6 @@ export class ReasoningBridge implements VoicePlugin {
     this.pruneAgedOutTracking();
   }
 
-  /** Drop tracked per-turn / transient-context state for messages no longer in history. */
   private pruneAgedOutTracking(): void {
     for (const [ctx, msg] of this.assistantMsgByContext) {
       if (!this.history.includes(msg)) this.clearTurnState(ctx);
@@ -985,15 +969,6 @@ export class ReasoningBridge implements VoicePlugin {
     }
   }
 
-  /**
-   * History compaction (RFC: Continuous-interaction architecture §2.4/§4 L3):
-   * evaluated only after a turn has fully committed history (never mid-turn — the
-   * three trimHistory() call sites above are exactly where a turn's history
-   * contribution is finalized). Off the live path and fire-and-forget: this method
-   * never awaits anything, so it cannot add latency to the turn that triggered it,
-   * and re-entrancy is a single boolean guard — a trigger while one compaction is
-   * already in flight is a no-op (the next turn-complete re-checks).
-   */
   private maybeCompactHistory(contextId: string): void {
     const cfg = this.opts.historyCompaction;
     if (!cfg || this.compactionInFlight) return;
@@ -1003,8 +978,6 @@ export class ReasoningBridge implements VoicePlugin {
     const target = this.history;
     const beforeLength = target.length;
     const boundary = safeCompactionBoundary(target, Math.max(0, target.length - retainMessages));
-    // Nothing can be safely compacted yet (e.g. one giant tool-pair spans nearly the
-    // whole window) — retry once more history has accumulated past the boundary.
     if (boundary <= 0) return;
     const toSummarize = target.slice(0, boundary);
     this.compactionInFlight = true;
@@ -1030,13 +1003,6 @@ export class ReasoningBridge implements VoicePlugin {
       let afterMessages: number | undefined;
       try {
         const summary = await compactor.compact(toSummarize);
-        // `target` is the exact array object `this.history` referenced at trigger
-        // time; anything appended since (via push, from turns completed while this
-        // await was in flight) lives at indices >= beforeLength, past `boundary`, so
-        // splicing only [0, boundary) in place preserves it untouched. If the hard
-        // maxHistoryTurns backstop reassigned `this.history` to a NEW array while we
-        // awaited, this compaction's input is stale — skip the swap rather than
-        // resurrect messages the backstop already dropped.
         if (this.history === target) {
           target.splice(0, boundary, ...summary.map((message) => ({ ...message })));
           this.pruneAgedOutTracking();

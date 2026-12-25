@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it, vi } from "vitest";
 import { VoiceAgentSession } from "./voice-agent-session.js";
 import {
@@ -31,7 +29,11 @@ import type {
   TextToSpeechWordTimestampsPacket,
   ConversationMetricPacket,
 } from "./packets.js";
-import { HEARD_PREFIX_ESTIMATED_METRIC, truncateAtWordBoundary } from "./heard-assistant-prefix.js";
+import {
+  HEARD_PREFIX_ESTIMATED_METRIC,
+  HEARD_PREFIX_PRECISION_METRIC,
+  truncateAtWordBoundary,
+} from "./heard-assistant-prefix.js";
 
 class BackchannelPolicy implements InteractionPolicy {
   observe(obs: InteractionObservation): readonly InteractionDecision[] {
@@ -42,7 +44,6 @@ class BackchannelPolicy implements InteractionPolicy {
   }
 
   reset(_contextId: string): void {
-    // no-op
   }
 }
 
@@ -59,7 +60,6 @@ class HistoryTrackingBridge implements VoicePlugin {
   }
 
   async close(): Promise<void> {
-    // no-op
   }
 }
 
@@ -97,13 +97,11 @@ class ReasoningBridgePlugin implements VoicePlugin {
         : [];
       const turn: ReasonerTurn = { userText: eos.text, messages, signal: new AbortController().signal };
       for await (const _part of this.reasoner.stream(turn)) {
-        // consume
       }
     }, { concurrent: true });
   }
 
   async close(): Promise<void> {
-    // no-op
   }
 }
 
@@ -458,6 +456,7 @@ describe("transcript views", () => {
     expect(assistant?.text).toBe("Alpha beta");
     expect(assistant?.text.length).toBeLessThan(fullReply.length);
     expect(metrics.some((m) => m.name === HEARD_PREFIX_ESTIMATED_METRIC)).toBe(false);
+    expect(metrics.filter((m) => m.name === HEARD_PREFIX_PRECISION_METRIC).map((m) => m.value)).toEqual(["exact"]);
 
     session.bus.push(Route.Main, {
       kind: "eos.turn_complete",
@@ -547,6 +546,7 @@ describe("transcript views", () => {
     expect(estimateMetric).toEqual(
       expect.objectContaining({ name: HEARD_PREFIX_ESTIMATED_METRIC, value: "400" }),
     );
+    expect(metrics.filter((m) => m.name === HEARD_PREFIX_PRECISION_METRIC).map((m) => m.value)).toEqual(["estimated"]);
 
     await closeSession(session);
   });
@@ -613,7 +613,8 @@ describe("transcript views", () => {
 
     const assistant = session.committedTranscript("turn-zero").find((message) => message.role === "assistant");
     expect(assistant?.text ?? "").toBe("");
-    expect(metrics.some((m) => m.name === HEARD_PREFIX_ESTIMATED_METRIC)).toBe(true);
+    expect(metrics.some((m) => m.name === HEARD_PREFIX_ESTIMATED_METRIC)).toBe(false);
+    expect(metrics.filter((m) => m.name === HEARD_PREFIX_PRECISION_METRIC).map((m) => m.value)).toEqual(["unavailable"]);
 
     await closeSession(session);
   });
@@ -690,7 +691,6 @@ describe("iu-segmentation guard bites", () => {
     segmentation.markBackchannel("bc-turn");
     expect(segmentation.countEntries()).toBe(0);
 
-    // Sabotage: skip markBackchannel — entry survives incorrectly.
     const bad = new TurnSegmentation(vi.fn());
     bad.onSttPartial("bc-turn");
     expect(bad.countEntries()).toBe(1);

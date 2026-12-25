@@ -1,5 +1,6 @@
 import type { AudioEncoding } from "./media-plane.js";
 import type { WordTiming } from "./interaction-policy.js";
+import type { ExchangeId, ResponseId, TurnId } from "./ids.js";
 import { ErrorCategory } from "./packets.js";
 import type {
   UsageRecordedPacket,
@@ -47,6 +48,10 @@ import type {
   InteractionBackchannelPacket,
   InteractionDuckPacket,
   InteractionResumePacket,
+  UserTurnCommittedPacket,
+  AssistantResponseStartedPacket,
+  AssistantResponseCompletedPacket,
+  AssistantResponseInterruptedPacket,
 } from "./packets.js";
 import type { SttReconfigurePartial } from "./plugin-contract.js";
 
@@ -230,6 +235,45 @@ export function eosTurnComplete(
         endpointingOwner: endpointing.owner,
         endpointingReason: endpointing.reason,
       };
+}
+
+export function userTurnCommitted(
+  contextId: string,
+  timestampMs: number,
+  turnId: TurnId,
+  exchangeId: ExchangeId,
+  text: string,
+): UserTurnCommittedPacket {
+  return { kind: "user.turn_committed", contextId, timestampMs, turnId, exchangeId, text };
+}
+
+export function assistantResponseStarted(
+  contextId: string,
+  timestampMs: number,
+  responseId: ResponseId,
+  exchangeId: ExchangeId,
+): AssistantResponseStartedPacket {
+  return { kind: "assistant.response_started", contextId, timestampMs, responseId, exchangeId };
+}
+
+export function assistantResponseCompleted(
+  contextId: string,
+  timestampMs: number,
+  responseId: ResponseId,
+  exchangeId: ExchangeId,
+  text: string,
+): AssistantResponseCompletedPacket {
+  return { kind: "assistant.response_completed", contextId, timestampMs, responseId, exchangeId, text };
+}
+
+export function assistantResponseInterrupted(
+  contextId: string,
+  timestampMs: number,
+  responseId: ResponseId,
+  exchangeId: ExchangeId,
+  playedOutMs: number,
+): AssistantResponseInterruptedPacket {
+  return { kind: "assistant.response_interrupted", contextId, timestampMs, responseId, exchangeId, playedOutMs };
 }
 
 export function finalizeStt(contextId: string, timestampMs: number): FinalizeSttPacket {

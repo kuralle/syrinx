@@ -7,6 +7,7 @@ import { PacedPlayoutQueue } from "./paced-playout.js";
 import { PlayoutProgressEmitter } from "./playout-progress.js";
 import { closeWebSocketWithFallback } from "./websocket-close.js";
 import { requireTtsAudioSampleRate } from "./transport-helpers.js";
+import { onUserTurnEnd } from "./user-turn-end.js";
 
 export interface TelephonyOutboundCallbacks {
   readonly carrierLabel: string;
@@ -41,7 +42,7 @@ export function installTelephonyTurnRotation(
   state: RotatableTurnContext,
 ): void {
   disposers.push(
-    session.bus.on("eos.turn_complete", () => {
+    onUserTurnEnd(session.bus, () => {
       if (!state.contextBase) return;
       state.turnCounter += 1;
       const previousContextId = state.contextId;

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { Route, type PipelineBus } from "./pipeline-bus.js";
 import { monotonicNowMs, type MetricsExporter, type ObservabilityLayer } from "./observability.js";
 import type {
@@ -58,6 +56,11 @@ export class ObservabilityObserver {
     reg(
       this.deps.bus.on("eos.turn_complete", (pkt) =>
         this.onTurnComplete(pkt as EndOfSpeechPacket),
+      ),
+    );
+    reg(
+      this.deps.bus.on("assistant.response_started", (pkt) =>
+        this.emitBoundary(this.speechId(pkt.contextId), "agent_thinking"),
       ),
     );
     reg(this.deps.bus.on("tts.audio", (pkt) => this.onTtsAudio(pkt as TextToSpeechAudioPacket)));

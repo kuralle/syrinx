@@ -13,6 +13,29 @@ export {
   type PacketByKind,
 } from "./packets.js";
 
+export {
+  asSessionId,
+  asTurnId,
+  asResponseId,
+  asSynthesisAttemptId,
+  asExchangeId,
+  type SessionId,
+  type TurnId,
+  type ResponseId,
+  type SynthesisAttemptId,
+  type ExchangeId,
+} from "./ids.js";
+
+export {
+  TURN_COMPLETION_PROMPT_MIXIN,
+  TurnCompletionStreamFilter,
+  type TurnCompletionTag,
+  type TurnCompletionPush,
+  type TurnCompletionResult,
+} from "./turn-completion-tagger.js";
+
+export { PlayoutLedger, type HeardPrefixPrecision, type HeardPrefixVerdict } from "./playout-ledger.js";
+
 export { RingBuffer } from "./ring-buffer.js";
 
 export {
@@ -47,6 +70,20 @@ export {
   type InterruptSttPacket,
   type TurnChangePacket,
 } from "./packets.js";
+
+export {
+  type UserTurnCommittedPacket,
+  type AssistantResponseStartedPacket,
+  type AssistantResponseCompletedPacket,
+  type AssistantResponseInterruptedPacket,
+  type DuplexTimelinePacket,
+} from "./packets.js";
+export {
+  userTurnCommitted,
+  assistantResponseStarted,
+  assistantResponseCompleted,
+  assistantResponseInterrupted,
+} from "./packet-factories.js";
 
 export {
   type DtmfDigit,

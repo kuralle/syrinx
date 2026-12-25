@@ -3,8 +3,10 @@ import { WebSocketServer, type WebSocket } from "ws";
 import {
   PipelineBusImpl,
   Route,
+  VoiceAgentSession,
   type TextToSpeechAudioPacket,
   type TextToSpeechEndPacket,
+  type TtsWordTimestamp,
   type UsageRecordedPacket,
 } from "@kuralle-syrinx/core";
 
@@ -127,6 +129,136 @@ describe("ElevenLabsWireProtocol", () => {
   });
 });
 
+function alignmentOf(text: string, startMs: number, charMs: number) {
+  const chars = [...text];
+  return {
+    chars,
+    charStartTimesMs: chars.map((_, index) => startMs + index * charMs),
+    charDurationsMs: chars.map(() => charMs),
+  };
+}
+
+describe("ElevenLabs character alignment", () => {
+  const AUDIO_100MS = Buffer.alloc(3_200).toString("base64");
+
+  function openContext(contextId: string, text: string) {
+    const protocol = new ElevenLabsWireProtocol({
+      modelId: "eleven_flash_v2_5",
+      audioFormat: { encoding: "pcm_s16le", sampleRateHz: 16000, channels: 1 },
+      voiceSettings: { stability: 0.5, similarity_boost: 0.75 },
+    });
+    const key = attributionKey(contextId);
+    protocol.encodeText(key, text);
+    const receive = (frame: Record<string, unknown>): TtsWordTimestamp[] =>
+      protocol
+        .decode(JSON.stringify({ contextId, ...frame }), false)
+        .flatMap((event) => (event.type === "sideband" ? [event.build(contextId, 1)] : []))
+        .map((packet) => packet as { readonly kind: string; readonly words?: readonly TtsWordTimestamp[] })
+        .flatMap((packet) => (packet.kind === "tts.word_timestamps" ? [...(packet.words ?? [])] : []));
+    return { protocol, key, receive };
+  }
+
+  it("folds characters into words, carrying a word split across frames", () => {
+    const { receive } = openContext("c1", "Hello world");
+    expect(receive({ audio: AUDIO_100MS, alignment: alignmentOf("Hello wo", 0, 10) })).toEqual([
+      { word: "Hello", startMs: 0, endMs: 50 },
+    ]);
+    expect(receive({ audio: AUDIO_100MS, alignment: alignmentOf("rld ", 80, 10) })).toEqual([
+      { word: "world", startMs: 60, endMs: 110 },
+    ]);
+  });
+
+  it("releases the last word when the context finishes", () => {
+    const { receive } = openContext("c1", "Hi you");
+    expect(receive({ audio: AUDIO_100MS, alignment: alignmentOf("Hi you", 0, 10) })).toEqual([
+      { word: "Hi", startMs: 0, endMs: 20 },
+    ]);
+    expect(receive({ isFinal: true })).toEqual([{ word: "you", startMs: 30, endMs: 60 }]);
+  });
+
+  it("offsets chunk-relative times by the audio already received", () => {
+    const { receive } = openContext("c1", "One two ");
+    expect(receive({ audio: AUDIO_100MS, alignment: alignmentOf("One ", 0, 20) })).toEqual([
+      { word: "One", startMs: 0, endMs: 60 },
+    ]);
+    expect(receive({ audio: AUDIO_100MS, alignment: alignmentOf("two ", 0, 20) })).toEqual([
+      { word: "two", startMs: 100, endMs: 160 },
+    ]);
+  });
+
+  it("prefers the normalized alignment and ignores frames without one", () => {
+    const { receive } = openContext("c1", "$5 now");
+    expect(
+      receive({
+        audio: AUDIO_100MS,
+        alignment: alignmentOf("$5 ", 0, 10),
+        normalizedAlignment: alignmentOf("five dollars ", 0, 5),
+      }).map((word) => word.word),
+    ).toEqual(["five", "dollars"]);
+    expect(receive({ audio: AUDIO_100MS, alignment: null })).toEqual([]);
+  });
+
+  it("commits the exact heard prefix on a barge-in", async () => {
+    const reply = "Alpha beta gamma delta.";
+    const endpointUrl = await createLocalServer((socket) => {
+      socket.on("message", (data) => {
+        const msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        if (typeof msg["text"] !== "string" || msg["text"].trim() === "") return;
+        socket.send(
+          JSON.stringify({
+            audio: Buffer.alloc(32 * 2_300).toString("base64"),
+            contextId: msg["context_id"],
+            alignment: alignmentOf(reply, 0, 100),
+          }),
+        );
+      });
+    });
+    const session = new VoiceAgentSession({
+      plugins: { tts: { api_key: "test", endpoint_url: endpointUrl, voice_id: "v", sample_rate: 16000 } },
+      endpointingOwner: "timer",
+    });
+    session.registerPlugin("tts", new ElevenLabsTTSPlugin());
+    const audio: TextToSpeechAudioPacket[] = [];
+    const words: TtsWordTimestamp[] = [];
+    const precision: unknown[] = [];
+    session.bus.on("tts.audio", (pkt) => { audio.push(pkt as TextToSpeechAudioPacket); });
+    session.bus.on("tts.word_timestamps", (pkt) => {
+      words.push(...(pkt as unknown as { words: readonly TtsWordTimestamp[] }).words);
+    });
+    session.bus.on("metric.conversation", (pkt) => {
+      const metric = pkt as unknown as { name: string; value: string };
+      if (metric.name === "heard_prefix.precision") precision.push(metric.value);
+    });
+    await session.start();
+
+    const contextId = "turn-1";
+    session.bus.push(Route.Main, { kind: "llm.delta", contextId, timestampMs: Date.now(), text: reply });
+    session.bus.push(Route.Main, { kind: "llm.done", contextId, timestampMs: Date.now(), text: reply });
+    await waitForCondition(() => audio.length > 0 && words.length >= 3);
+    session.bus.push(Route.Main, {
+      kind: "tts.playout_progress",
+      contextId,
+      timestampMs: Date.now(),
+      playedOutMs: 1_050,
+      complete: false,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    session.bus.push(Route.Critical, {
+      kind: "interrupt.detected",
+      contextId,
+      timestampMs: Date.now(),
+      source: "client",
+    });
+    await waitForCondition(() => precision.length === 1);
+
+    expect(precision).toEqual(["exact"]);
+    expect(session.committedTranscript(contextId)).toEqual([
+      expect.objectContaining({ role: "assistant", text: "Alpha beta" }),
+    ]);
+    await session.close();
+  });
+});
+
 describe("ElevenLabsTTSPlugin", () => {
   it.each([
     ["ulaw_8000", "mulaw"],
@@ -173,6 +305,7 @@ describe("ElevenLabsTTSPlugin", () => {
     const endpointUrl = await createLocalServer((socket, requestUrl, apiKeyHeader) => {
       expect(requestUrl).toContain("model_id=");
       expect(requestUrl).toContain("output_format=pcm_16000");
+      expect(requestUrl).toContain("sync_alignment=true");
       expect(requestUrl).not.toContain("test-el-key");
       expect(apiKeyHeader).toBe("test-el-key");
       socket.on("message", (data) => {

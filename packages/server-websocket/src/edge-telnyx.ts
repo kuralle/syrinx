@@ -38,6 +38,7 @@ import {
   type TelnyxG722State,
   type TelnyxStartPayload,
 } from "./telnyx-codec.js";
+import { onUserTurnEnd } from "./user-turn-end.js";
 
 const DEFAULT_RESUME_WINDOW_MS = 15_000;
 const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 15_000;
@@ -231,7 +232,7 @@ export async function runTelnyxEdgeWebSocketConnection(
         if (!streamId || !started) return;
         sendTelnyxJson({ event: "clear" });
       }),
-      session.bus.on("eos.turn_complete", () => {
+      onUserTurnEnd(session.bus, () => {
         if (!contextBase) return;
         turnCounter += 1;
         contextId = `${contextBase}-t${String(turnCounter)}`;

@@ -77,6 +77,7 @@ export {
   type BackgroundAudioConfig,
   type BackgroundAudioSource,
 } from "./background-audio.js";
+import { onUserTurnEnd } from "./user-turn-end.js";
 export { buildPlaceholderBackchannelCues } from "./backchannel-cue-fixtures.js";
 export { installGracefulShutdown, type GracefulClosable } from "./websocket-lifecycle.js";
 
@@ -457,15 +458,14 @@ function wireBrowserSessionEvents(
     sendJson(socket, { type: "stt_output", turnId: event.turnId, transcript: event.text, confidence: event.confidence }, maxBufferedAmountBytes);
   });
   disposers.push(
-    session.bus.on("eos.turn_complete", (pkt) => {
-      const turn = pkt as { contextId: string; text?: string };
+    onUserTurnEnd(session.bus, (turn) => {
       const committedUser = session
         .committedTranscript(turn.contextId)
         .find((message) => message.role === "user");
       sendJson(socket, {
         type: "turn_complete",
         turnId: turn.contextId,
-        transcript: committedUser?.text ?? turn.text ?? "",
+        transcript: committedUser?.text ?? turn.text,
       }, maxBufferedAmountBytes);
     }),
   );
