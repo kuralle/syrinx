@@ -1,12 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Silero VAD Plugin (Cloudflare Workers, onnxruntime-web)
-//
-// Same plugin as ./index.ts but for workerd: WASM execution provider and model
-// bytes supplied via `model_bytes` or fetched from `model_url` (no filesystem).
-// All turn/state decisions live in the shared SileroVadStateMachine
-// (vad-state-machine.ts), so the Node and Workers variants can never drift.
-
 import type { PipelineBus } from "@kuralle-syrinx/core";
 import {
   ErrorCategory,
@@ -22,6 +13,7 @@ import {
   Pcm16WindowBuffer,
   SileroVadStateMachine,
   readVadTuning,
+  windowRms,
 } from "./vad-state-machine.js";
 
 type Ort = typeof import("onnxruntime-web");
@@ -39,6 +31,7 @@ export class SileroVADPlugin implements VoicePlugin {
   private machine: SileroVadStateMachine | null = null;
   private sampleRate = DEFAULT_SAMPLE_RATE;
   private disposers: Array<() => void> = [];
+  private frameQueue: Promise<void> = Promise.resolve();
 
   async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
     this.bus = bus;
@@ -53,17 +46,9 @@ export class SileroVADPlugin implements VoicePlugin {
     this.machine.noteModelReset();
 
     this.disposers.push(
-      // serial: runModel() carries RNN-style hidden state (this.state/this.context)
-      // across calls — concurrent dispatch would race two windows against the same
-      // state and corrupt VAD accuracy.
-      bus.on(
-        "vad.audio",
-        async (pkt: unknown) => {
-          const audioPkt = pkt as { audio: Uint8Array; contextId: string };
-          await this.processAudio(audioPkt.audio, audioPkt.contextId);
-        },
-        { serial: true },
-      ),
+      bus.on("vad.audio", (pkt) => {
+        this.enqueueAudio(pkt.audio, pkt.contextId);
+      }),
     );
   }
 
@@ -76,8 +61,9 @@ export class SileroVADPlugin implements VoicePlugin {
 
     this.windows.push(audio);
     for (let window = this.windows.next(); window; window = this.windows.next()) {
+      const rms = windowRms(window);
       const confidence = await this.runModel(window, contextId);
-      this.machine.observe(confidence, contextId);
+      this.machine.observe(confidence, contextId, rms);
     }
   }
 
@@ -116,6 +102,14 @@ export class SileroVADPlugin implements VoicePlugin {
       this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
       return 0;
     }
+  }
+
+  private enqueueAudio(audio: Uint8Array, contextId: string): void {
+    this.frameQueue = this.frameQueue
+      .then(() => this.processAudio(audio, contextId))
+      .catch((err: unknown) => {
+        this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
+      });
   }
 
   private resetModelState(): void {

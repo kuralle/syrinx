@@ -1,9 +1,8 @@
-// SPDX-License-Identifier: MIT
-
 import type { PipelineBus } from "../pipeline-bus.js";
 import type { InteractionDecision, InteractionObservation, InteractionPolicy } from "../interaction-policy.js";
 import { PrimarySpeakerGate } from "../primary-speaker-gate.js";
 import { TtsPlayoutClock } from "../tts-playout-clock.js";
+import type { Scheduler } from "../scheduler.js";
 import { TurnArbiter } from "../turn-arbiter.js";
 
 export interface RuleBasedInteractionPolicyDeps {
@@ -11,9 +10,8 @@ export interface RuleBasedInteractionPolicyDeps {
   readonly primarySpeakerGate: PrimarySpeakerGate;
   readonly ttsPlayout: TtsPlayoutClock;
   readonly minInterruptionMs: number;
-  /** When true, the underlying TurnArbiter emits duck/resume signals during barge-in evaluation. */
   readonly pauseThenResolveBargeIn?: boolean;
-  /** Tenant-level backchannel knobs. Default (undefined) = current behavior (`mm_hmm`). */
+  readonly scheduler?: Scheduler;
   readonly backchannel?: {
     readonly enabled?: boolean;
     readonly cues?: readonly string[];
@@ -39,6 +37,7 @@ export class RuleBasedInteractionPolicy implements InteractionPolicy {
       ttsPlayout: deps.ttsPlayout,
       minInterruptionMs: deps.minInterruptionMs,
       pauseThenResolveBargeIn: deps.pauseThenResolveBargeIn,
+      scheduler: deps.scheduler,
       onInterrupt: (id) => this.pending.push({ kind: "interrupt", interruptedContextId: id }),
     });
   }

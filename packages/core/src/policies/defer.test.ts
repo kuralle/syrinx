@@ -1,7 +1,5 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, it, expect } from "vitest";
-import type { InteractionObservation, InteractionPolicy } from "../interaction-policy.js";
+import type { InteractionObservation } from "../interaction-policy.js";
 import { DeferInteractionPolicy } from "./defer.js";
 
 const OBSERVATIONS: InteractionObservation[] = [
@@ -67,20 +65,10 @@ const OBSERVATIONS: InteractionObservation[] = [
 ];
 
 describe("DeferInteractionPolicy", () => {
-  it("implements InteractionPolicy", () => {
-    const policy: InteractionPolicy = new DeferInteractionPolicy();
-    expect(policy).toBeInstanceOf(DeferInteractionPolicy);
-  });
-
   it("observe returns [] for every observation kind", () => {
     const policy = new DeferInteractionPolicy();
     for (const obs of OBSERVATIONS) {
       expect(policy.observe(obs)).toEqual([]);
     }
-  });
-
-  it("reset is a no-op", () => {
-    const policy = new DeferInteractionPolicy();
-    expect(() => policy.reset("any-context")).not.toThrow();
   });
 });

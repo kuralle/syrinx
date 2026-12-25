@@ -1,23 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Live smoke: DeepgramFluxSTTPlugin against the real Flux v2 API, with the
-// speculative ReasoningBridge riding its eager end-of-turn signals.
-//
-// Streams a 16 kHz mono PCM16 fixture in 80 ms chunks (Flux's recommended
-// cadence) followed by trailing silence, and asserts:
-//   1. TurnInfo flows: interim transcripts arrive, then eos.turn_complete.
-//   2. Eager mode: with eager_eot_threshold set, eos.interim precedes
-//      eos.turn_complete (or Flux skips straight to EndOfTurn — reported).
-//   3. Speculative bridge: the turn is answered by a PROMOTED draft — no
-//      generation starts after the confirmed endpoint. Multiple drafts are
-//      expected when the speaker pauses mid-utterance (each eager endpoint
-//      that gets TurnResumed costs one discarded draft — the documented
-//      +50–70% eager-mode LLM-call overhead).
-//
-// Usage: pnpm -C examples/02-hello-voice-headless smoke:flux-live
-// Requires DEEPGRAM_API_KEY in the repo .env. Costs a few seconds of Flux
-// streaming (~$0.001) and zero LLM credits (the reasoner is a local fake).
-
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { config as loadEnv } from "dotenv";
@@ -41,7 +21,7 @@ if (!apiKey) {
 }
 
 const FIXTURE = resolve(import.meta.dirname, "../test/fixtures/university-cs-masters-deadline.wav");
-const CHUNK_BYTES = 2560; // 80 ms @ 16 kHz PCM16
+const CHUNK_BYTES = 2560;
 const CHUNK_MS = 80;
 
 async function main(): Promise<void> {
@@ -81,7 +61,7 @@ async function main(): Promise<void> {
     note("stt.interim", JSON.stringify((pkt as SttInterimPacket).text));
   });
   bus.on("eos.interim", (pkt) => {
-    note("eos.interim", `EAGER ${JSON.stringify((pkt as SttInterimPacket).text)}`);
+    note("eos.interim", `EAGER ${JSON.stringify(pkt.text)}`);
   });
   bus.on("eos.retracted", () => {
     note("eos.retracted", "TurnResumed — draft discarded");
@@ -112,7 +92,7 @@ async function main(): Promise<void> {
   });
   note("connected", "flux-general-en, eager_eot_threshold=0.4");
 
-  const pcm = readFileSync(FIXTURE).subarray(44); // strip WAV header
+  const pcm = readFileSync(FIXTURE).subarray(44);
   for (let offset = 0; offset < pcm.length; offset += CHUNK_BYTES) {
     bus.push(Route.Media, {
       kind: "stt.audio",
@@ -124,7 +104,6 @@ async function main(): Promise<void> {
   }
   note("audio", `fixture fully streamed (${Math.round(pcm.length / 32)}ms of speech)`);
 
-  // Trailing silence so Flux can settle the end of turn.
   const silence = new Uint8Array(CHUNK_BYTES);
   const silenceDeadline = Date.now() + 6000;
   while (Date.now() < silenceDeadline && !llmDoneText) {
@@ -149,9 +128,6 @@ async function main(): Promise<void> {
   if (!finalText) failures.push("no eos.turn_complete received");
   if (!llmDoneText) failures.push("no llm.done — bridge never answered the turn");
   if (generations === 0) failures.push("no reasoner generation ran");
-  // Promotion proof: the answering generation started at-or-before the confirmed
-  // endpoint. A generation starting after eos means the draft failed to promote
-  // and the bridge paid a fresh confirm-time call.
   if (eosAtMs >= 0 && generationStartedAtMs > eosAtMs) {
     failures.push(`a generation started ${generationStartedAtMs - eosAtMs}ms AFTER the endpoint — draft was not promoted`);
   }

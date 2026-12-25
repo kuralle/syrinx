@@ -1,14 +1,9 @@
-// SPDX-License-Identifier: MIT
+import { RingBuffer } from "@kuralle-syrinx/core";
 
 export interface PacedPlayoutFrame {
   readonly send: () => void | boolean;
   readonly afterSend?: () => void;
-  /** Context this frame belongs to, for realtime playout-position reporting. */
   readonly contextId?: string;
-  /**
-   * When `false`, this frame survives a barge-in `clearInterruptible()`. Audio frames
-   * are always interruptible (left undefined), so speech is never replayed after an interrupt.
-   */
   readonly interruptible?: boolean;
 }
 
@@ -19,7 +14,7 @@ interface QueuedPlayoutFrame extends PacedPlayoutFrame {
 const DEADLINE_MISS_TOLERANCE_MS = 5;
 
 export class PacedPlayoutQueue {
-  private readonly frames: QueuedPlayoutFrame[] = [];
+  private readonly frames = new RingBuffer<QueuedPlayoutFrame>(Infinity);
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pumping = false;
   private queuedDurationMs = 0;
@@ -32,8 +27,6 @@ export class PacedPlayoutQueue {
     private readonly onOverflow: (discardedDurationMs: number) => void,
     private readonly onSendFailure: (discardedDurationMs: number) => void = () => undefined,
     private readonly onDeadlineMiss: (lateMs: number) => void = () => undefined,
-    // Fires after each audio frame is paced to the wire — the realtime playout
-    // clock. durationMs is the frame's realtime length; contextId tags the turn.
     private readonly onFramePlayed: (contextId: string | undefined, durationMs: number) => void = () => undefined,
   ) {}
 
@@ -41,21 +34,17 @@ export class PacedPlayoutQueue {
     if (this.closed || frames.length === 0) return !this.closed;
     const additionalDurationMs = frames.length * this.frameDurationMs;
     if (this.queuedDurationMs + additionalDurationMs > this.maxQueuedDurationMs) {
-      // Overflow drops only the tail that does not fit. Never clear queued audio
-      // and never stop the stream: TTS providers burst faster than realtime
-      // (Deepgram delivers a whole reply at once) and a phone call must keep
-      // playing what it already has. onOverflow reports the dropped duration.
       const roomMs = Math.max(0, this.maxQueuedDurationMs - this.queuedDurationMs);
       const acceptCount = Math.min(frames.length, Math.floor(roomMs / this.frameDurationMs));
       const accepted = frames.slice(0, acceptCount);
       const droppedDurationMs = (frames.length - acceptCount) * this.frameDurationMs;
-      this.frames.push(...accepted.map((frame) => ({ ...frame, durationMs: this.frameDurationMs })));
+      this.append(accepted);
       this.queuedDurationMs += acceptCount * this.frameDurationMs;
       this.onOverflow(droppedDurationMs);
       this.maybePump();
       return false;
     }
-    this.frames.push(...frames.map((frame) => ({ ...frame, durationMs: this.frameDurationMs })));
+    this.append(frames);
     this.queuedDurationMs += additionalDurationMs;
     this.maybePump();
     return true;
@@ -73,7 +62,7 @@ export class PacedPlayoutQueue {
 
   clear(): number {
     const removedAudioDurationMs = this.queuedDurationMs;
-    this.frames.length = 0;
+    this.frames.clear();
     this.queuedDurationMs = 0;
     this.nextDeadlineMs = 0;
     if (this.timer) {
@@ -83,24 +72,18 @@ export class PacedPlayoutQueue {
     return removedAudioDurationMs;
   }
 
-  /**
-   * Barge-in clear: drop interruptible frames (all audio + unmarked control frames),
-   * retaining frames enqueued as uninterruptible. Audio frames are always interruptible,
-   * so speech is never replayed. Returns the discarded audio duration in ms. With nothing
-   * marked uninterruptible this is equivalent to `clear()`.
-   */
   clearInterruptible(): number {
     const retained: QueuedPlayoutFrame[] = [];
     let removedAudioDurationMs = 0;
-    for (const frame of this.frames) {
+    for (const frame of this.frames.toArray()) {
       if (frame.interruptible === false) {
         retained.push(frame);
       } else {
         removedAudioDurationMs += frame.durationMs;
       }
     }
-    this.frames.length = 0;
-    this.frames.push(...retained);
+    this.frames.clear();
+    for (const frame of retained) this.frames.push(frame);
     this.queuedDurationMs = retained.reduce((sum, frame) => sum + frame.durationMs, 0);
     this.nextDeadlineMs = 0;
     if (this.timer) {
@@ -116,6 +99,10 @@ export class PacedPlayoutQueue {
     this.clear();
   }
 
+  private append(frames: readonly PacedPlayoutFrame[]): void {
+    for (const frame of frames) this.frames.push({ ...frame, durationMs: this.frameDurationMs });
+  }
+
   private maybePump(): void {
     if (this.pumping || this.timer || this.frames.length === 0) return;
     this.pump();
@@ -129,7 +116,6 @@ export class PacedPlayoutQueue {
     this.pumping = true;
     const now = Date.now();
 
-    // On the first frame after a clear/start, establish the deadline baseline.
     if (this.nextDeadlineMs === 0) {
       this.nextDeadlineMs = now;
     } else if (now - this.nextDeadlineMs > DEADLINE_MISS_TOLERANCE_MS) {
@@ -152,9 +138,6 @@ export class PacedPlayoutQueue {
       const delay = Math.max(0, this.nextDeadlineMs - Date.now());
       this.timer = setTimeout(() => this.pump(), delay);
     } else {
-      // Queue drained on a natural inter-sentence gap (no clear() — clear() only
-      // runs on overflow/send-failure/interrupt). Re-baseline so the next burst's
-      // first frame doesn't read the stale deadline as a huge spurious miss.
       this.nextDeadlineMs = 0;
     }
   }

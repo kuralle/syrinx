@@ -1,20 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Deepgram Aura TTS Plugin (streaming)
-//
-// Streaming synthesis over Deepgram's WebSocket /v1/speak: each sentence the
-// LLM produces is sent as a `Speak` message and raw linear16 PCM streams back
-// immediately, so audio starts before the full turn is generated (low latency).
-// `Flush` ends a turn (acked by `Flushed`); `Clear` stops a turn on barge-in.
-//
-// The socket is held open across turns by the shared WebSocketConnection
-// (exponential-backoff reconnect, ping-verify, quick-failure guard, KeepAlive).
-//
-// Reference: LiveKit agents-js plugins/deepgram/src/tts.ts (SynthesizeStream).
-// Protocol verified against the live API: Speak/Flush/Clear/Close in;
-// Metadata/Flushed/Cleared/Warning/Error + binary PCM out; container=none gives
-// raw linear16 (no WAV header); auth is `Authorization: Token <key>`.
-
 import type { PipelineBus } from "@kuralle-syrinx/core";
 import {
   Route,
@@ -40,9 +23,6 @@ const FLUSH_MSG = JSON.stringify({ type: "Flush" });
 const CLEAR_MSG = JSON.stringify({ type: "Clear" });
 const EMPTY = new Uint8Array(0);
 const KEEP_ALIVE_INTERVAL_MS = 10_000;
-// Retired-turn guard: contextIds are per-turn (telephony rotates), so cancelled
-// ids accumulate one per barge-in. Keep a recent-turns window to reject late
-// post-cancel audio without leaking over a long call.
 const MAX_CANCELLED_CONTEXTS = 256;
 
 function boundedAdd(set: Set<string>, value: string, cap: number): void {
@@ -55,8 +35,6 @@ function boundedAdd(set: Set<string>, value: string, cap: number): void {
 }
 
 export class DeepgramTTSPlugin implements VoicePlugin {
-  // socketFactory is injectable so the same plugin runs on Node (default) or
-  // Cloudflare Workers (pass createWorkersSocket).
   constructor(private readonly socketFactory?: SocketFactory) {}
 
   private bus: PipelineBus | null = null;
@@ -68,23 +46,16 @@ export class DeepgramTTSPlugin implements VoicePlugin {
   private encoding = "linear16";
   private container = "none";
   private retryConfig: RetryConfig = readProviderRetryConfig({});
-  // Deepgram's speak socket has no per-message context id, but the engine
-  // synthesizes one turn at a time, so the audio streaming back belongs to the
-  // turn currently being spoken. carry holds an odd trailing PCM byte across
-  // binary frames so every emitted chunk stays 16-bit sample aligned.
   private currentContextId = "";
   private carry: Uint8Array = EMPTY;
   private activeContexts = new Set<string>();
   private cancelledContexts = new Set<string>();
-  // True between sending a Clear and receiving the Cleared ack: audio in that
-  // window is the interrupted turn's trailing PCM and must be dropped, never
-  // attributed to the next turn (Deepgram acks Cleared before the next turn's audio).
   private clearedPending = false;
   private finishTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private disposers: Array<() => void> = [];
   private audioFormat: AudioFormat = { encoding: "pcm_s16le", sampleRateHz: 24000, channels: 1 };
-  /** Synthesized character counts per contextId — billed on successful tts.end. */
   private charactersByContextId = new Map<string, number>();
+  private opQueue: Promise<void> = Promise.resolve();
 
   async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
     this.bus = bus;
@@ -125,37 +96,40 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     await this.conn.connect();
 
     this.disposers.push(
-      // serial: text chunks and the trailing Flush must reach the Deepgram socket in
-      // registration order (see tts.test.ts's asserted "Speak"/"Speak"/"Flush" sequence).
-      bus.on(
-        "tts.text",
-        async (pkt: unknown) => {
-          const textPkt = pkt as { text: string; contextId: string };
-          await this.speak(textPkt.text, textPkt.contextId);
-        },
-        { serial: true },
-      ),
-      bus.on(
-        "tts.done",
-        async (pkt: unknown) => {
-          const donePkt = pkt as { contextId: string };
-          if (finishTimeoutMs > 0 && this.activeContexts.has(donePkt.contextId)) {
-            this.scheduleFinishTimeout(donePkt.contextId, finishTimeoutMs);
-          }
-          await this.finishContext(donePkt.contextId);
-        },
-        { serial: true },
-      ),
+      bus.on("tts.text", (pkt) => {
+        const { text, contextId } = pkt;
+        if (!text.trim() || this.cancelledContexts.has(contextId)) return;
+        this.activeContexts.add(contextId);
+        this.enqueue(contextId, () => this.speak(text, contextId));
+      }),
+      bus.on("tts.done", (pkt) => {
+        const { contextId } = pkt;
+        this.enqueue(contextId, () => this.finishTurn(contextId, finishTimeoutMs));
+      }),
       bus.on("interrupt.tts", () => {
-        this.cancelActiveContexts().catch(() => {
-          // Best-effort interruption.
-        });
+        this.cancelActiveContexts();
       }),
     );
   }
 
+  private enqueue(contextId: string, op: () => Promise<void>): void {
+    this.opQueue = this.opQueue
+      .then(async () => {
+        if (this.conn) await op();
+      })
+      .catch((err: unknown) => {
+        this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
+      });
+  }
+
+  private async finishTurn(contextId: string, finishTimeoutMs: number): Promise<void> {
+    if (finishTimeoutMs > 0 && this.activeContexts.has(contextId)) {
+      this.scheduleFinishTimeout(contextId, finishTimeoutMs);
+    }
+    await this.finishContext(contextId);
+  }
+
   private async speak(text: string, contextId: string): Promise<void> {
-    if (!text.trim()) return;
     if (this.cancelledContexts.has(contextId)) return;
     this.activeContexts.add(contextId);
     this.currentContextId = contextId;
@@ -168,18 +142,15 @@ export class DeepgramTTSPlugin implements VoicePlugin {
 
   private async finishContext(contextId: string): Promise<void> {
     if (this.cancelledContexts.has(contextId)) return;
-    // No text was synthesized for this turn (e.g. a tool-only turn): end it now.
     if (!this.activeContexts.has(contextId)) {
       this.emitEnd(contextId);
       return;
     }
     if (!(await this.trySend(FLUSH_MSG, contextId))) this.activeContexts.delete(contextId);
-    // tts.end is emitted when the matching `Flushed` acknowledgement arrives.
   }
 
-  /** Flush/cancel current synthesis (called on interrupt). */
   async flush(): Promise<void> {
-    await this.cancelActiveContexts();
+    this.cancelActiveContexts();
   }
 
   async close(): Promise<void> {
@@ -197,7 +168,7 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     this.bus = null;
   }
 
-  private async cancelActiveContexts(): Promise<void> {
+  private cancelActiveContexts(): void {
     const contextIds = [...this.activeContexts];
     for (const contextId of contextIds) {
       boundedAdd(this.cancelledContexts, contextId, MAX_CANCELLED_CONTEXTS);
@@ -208,20 +179,29 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     this.currentContextId = "";
     this.carry = EMPTY;
     if (contextIds.length === 0) return;
-    // Clear stops Deepgram from streaming the rest of the interrupted turn while
-    // keeping the socket open for the next turn. Arm clearedPending only if the
-    // Clear actually went out, so a failed send cannot wedge the audio path.
-    this.clearedPending = await this.trySend(CLEAR_MSG, contextIds[contextIds.length - 1] ?? "");
+    this.clearedPending = this.sendClear(contextIds[contextIds.length - 1] ?? "");
   }
 
-  /** Send a frame, ensuring the socket is ready; emit a typed error if it cannot be sent. */
-  private async trySend(payload: string, contextId: string): Promise<boolean> {
+  private sendClear(contextId: string): boolean {
     try {
-      await this.conn?.ensureReady();
-      this.conn?.send(payload);
+      this.conn?.send(CLEAR_MSG);
       return true;
     } catch (err) {
       this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
+      return false;
+    }
+  }
+
+  private async trySend(payload: string, contextId: string): Promise<boolean> {
+    try {
+      await this.conn?.ensureReady();
+      if (this.cancelledContexts.has(contextId)) return false;
+      this.conn?.send(payload);
+      return true;
+    } catch (err) {
+      if (!this.cancelledContexts.has(contextId)) {
+        this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
+      }
       return false;
     }
   }
@@ -237,7 +217,7 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     try {
       msg = JSON.parse(data) as Record<string, unknown>;
     } catch {
-      return; // non-JSON, non-binary control frame — ignore
+      return;
     }
 
     switch (msg["type"]) {
@@ -263,7 +243,7 @@ export class DeepgramTTSPlugin implements VoicePlugin {
         this.emitError(this.currentContextId, deepgramProviderError(msg));
         return;
       default:
-        return; // Metadata and unknown control frames
+        return;
     }
   }
 
@@ -328,9 +308,6 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     }
     this.currentContextId = "";
     this.carry = EMPTY;
-    // A dropped socket voids any in-flight Clear/Cleared handshake: the server
-    // resets on reconnect and will never ack the old Clear, so disarm here or
-    // the next turn's audio would be dropped forever.
     this.clearedPending = false;
     for (const contextId of contextIds) this.emitError(contextId, err);
   }

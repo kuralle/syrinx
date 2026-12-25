@@ -1,22 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Voice Agent Session
-//
-// The central orchestrator. Wires together PipelineBus, plugins, init chain,
-// error handler, idle timeout, mode switcher, and debug event stream.
-//
-// Breaking changes from v0.1:
-//   - Plugins accept PipelineBus directly (no callbacks).
-//   - Explicit init/finalize chains with stage-level error reporting.
-//   - Categorized errors with recoverable flag.
-//   - Priority bus with Critical/Main/Background routes.
-//   - Unified ConversationEvent debug stream.
-//   - Idle timeout with consecutive backoff.
-//   - Mode switching (text ↔ audio).
-//
-// Backward compat: on/off event emitter stays for client-side consumers
-// (bridges bus packets to legacy event names like "user_started_speaking").
-
 import { PipelineBusImpl, Route, type PipelineBus } from "./pipeline-bus.js";
 import { runInitChain, runFinalizeChain, type InitStep } from "./init-chain.js";
 import type { VoicePlugin, PluginConfig, EndpointingOwner } from "./plugin-contract.js";
@@ -60,7 +41,6 @@ import type {
   SttReconfigurePacket,
   DisconnectRequestedPacket,
   InitializationFailedPacket,
-  ModeSwitchRequestedPacket,
   StartIdleTimeoutPacket,
   StopIdleTimeoutPacket,
 } from "./packets.js";
@@ -106,121 +86,30 @@ import { TurnSegmentation } from "./iu-segmentation.js";
 import type { IncrementalUnitId } from "./incremental-unit.js";
 import type { IuLedger } from "./iu-ledger.js";
 
-// =============================================================================
-// Types
-// =============================================================================
-
 export interface VoiceAgentSessionConfig {
-  /** Plugin configurations, keyed by plugin name. */
   plugins: Record<string, PluginConfig>;
-  /** Idle timeout configuration. */
   idleTimeout?: Partial<IdleTimeoutConfig>;
-  /** PipelineBus configuration. */
   busConfig?: {
     mainCapacity?: number;
     bgCapacity?: number;
     criticalBatchSize?: number;
-    /** Diagnostic: how long each packet waited between push and dispatch. */
     onQueueDelay?: (kind: string, delayMs: number) => void;
   };
-  /**
-   * Maximum ms to wait for an STT final transcript after audio injection stops.
-   * When this timer fires, asks the streaming STT provider to flush buffered audio.
-   * Default: 7000 (endpointing + 2s grace)
-   */
   sttForceFinalizeTimeoutMs?: number;
-  /**
-   * Minimum characters before the FIRST spoken chunk of a turn may be dispatched at
-   * a clause boundary rather than waiting for a full sentence. Only the first
-   * dispatch gates time-to-first-audio. 0 disables (always wait for a sentence).
-   *
-   * Default 25. An earlier default of 45 was measured against real replies and
-   * never fired: it starts the scan PAST the clause boundary in a typical
-   * sentence ("The deadline is March first," is 28 chars). Set 0 for HTTP-per-request TTS, where
-   * an extra chunk means an extra synthesis call and can hurt continuity.
-   */
   firstFragmentMinChars?: number;
-  /**
-   * Minimum sustained user-speech duration (ms) during assistant playback before a
-   * barge-in is committed. Filters transient noise, clicks, and very short blips that
-   * would otherwise falsely cut off the agent. The agent keeps speaking until the
-   * user's speech is sustained past this threshold, then interruption fires
-   * immediately. Set to 0 to disable the gate and interrupt on the first VAD speech
-   * frame (legacy behavior). Default: 280 ms.
-   */
   minInterruptionMs?: number;
-  /**
-   * When true (default), barge-in requires sustained speech from the enrolled
-   * primary speaker (first user turn fingerprint) in addition to G1's time gate.
-   * Non-primary / echo speech emits `interrupt.suppressed_non_primary`. When no
-   * profile is enrolled yet, falls back to G1-only behavior.
-   */
   primarySpeakerBargeInEnabled?: boolean;
-  /**
-   * When true, emit a short discourse connective via TTS at endpoint (before LLM
-   * TTFB) and splice the real response in when it arrives. Off by default.
-   */
   latencyFillerEnabled?: boolean;
-  /**
-   * Maximum ms after a user turn ends to wait for first assistant audio before
-   * emitting a vaqi.missed_response metric (VAQI-M). 0 disables the check.
-   * Default: 4000.
-   */
   vaqiMissedResponseMs?: number;
-  /**
-   * Max ms of silence from the TTS provider AFTER it has begun producing audio for a
-   * turn before the output is treated as a stalled provider. Guards against a TTS
-   * provider that goes silent mid-utterance without `tts.end` or an error (dead air).
-   * Armed only after the first `tts.audio`, so first-audio latency (which can be many
-   * seconds on some providers, e.g. Gemini) is never watchdogged. On breach, a
-   * recoverable `tts.error` (NetworkTimeout) is emitted so the turn fails visibly
-   * instead of hanging. 0 disables. Default: 15000.
-   */
   ttsStallMs?: number;
-  /** Optional per-session Int16 RMS normalization for outbound assistant audio. Disabled by default. */
   outboundLoudness?: LoudnessConfig;
-  /**
-   * Max ms of silence on inbound user audio while the session is Ready before a
-   * recoverable transport warning is emitted. Continuous streams (telephony, open
-   * mic) should set this; push-to-talk / headless sessions leave at 0 (disabled).
-   * Default: 0.
-   */
   inputCadenceTimeoutMs?: number;
-  /**
-   * Spoken fallback when the reasoning (LLM) layer fails a turn with a recoverable
-   * error. "Never fail silently" (Deepgram guide Ch3): rather than ending the turn in
-   * unexplained silence, the agent speaks this line via the normal TTS path (which is
-   * unaffected by an LLM failure). Empty string disables. Default: a brief apology.
-   * (TTS/STT-failure fallback needs canned audio / a clarification prompt — out of scope.)
-   */
   errorFallbackText?: string;
-  /**
-   * G3 (RFC bimodel-delegate-seam): ms a tool call may stay pending before the
-   * `tool_call_cue` session event fires its time-triggered `"delayed"` phase — the
-   * "still working" cue clients render during a long reasoner wait (cf. Vapi's
-   * `request-response-delayed` + `timingMilliseconds`). 0 disables the delayed
-   * phase; started/complete/failed always fire. Default: 2000.
-   */
   delayCueAfterMs?: number;
-  /**
-   * Which component owns turn boundary (EOS) for this session. Defaults to
-   * provider STT ownership; Smart Turn sessions must opt in explicitly.
-   */
   endpointingOwner?: "provider_stt" | "smart_turn" | "timer";
-  /** The front model owns full-duplex interaction (turn-taking + barge-in). When true, the session's
-   *  InteractionPolicy runs observe-only (DeferInteractionPolicy) — Syrinx does not drive its own
-   *  turn/interrupt decisions; the front's native decisions stand. Default: false (Syrinx drives).
-   *  A realtime factory sets this from RealtimeAdapter.caps.supportsFullDuplex. */
   fullDuplex?: boolean;
-  /** When true, Syrinx suppresses policy-timed backchannel cue packets (front/provider owns them). */
   emitsBackchannel?: boolean;
-  /**
-   * Optional interaction policy injected by the caller (learned controllers, Smart Turn policy, etc.).
-   * When omitted, the session uses RuleBasedInteractionPolicy. When `fullDuplex` is true, the
-   * coordinator runs observe-only via DeferInteractionPolicy regardless of this setting.
-   */
   interactionPolicy?: InteractionPolicy;
-  /** Config passed to `interactionPolicy.initialize` when the injected policy is lifecycle-capable. */
   interactionPolicyConfig?: Record<string, unknown>;
   readonly metricsExporter?: MetricsExporter;
   readonly scheduler?: Scheduler;
@@ -233,20 +122,7 @@ export interface VoiceAgentSessionConfig {
   };
 }
 
-/**
- * Boundary timestamps a transport records during session startup.
- * An absent field means the boundary is unobservable on that host —
- * omit it rather than passing a zero.
- */
 export interface SessionStartBoundaries {
-  /**
-   * Optional for the same reason every other boundary is: a host that cannot observe it
-   * must omit it. On Cloudflare Workers `Date.now()` returns the time of the last I/O and
-   * does not advance during execution, so a connect stamp taken before any I/O is the same
-   * instant as the admission stamp — passing it would report `transportMs: 0`, a wrong zero
-   * rather than a fast one. Absent, `totalMs` anchors on the earliest boundary that IS
-   * observable and `transportMs` is omitted entirely.
-   */
   readonly connectedAtMs?: number;
   readonly admissionStartedAtMs?: number;
   readonly admissionEndedAtMs?: number;
@@ -260,13 +136,6 @@ export interface VoiceAgentSessionEvents {
   user_input_partial: (event: { tsMs: number; turnId: string; text: string; iuId: IncrementalUnitId }) => void;
   user_input_final: (event: { tsMs: number; turnId: string; text: string; confidence: number; iuId: IncrementalUnitId }) => void;
   agent_text_delta: (event: { tsMs: number; turnId: string; delta: string; iuId: IncrementalUnitId }) => void;
-  /**
-   * A tool-authored payload for the client UI (a card, a link, a form) — data, not
-   * speech. Ordered against `agent_text_delta` for the same turn, since both are
-   * folded from the same `llm.client_message`/`llm.delta` Route.Main stream. Dropped
-   * (never emitted) for a turn already flagged in `interruptedGenerationContextIds`,
-   * mirroring `agent_text_delta`'s barge-in behavior.
-   */
   agent_client_message: (event: { tsMs: number; turnId: string; payload: unknown }) => void;
   agent_tool_call: (event: { tsMs: number; turnId: string; id: string; name: string; args: Record<string, unknown> }) => void;
   agent_tool_result: (event: { tsMs: number; turnId: string; id: string; result: string; durationMs: number }) => void;
@@ -283,22 +152,7 @@ export interface VoiceAgentSessionEvents {
     control?: { name: string; payload: unknown };
     blocked?: { userFacingMessage: string; payload?: unknown };
   }) => void;
-  /**
-   * G3: typed preamble/filler lifecycle for a pending tool call (Vapi-shaped:
-   * started / delayed / complete / failed). `delayed` is time-triggered by
-   * `delayCueAfterMs` while the call is still pending; `failed` fires on an LLM/bridge
-   * error, a barge-in, or a superseding turn while pending (R5). Transports surface
-   * these as `tool_call_*` wire messages — the standard "thinking" cue.
-   */
   tool_call_cue: (event: { tsMs: number; turnId: string; phase: "started" | "delayed" | "complete" | "failed"; toolId: string; toolName: string; afterMs?: number }) => void;
-  /**
-   * Session startup latency from client connect intent to session ready to accept media.
-   * Decomposition: transportMs (connect → admission start) + admissionMs (admission start →
-   * admission end) + pluginInitMs (plugin init start → ready). A stage is omitted when the
-   * host does not observe both ends of that boundary. `unattributedMs` is the explicit
-   * residual after subtracting only the stages present. Emitted exactly once per session
-   * that reaches ready; startup failures emit nothing.
-   */
   session_start: (event: {
     tsMs: number;
     totalMs: number;
@@ -307,20 +161,6 @@ export interface VoiceAgentSessionEvents {
     pluginInitMs?: number;
     unattributedMs: number;
   }) => void;
-  /**
-   * Per-turn latency decomposition, timestamped at the turn's first TTS audio.
-   * When generation is still active at first audio, emission waits for `tts.end` so
-   * provider passes that follow a spoken tool preamble are included in the totals.
-   * `ttfaMs` is anchored to the real end of user speech (VAD speech-end, falling
-   * back to the endpoint decision) — `fillerUsed` flags turns where a latency filler spoke
-   * first, and `backchannelUsed` flags turns where a wait-gap cue played before the answer.
-   * Decomposition: eouDelayMs (speech end → endpoint) + llmTtftMs (endpoint →
-   * first LLM delta) + textAggregationMs (first LLM delta → first TTS text) +
-   * ttsTtfbMs (first TTS text dispatched → first audio). A stage is omitted when the
-   * front does not produce that Syrinx packet for this turn: realtime fronts may emit
-   * provider audio directly, and provider-owned endpointing may complete after audio.
-   * `unattributedMs` is the explicit residual after subtracting only the stages present.
-   */
   turn_latency: (event: {
     tsMs: number;
     turnId: string;
@@ -330,12 +170,6 @@ export interface VoiceAgentSessionEvents {
     llmTtftMs?: number;
     textAggregationMs?: number;
     ttsTtfbMs?: number;
-    /**
-     * Time this turn's latency-critical packets spent waiting to be dispatched.
-     * Every other stage is derived from packet timestamps stamped at CREATION, so
-     * none of them can see a handler parking the drain loop. Non-zero here means
-     * some of the stages above are reporting less than the caller experienced.
-     */
     queuedMs?: number;
     unattributedMs: number;
     llmCallCount?: number;
@@ -345,19 +179,12 @@ export interface VoiceAgentSessionEvents {
   }) => void;
   agent_first_audio: (event: { tsMs: number; turnId: string }) => void;
   agent_finished: (event: { tsMs: number; turnId: string; iuId: IncrementalUnitId } & Record<string, unknown>) => void;
-  /**
-   * End-of-session usage manifest — the total billable resource this session consumed,
-   * summed per stage. Emitted once at close. This is the metering seam a host reads to
-   * bill, cap spend, or attribute cost to a tenant; today only the LLM stage is populated
-   * (STT/TTS producers are not yet wired), so `stages` may hold a single entry.
-   */
   usage: (event: { tsMs: number; stages: readonly SessionStageUsage[] }) => void;
   error: (event: { tsMs: number; stage: string; category: string; message: string }) => void;
   closed: (event: { tsMs: number; reason: string }) => void;
   state_changed: (event: { tsMs: number; from: SessionState; to: SessionState }) => void;
 }
 
-/** Per-stage usage totals for a session. Absent fields were never reported by that stage. */
 export interface SessionStageUsage {
   readonly stage: UsageStage;
   readonly inputTokens?: number;
@@ -371,13 +198,11 @@ export interface SessionStageUsage {
 
 type EventHandler<T> = (event: T) => void;
 
-/** Packet kinds that sit on the time-to-first-audio path. */
 const TTFA_PATH_KINDS = new Set(["stt.audio", "stt.result", "eos.turn_complete", "llm.delta", "tts.text", "tts.audio"]);
 
 interface TtsTextBuffer {
   pending: string;
   emitted: string;
-  /** Whether anything has been dispatched for this turn yet — the first chunk is the only one that gates TTFA. */
   dispatched?: boolean;
 }
 
@@ -392,19 +217,13 @@ interface TurnTiming {
   backchannelUsed?: boolean;
 }
 
-/** Suffix marking a context created to speak an error fallback, so it never recurses. */
 const FALLBACK_CONTEXT_SUFFIX = ":error-fallback";
 
-/**
- * Most policies never read the PCM, so convert it only on the first read.
- * An odd byte count is not PCM16: convert at once, so the error is raised here.
- */
 function lazyPcm16Samples(bytes: Uint8Array): () => Int16Array {
   let samples = bytes.byteLength % 2 === 0 ? undefined : pcm16BytesToSamples(bytes);
   return () => (samples ??= pcm16BytesToSamples(bytes));
 }
 
-/** Scheduler key for a pending tool call's G3 delayed-cue timer. */
 function toolCueTimerKey(contextId: string, toolId: string): string {
   return `tool_cue:${contextId}:${toolId}`;
 }
@@ -432,10 +251,6 @@ function isConversationControlName(name: string): boolean {
   return /^(?:conversation-outcome|outcome|escalation|handoff|flow-transition|node-enter|node-exit|flow-enter|flow-end)$/.test(name);
 }
 
-// =============================================================================
-// Session Implementation
-// =============================================================================
-
 export class VoiceAgentSession {
   readonly bus: PipelineBus;
   readonly debugEvents: ReadableStream<ConversationEvent>;
@@ -447,25 +262,17 @@ export class VoiceAgentSession {
   private idleTimeout: IdleTimeoutManager;
   private modeSwitcher: ModeSwitcher;
   private debugPush: (event: ConversationEvent) => void;
-  /** True when a handler, a `bus.allPackets` reader or a `debugEvents` reader would see this kind. */
   private readonly hasMediaConsumer: (kind: string) => boolean;
   private eventListeners = new Map<string, Set<EventHandler<unknown>>>();
   private currentTurnId = "";
   private busStartPromise: Promise<void> | null = null;
   private closePromise: Promise<void> | null = null;
-  // Tracks which contexts are still playing out their TTS audio; turn-taking and
-  // the stall watchdog key on this. Pure state — see TtsPlayoutClock.
   private readonly scheduler: Scheduler;
   private readonly ttsPlayout: TtsPlayoutClock;
   private interruptedGenerationContextIds = new Set<string>();
-  // Turns whose generation is in-flight (eos.turn_complete emitted, not yet
-  // finished/interrupted). Lets a client "stop" during the reasoner TTFT gap —
-  // before any audio plays — still abort the turn (thinking-phase barge-in, B3).
   private generatingContextIds = new Set<string>();
   private ttsTextBuffers = new Map<string, TtsTextBuffer>();
-  /** Dispatch lag accumulated by this turn's latency-critical packets. See emitTurnLatency. */
   private turnQueuedMs = new Map<string, number>();
-  /** The turn currently accruing queue delay. Packets do not carry it themselves. */
   private currentLatencyContextId = "";
   private readonly minInterruptionMs: number;
   private readonly primarySpeakerGate: PrimarySpeakerGate;
@@ -493,14 +300,12 @@ export class VoiceAgentSession {
   private turnTimings = new Map<string, TurnTiming>();
   private pendingTurnLatency = new Map<string, number>();
   private sessionStartEmitted = false;
-  /** Running usage totals per stage, summed across the session; emitted at close. */
   private readonly usageByStage = new Map<UsageStage, SessionStageUsage>();
   private speakerEnrollmentContextId: string | null = null;
   private firstTtsAudioFired = new Set<string>();
   private readonly pendingInteractionPlayoutTimers = new Set<string>();
   private readonly errorFallbackText: string;
   private fallbackInjectedContexts = new Set<string>();
-  // G3: pending tool calls per context (toolId → toolName) driving the tool_call_cue lifecycle.
   private readonly delayCueAfterMs: number;
   private pendingToolCues = new Map<string, Map<string, string>>();
   private readonly endpointingOwner: "provider_stt" | "smart_turn" | "timer";
@@ -555,16 +360,13 @@ export class VoiceAgentSession {
     this.inputCadenceTimeoutMs = config.inputCadenceTimeoutMs ?? 0;
     this.errorFallbackText = config.errorFallbackText ?? "Sorry, I'm having trouble right now. Could you try again?";
 
-    // Debug events
     const [stream, push] = createConversationEventStream();
     this.debugEvents = stream;
     this.debugPush = push;
 
-    // PipelineBus
     const bus = new PipelineBusImpl({
       ...config.busConfig,
       onQueueDelay: (kind, delayMs) => {
-        // Only the kinds on the time-to-first-audio path, and only real waits.
         if (delayMs >= 2 && TTFA_PATH_KINDS.has(kind)) {
           const ctx = this.currentLatencyContextId;
           if (ctx) this.turnQueuedMs.set(ctx, (this.turnQueuedMs.get(ctx) ?? 0) + delayMs);
@@ -572,6 +374,7 @@ export class VoiceAgentSession {
         config.busConfig?.onQueueDelay?.(kind, delayMs);
       },
       onPacket: (route, packet) => {
+        if (!this.debugEvents.locked) return;
         this.debugPush({
           component: "bus",
           type: "packet",
@@ -621,6 +424,7 @@ export class VoiceAgentSession {
       primarySpeakerGate: this.primarySpeakerGate,
       ttsPlayout: this.ttsPlayout,
       minInterruptionMs: this.minInterruptionMs,
+      scheduler: this.scheduler,
     });
     const coordinatorPolicy: InteractionPolicy = this.fullDuplex
       ? new DeferInteractionPolicy()
@@ -680,20 +484,14 @@ export class VoiceAgentSession {
       getContextId: () => this.currentContextId,
     });
 
-    // Idle timeout — starts after bus handlers are wired
     this.idleTimeout = new IdleTimeoutManager(this.bus, config.idleTimeout, this.scheduler);
 
-    // Mode switcher
     this.modeSwitcher = new ModeSwitcher(this.bus);
   }
 
   private get turnArbiter(): TurnArbiter {
     return this.ruleBasedPolicy.arbiter;
   }
-
-  // =========================================================================
-  // Public API
-  // =========================================================================
 
   get state(): SessionState {
     return this._state;
@@ -703,7 +501,6 @@ export class VoiceAgentSession {
     return this.currentTurnId;
   }
 
-  /** Session-owned IU ledger — shared with plugins that segment or consume turns. */
   get iuLedger(): IuLedger {
     return this.segmentation.ledger;
   }
@@ -716,29 +513,23 @@ export class VoiceAgentSession {
     return this.segmentation.committedTranscript(contextId);
   }
 
-  /** Register a plugin. Must be called before start(). */
   registerPlugin(name: string, plugin: VoicePlugin): void {
     this.plugins.set(name, plugin);
   }
 
-  /** Start the session. Runs init chain, starts bus draining. */
   async start(): Promise<void> {
     if (this._state !== SessionState.Uninitialized) {
       throw new Error(`Cannot start session in state ${this._state}`);
     }
     this._state = SessionState.Initializing;
 
-    // 1. Wire all bus handlers
     this.wireBusHandlers();
     this.interaction.initialize();
 
-    // 2. Start bus drain loop
     this.busStartPromise = this.bus.start();
 
-    // 3. Build init chain from registered plugins
     this.buildInitChain();
 
-    // 4. Run init chain
     try {
       await runInitChain(this.bus, this.initSteps);
     } catch (err) {
@@ -749,12 +540,6 @@ export class VoiceAgentSession {
     this._state = SessionState.Ready;
   }
 
-  /**
-   * Best-effort warm of registered plugins' remote/expensive resources. Call after start() to
-   * wake scaled-to-zero endpoints before the first user turn. The host decides when to invoke
-   * this — it is not called automatically from start(). Never throws; failed plugin prewarms
-   * are swallowed and may emit a prewarm.failed metric on the bus.
-   */
   async prewarm(): Promise<void> {
     const entries = [...this.plugins.entries()];
     const results = await Promise.allSettled(
@@ -771,7 +556,6 @@ export class VoiceAgentSession {
     }
   }
 
-  /** Shut down the session. Runs finalize chain in reverse order. */
   async close(): Promise<void> {
     if (this._state === SessionState.Closed) return;
     if (this.closePromise) return await this.closePromise;
@@ -782,7 +566,6 @@ export class VoiceAgentSession {
   private async closeOnce(): Promise<void> {
     this._state = SessionState.Finalizing;
 
-    // 1. Stop idle timeout
     this.idleTimeout.dispose();
     this.interaction.dispose();
     this.watchdogs.dispose();
@@ -813,43 +596,31 @@ export class VoiceAgentSession {
     }
     this.pendingToolCues.clear();
 
-    // 2. Run finalize chain (reverse order)
     await runFinalizeChain(this.initSteps);
 
-    // 2b. Emit the end-of-session usage manifest before the bus stops — the metering seam.
     this.emitSessionUsage();
 
-    // 3. Stop bus
     this.bus.stop();
     await this.busStartPromise;
 
-    // 4. Emit debug event
     this.emitDebug("session", "disconnected", { reason: "close" });
 
     this._state = SessionState.Closed;
   }
 
-  /** Switch between text and audio mode. */
   async switchMode(mode: "text" | "audio"): Promise<void> {
     this.bus.push(Route.Main, make.modeSwitchRequested(this.currentTurnId, Date.now(), mode));
   }
 
   requestClientInterrupt(contextId: string): void {
-    // Playing out → the arbiter owns the barge-in (primary-speaker reset + metrics).
     if (this.ttsPlayout.isActive(contextId)) {
       this.turnArbiter.commitClientInterrupt(contextId);
       return;
     }
-    // Thinking-phase barge-in (B3): no audio yet, but a generation is in-flight —
-    // abort it so "stop" during the reasoner TTFT gap is honored, not dropped.
     if (this.generatingContextIds.has(contextId)) {
       this.bus.push(Route.Critical, make.interruptDetected(contextId, Date.now(), "client"));
     }
   }
-
-  // =========================================================================
-  // Legacy Event Emitter (client-side consumers)
-  // =========================================================================
 
   on<K extends keyof VoiceAgentSessionEvents>(
     event: K,
@@ -868,19 +639,12 @@ export class VoiceAgentSession {
     this.eventListeners.get(event)?.delete(handler as EventHandler<unknown>);
   }
 
-  /**
-   * Emit a decomposed session_start event from transport-recorded boundaries.
-   * Safe to call twice — the second call is a no-op.
-   */
   noteSessionStart(boundaries: SessionStartBoundaries): void {
     if (this.sessionStartEmitted) return;
     this.sessionStartEmitted = true;
 
     const { connectedAtMs, admissionStartedAtMs, admissionEndedAtMs, pluginInitStartedAtMs, readyAtMs } =
       boundaries;
-    // Anchor on the earliest boundary the host could actually observe. When `connectedAtMs`
-    // is absent the window starts at admission, so `totalMs` still measures a real span
-    // rather than silently reporting the whole startup as zero.
     const anchorAtMs = connectedAtMs ?? admissionStartedAtMs ?? pluginInitStartedAtMs ?? readyAtMs;
     const totalMs = readyAtMs - anchorAtMs;
     const transportMs =
@@ -917,37 +681,28 @@ export class VoiceAgentSession {
     for (const fn of listeners) {
       try {
         (fn as EventHandler<unknown>)(payload);
-      } catch {
-        // Don't let listener errors crash the session
-      }
+      } catch {}
     }
   }
 
-  // =========================================================================
-  // Bus Handler Wiring
-  // =========================================================================
-
   private wireBusHandlers(): void {
-    // Input pipeline
     this.bus.on("user.audio_received", this.handleUserAudio.bind(this));
     this.bus.on("user.text_received", this.handleUserText.bind(this));
 
-    // STT results
     this.bus.on("stt.audio", this.handleSttAudio.bind(this));
     this.bus.on("stt.interim", this.handleSttInterim.bind(this));
     this.bus.on("stt.partial", this.handleSttPartial.bind(this));
     this.bus.on("stt.result", this.handleSttResult.bind(this));
 
-    // VAD
     this.bus.on("vad.speech_started", this.handleVadSpeechStarted.bind(this));
     this.bus.on("vad.speech_activity", this.handleVadSpeechActivity.bind(this));
     this.bus.on("vad.speech_ended", this.handleVadSpeechEnded.bind(this));
     this.bus.on("vad.audio", this.handleVadAudioForSpeakerGate.bind(this));
 
-    // EOS
     this.bus.on("turn.change", (pkt: TurnChangePacket) => {
       this.lastFinalizedContextId = "";
       if (pkt.previousContextId) {
+        this.watchdogs.clearSttForceFinalizeIfContext(pkt.previousContextId);
         this.sttPartialWordTimings.delete(pkt.previousContextId);
         this.segmentation.resetContext(pkt.previousContextId);
         this.carryTurnTimingAcrossContextChange(pkt.previousContextId, pkt.contextId);
@@ -957,7 +712,6 @@ export class VoiceAgentSession {
     this.bus.on("eos.turn_complete", this.handleTurnComplete.bind(this));
     this.bus.on("eos.interim", this.handleEosInterim.bind(this));
 
-    // LLM
     this.bus.on("llm.delta", this.handleLlmDelta.bind(this));
     this.bus.on("llm.client_message", this.handleLlmClientMessage.bind(this));
     this.bus.on("llm.done", this.handleLlmDone.bind(this));
@@ -966,30 +720,24 @@ export class VoiceAgentSession {
     this.bus.on("metric.conversation", this.handleConversationMetric.bind(this));
     this.bus.on("usage.recorded", (pkt) => this.handleUsageRecorded(pkt as UsageRecordedPacket));
 
-    // Delegate (Responder-Thinker) observability — G2, RFC bimodel-delegate-seam
     this.bus.on("delegate.query", this.handleDelegateQuery.bind(this));
     this.bus.on("delegate.result", this.handleDelegateResult.bind(this));
 
-    // TTS
     this.bus.on("tts.audio", this.handleTtsAudio.bind(this));
     this.bus.on("tts.end", this.handleTtsEnd.bind(this));
     this.bus.on("tts.playout_progress", this.handleTtsPlayoutProgress.bind(this));
     this.bus.on("tts.word_timestamps", this.handleTtsWordTimestamps.bind(this));
 
-    // Interrupts
     this.bus.on("interrupt.detected", this.handleInterruptDetected.bind(this));
 
-    // Errors
     this.bus.on("stt.error", this.handleComponentError.bind(this));
     this.bus.on("tts.error", this.handleComponentError.bind(this));
     this.bus.on("vad.error", this.handleComponentError.bind(this));
     this.bus.on("llm.error", this.handleComponentError.bind(this));
     this.bus.on("pipeline.error", this.handleComponentError.bind(this));
 
-    // Lifecycle
     this.bus.on("init.failed", this.handleInitFailed.bind(this));
 
-    // Behavior
     this.bus.on<StartIdleTimeoutPacket>("behavior.idle_timeout_start", (pkt) => {
       this.idleTimeout.handleStart(pkt);
     });
@@ -997,26 +745,18 @@ export class VoiceAgentSession {
       this.idleTimeout.handleStop(pkt);
     });
 
-    // Injected messages — push through LLM path for natural TTS
     this.bus.on("inject.message", this.handleInjectMessage.bind(this));
 
-    // Per-turn STT reconfigure (keyterms / endpointing / EOT thresholds)
     this.bus.on("stt.reconfigure", this.handleSttReconfigure.bind(this));
 
-    // Disconnect
     this.bus.on("session.disconnect", this.handleDisconnect.bind(this));
 
-    // Mode switching
-    this.bus.on<ModeSwitchRequestedPacket>("mode.switch_requested", async (pkt) => {
-      await this.modeSwitcher.handleSwitchRequested(pkt);
+    this.bus.on("mode.switch_requested", (pkt) => this.modeSwitcher.handleSwitchRequested(pkt), {
+      concurrent: true,
     });
 
     this.observabilityObserver.wire();
   }
-
-  // =========================================================================
-  // Handler Implementations
-  // =========================================================================
 
   private handleUserAudio(pkt: UserAudioReceivedPacket): void {
     if (this.shouldEnrollPrimarySpeaker(pkt.contextId)) {
@@ -1034,12 +774,14 @@ export class VoiceAgentSession {
       this.bus.push(Route.Media, make.eosAudio(pkt.contextId, pkt.timestampMs, pkt.audio));
     }
 
-    this.debugPush({
-      component: "input",
-      type: "audio_received",
-      data: { context_id: pkt.contextId, bytes: String(pkt.audio.length) },
-      timestampMs: pkt.timestampMs,
-    });
+    if (this.debugEvents.locked) {
+      this.debugPush({
+        component: "input",
+        type: "audio_received",
+        data: { context_id: pkt.contextId, bytes: String(pkt.audio.length) },
+        timestampMs: pkt.timestampMs,
+      });
+    }
 
     this.observeAudioFrame(pkt);
 
@@ -1065,9 +807,6 @@ export class VoiceAgentSession {
   }
 
   private handleUserText(pkt: UserTextReceivedPacket): void {
-    // Typed input is an immediate turn end — but nothing endpointed it and no one
-    // decided the caller stopped talking, because they typed. Label it as `text` so
-    // the timeline never claims a speech endpointer fired on a typed turn.
     this.bus.push(
       Route.Main,
       make.eosTurnComplete(pkt.contextId, pkt.timestampMs, pkt.text, [], {
@@ -1105,7 +844,9 @@ export class VoiceAgentSession {
   }
 
   private handleSttResult(pkt: SttResultPacket): void {
-    this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
+    if (pkt.isTurnFinal === true) {
+      this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
+    }
     this.observeSttForBargeIn(pkt.contextId, pkt.timestampMs, pkt.text, "stt_final", pkt.confidence);
     if (this.segmentation.isBackchannel(pkt.contextId)) {
       this.debugPush({
@@ -1127,9 +868,6 @@ export class VoiceAgentSession {
     this.emit("user_input_final", {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
-      // The whole turn, not this one endpointed segment. A long utterance
-      // arrives as several finals, and every consumer downstream keeps the last
-      // message it saw -- so the last message must carry everything.
       text: this.segmentation.userTranscript(pkt.contextId) || pkt.text,
       confidence: pkt.confidence,
       iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "user"),
@@ -1161,11 +899,6 @@ export class VoiceAgentSession {
     );
   }
 
-  // Deployments that delegate endpointing to the provider STT register no VAD
-  // plugin, so vad.speech_started never fires and barge-in would stay dormant.
-  // Provider transcripts arriving while TTS playout is active are the speech
-  // evidence instead (echo of our own playout is mitigated by client AEC plus
-  // the arbiter's backchannel / low-confidence suppression).
   private observeSttForBargeIn(
     contextId: string,
     timestampMs: number,
@@ -1275,15 +1008,6 @@ export class VoiceAgentSession {
     this.watchdogs.startVaqiMissedResponseTimer(pkt.contextId, pkt.timestampMs);
   }
 
-  /**
-   * A realtime front rotates its contextId when the provider starts responding
-   * (`RealtimeBridge.onResponseStarted`), so the user-side anchors (`speechEndedMs`, `eosMs`)
-   * are recorded under the PREVIOUS context while `tts.audio` — and therefore the
-   * `turn_latency` emit — lands under the new one. Without carrying the record across the
-   * rotation, `emitTurnLatency` finds no anchor and silently drops every native turn.
-   *
-   * Only fills gaps: anything the new context already recorded wins.
-   */
   private carryTurnTimingAcrossContextChange(previousContextId: string, contextId: string): void {
     const previous = this.turnTimings.get(previousContextId);
     if (!previous) return;
@@ -1307,7 +1031,6 @@ export class VoiceAgentSession {
     return timing;
   }
 
-  /** Emit a deferred turn_latency if one is pending, then clear it. Safe to call twice. */
   private flushPendingTurnLatency(contextId: string): void {
     const firstAudioMs = this.pendingTurnLatency.get(contextId);
     if (firstAudioMs === undefined) return;
@@ -1319,7 +1042,7 @@ export class VoiceAgentSession {
     const timing = this.timingFor(contextId);
     this.turnTimings.delete(contextId);
     const anchorMs = timing.speechEndedMs ?? timing.eosMs;
-    if (anchorMs === undefined) return; // text-injected or fallback turn — not a voice TTFA
+    if (anchorMs === undefined) return;
     const anchor = timing.speechEndedMs !== undefined ? "speech_end" : "eos";
     const eouDelayMs =
       timing.speechEndedMs !== undefined &&
@@ -1344,11 +1067,6 @@ export class VoiceAgentSession {
       .filter((value): value is number => value !== undefined)
       .reduce((sum, value) => sum + value, 0);
     const ttfaMs = firstAudioMs - anchorMs;
-    // Every stage above is derived from packet timestamps, which are stamped when a
-    // packet is CREATED. A packet delayed behind a handler that parks the drain loop
-    // still reports its original time, so parking is invisible to all of them — that
-    // blindness hid three real defects. This is the time the turn's latency-critical
-    // packets actually spent waiting to be dispatched.
     const queuedMs = this.turnQueuedMs.get(contextId);
     this.turnQueuedMs.delete(contextId);
     const unattributedMs = ttfaMs - attributedMs;
@@ -1394,18 +1112,12 @@ export class VoiceAgentSession {
   }
 
   private handleTurnComplete(pkt: EndOfSpeechPacket): void {
+    this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
     if (this.lastFinalizedContextId === pkt.contextId) {
       this.bus.push(Route.Background, make.metric(pkt.contextId, "eos.duplicate_dropped", "1"));
       return;
     }
 
-    // A backchannel ("uh-huh", "okay") uttered WHILE the assistant is still speaking
-    // is not a turn (B4). Dropping it here does two things: it does NOT cancel the
-    // assistant's in-flight answer (the supersede path below would otherwise kill it),
-    // and it does NOT spawn a second LLM response to the backchannel (the double-reply
-    // bug). A backchannel with no assistant currently speaking IS a real turn — only
-    // suppress when another context's TTS is actively playing. (English-only classifier
-    // today — locale-aware backchannels are a separate improvement.)
     const otherTtsActive = this.ttsPlayout.activeContexts().some((c) => c !== pkt.contextId);
     if (otherTtsActive && isBackchannel(pkt.text)) {
       this.bus.push(Route.Background, make.metric(pkt.contextId, "turn.backchannel_dropped", pkt.text));
@@ -1419,27 +1131,13 @@ export class VoiceAgentSession {
     }
     this.lastFinalizedContextId = pkt.contextId;
     this.interaction.reset(pkt.contextId);
-    // The force-finalize flag has now been read by whoever emitted this eos (and
-    // captured by the metrics tracker via its metric) — retire it so the per-call
-    // Set does not grow unbounded on a stable transport contextId.
     this.watchdogs.clearForceFinalized(pkt.contextId);
 
-    // Re-arm per-turn guard state for the next turn. Transports with a stable
-    // per-call contextId (telephony callSid) reuse one id across turns, so these
-    // Sets must be cleared at the turn boundary or turn 2+ inherits stale flags:
-    // - firstTtsAudioFired: else vaqi.latency_ms is never emitted again
-    // - interruptedGenerationContextIds: else turn N+1's LLM/TTS packets are dropped after a prior barge-in
-    // - fallbackInjectedContexts: else only one error fallback can ever be spoken per call
     this.firstTtsAudioFired.delete(pkt.contextId);
     this.pendingTurnLatency.delete(pkt.contextId);
     this.interruptedGenerationContextIds.delete(pkt.contextId);
     this.fallbackInjectedContexts.delete(pkt.contextId);
 
-    // Supersede (L1): a new turn must cancel any still-active prior-turn TTS or
-    // generation. Without this, a false-EOS (early endpoint on a mid-sentence
-    // pause) starts turn N, the user resumes, turn N's already-emitted audio
-    // keeps synthesizing, and it plays over the user while turn N+1 is answered.
-    // The bridge supersedes the *LLM*; only the session can stop the *TTS*.
     for (const activeCtx of this.ttsPlayout.activeContexts()) {
       if (activeCtx !== pkt.contextId) this.cancelStaleGeneration(activeCtx, pkt.timestampMs);
     }
@@ -1455,7 +1153,6 @@ export class VoiceAgentSession {
     this.emit("user_input_final", {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
-      // See handleSttResult: emit the accumulated turn, not the last segment.
       text: this.segmentation.userTranscript(pkt.contextId) || pkt.text,
       confidence: 1.0,
       iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "user"),
@@ -1467,10 +1164,6 @@ export class VoiceAgentSession {
       timestampMs: pkt.timestampMs,
     });
 
-    // Stop idle timeout while the LLM processes. The user just spoke — that is
-    // genuine engagement, so reset the idle *escalation* count (P2): a user who
-    // answers the first "are you there?" must not be escalated straight to the
-    // disconnect prompt later in the call.
     this.bus.push(Route.Main, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
 
     const timing = this.timingFor(pkt.contextId);
@@ -1537,13 +1230,6 @@ export class VoiceAgentSession {
     this.bufferTtsText(pkt.contextId, deltaText, pkt.timestampMs);
   }
 
-  /**
-   * Folds `llm.client_message` (the wire form of a `client-message` ReasoningPart)
-   * into `agent_client_message`. Deliberately never touches `bufferTtsText` or
-   * `segmentation` — the hard requirement is that this payload can never become
-   * spoken audio, and the only way to guarantee that is to never hand it to the
-   * TTS-buffering path in the first place.
-   */
   private handleLlmClientMessage(pkt: LlmClientMessagePacket): void {
     if (this.interruptedGenerationContextIds.has(pkt.contextId)) {
       this.bus.push(
@@ -1566,8 +1252,6 @@ export class VoiceAgentSession {
     const audioAlreadyPlaying = this.firstTtsAudioFired.has(pkt.contextId);
     const spokenText = this.flushTtsText(pkt.contextId, pkt.timestampMs);
     this.segmentation.setAssistantTranscript(pkt.contextId, pkt.text);
-    // Text-only turns (no outbound audio yet): nothing will drive playout completion,
-    // but the assistant IU must commit for committedTranscript and reasoner history.
     if (!audioAlreadyPlaying) {
       this.segmentation.onPlayoutComplete(pkt.contextId);
     }
@@ -1583,7 +1267,6 @@ export class VoiceAgentSession {
       timestampMs: pkt.timestampMs,
     });
 
-    // Start idle timeout after agent finishes
     this.bus.push(Route.Main, make.startIdleTimeout(pkt.contextId, Date.now()));
 
     this.bus.push(Route.Main, make.ttsDone(pkt.contextId, Date.now(), spokenText));
@@ -1593,10 +1276,6 @@ export class VoiceAgentSession {
     const buffer = this.ttsTextBuffers.get(contextId) ?? { pending: "", emitted: "" };
     buffer.pending += text;
     let complete = takeCompleteVoiceText(buffer.pending);
-    // Only the FIRST dispatch gates time-to-first-audio — later sentences are
-    // synthesised while earlier audio is already playing. So if no sentence has
-    // completed yet and nothing has been spoken for this turn, take an earlier
-    // clause-boundary fragment instead of waiting for a terminator.
     if (!complete.text && buffer.dispatched !== true && this.firstFragmentMinChars > 0) {
       const fragment = takeFirstFragment(buffer.pending, this.firstFragmentMinChars);
       if (fragment.text) complete = fragment;
@@ -1604,12 +1283,7 @@ export class VoiceAgentSession {
     if (complete.text) {
       const timing = this.turnTimings.get(contextId);
       if (timing) timing.firstTtsTextMs ??= tsMs ?? Date.now();
-      // Strip markdown before it reaches TTS, and track the SPOKEN form as the heard
-      // prefix so barge-in truncation reconciles against what was actually said.
       const spoken = normalizeForSpeech(complete.text);
-      // Stamped here, at the moment we hand the text to the bus. The packet's own
-      // timestampMs is also creation-time, so neither sees dispatch lag — that is
-      // what `queuedMs` below accounts for.
       this.bus.push(Route.Main, make.ttsText(contextId, Date.now(), spoken));
       buffer.emitted = appendVoiceText(buffer.emitted, spoken);
       buffer.dispatched = true;
@@ -1665,7 +1339,6 @@ export class VoiceAgentSession {
       timestampMs: pkt.timestampMs,
     });
 
-    // G3: arm the typed preamble/filler lifecycle for this pending tool call.
     const pending = this.pendingToolCues.get(pkt.contextId) ?? new Map<string, string>();
     pending.set(pkt.toolId, pkt.toolName);
     this.pendingToolCues.set(pkt.contextId, pending);
@@ -1704,7 +1377,6 @@ export class VoiceAgentSession {
     });
   }
 
-  /** G3: resolve one pending tool call with a terminal cue phase. */
   private resolveToolCue(contextId: string, toolId: string, phase: "complete" | "failed"): void {
     const pending = this.pendingToolCues.get(contextId);
     const toolName = pending?.get(toolId);
@@ -1715,7 +1387,6 @@ export class VoiceAgentSession {
     this.emitToolCallCue(contextId, phase, toolId, toolName);
   }
 
-  /** G3: fail every pending tool call for a context (error / barge-in / supersede). */
   private failPendingToolCues(contextId: string): void {
     const pending = this.pendingToolCues.get(contextId);
     if (!pending) return;
@@ -1877,8 +1548,6 @@ export class VoiceAgentSession {
   ] as const;
 
   private handleUsageRecorded(pkt: UsageRecordedPacket): void {
-    // Accumulate into the per-stage running total. A missing field stays missing
-    // (never coerced to 0) so an un-reported dimension is distinguishable from a real 0.
     const prev = this.usageByStage.get(pkt.stage) ?? { stage: pkt.stage };
     const next: Record<string, unknown> = { ...prev };
     for (const field of VoiceAgentSession.USAGE_FIELDS) {
@@ -1887,9 +1556,6 @@ export class VoiceAgentSession {
     }
     this.usageByStage.set(pkt.stage, next as unknown as SessionStageUsage);
 
-    // Export each recorded unit as a counter, tagged low-cardinality only — same
-    // discipline as turn_latency. provider/model are exemplar-safe; contextId is not,
-    // and must never become a metric dimension (LiveKit caps at model/provider).
     const exporter = this.metricsExporter;
     if (exporter.observeCounter) {
       const tags = {
@@ -1943,14 +1609,10 @@ export class VoiceAgentSession {
     }
 
     const audio = this.normalizeOutboundAudio(pkt.audio);
-    // Transport subscribers receive this same packet after the core handler.
     if (audio !== pkt.audio) Object.assign(pkt, { audio });
     this.primarySpeakerGate.observeAssistantPlayout(audio);
-    // Audio just arrived — (re)arm the stall watchdog for this turn's TTS output.
     this.watchdogs.armTtsStallTimer(pkt.contextId);
 
-    // Mark active and advance this context's playout cursor by the chunk's
-    // realtime duration.
     const sampleRateHz = requireTtsAudioSampleRate(pkt.sampleRateHz);
     const audioDurationMs = estimatePcm16Duration(audio, sampleRateHz);
     const now = Date.now();
@@ -1967,23 +1629,20 @@ export class VoiceAgentSession {
       sampleRateHz,
     });
 
-    // Anchor the idle timer to when playout actually *ends* (P2), not to chunk
-    // arrival. TTS streams faster than realtime, so extending by each chunk's
-    // duration from arrival lets the timer fire mid-speech on a long answer.
-    // playoutEnd() is cumulative across chunks, so this re-arms to durationMs
-    // after the audio delivered so far finishes playing.
     const playoutEndMs = this.ttsPlayout.playoutEnd(pkt.contextId);
     this.idleTimeout.extend(playoutEndMs !== undefined ? Math.max(0, playoutEndMs - now) : audioDurationMs);
 
-    this.debugPush({
-      component: "tts",
-      type: "audio",
-      data: {
-        context_id: pkt.contextId,
-        bytes: String(audio.length),
-      },
-      timestampMs: pkt.timestampMs,
-    });
+    if (this.debugEvents.locked) {
+      this.debugPush({
+        component: "tts",
+        type: "audio",
+        data: {
+          context_id: pkt.contextId,
+          bytes: String(audio.length),
+        },
+        timestampMs: pkt.timestampMs,
+      });
+    }
 
     if (this.hasMediaConsumer("record.assistant_audio")) {
       this.bus.push(Route.Media, make.recordAssistantAudio(pkt.contextId, Date.now(), audio, sampleRateHz));
@@ -2005,8 +1664,6 @@ export class VoiceAgentSession {
   }
 
   private handleTtsEnd(pkt: TextToSpeechEndPacket): void {
-    // Generation finished, but the streamed audio is still playing out. Keep the
-    // context interruptible until its playout estimate elapses, then release it.
     this.generatingContextIds.delete(pkt.contextId);
     const firstAudioMs = this.pendingTurnLatency.get(pkt.contextId);
     if (firstAudioMs !== undefined) {
@@ -2087,6 +1744,7 @@ export class VoiceAgentSession {
   }
 
   private handleInterruptDetected(pkt: InterruptionDetectedPacket): void {
+    this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
     this.cancelInteractionPlayoutTick(pkt.contextId);
     const playedMs = this.ttsPlayout.positionMs(pkt.contextId) ?? 0;
     const { heard, usedEstimate } = this.computeHeardAssistantPrefix(pkt.contextId);
@@ -2104,13 +1762,8 @@ export class VoiceAgentSession {
       this.segmentation.setAssistantHeardPrefix(pkt.contextId, heard, playedMs);
     }
     this.interruptedGenerationContextIds.add(pkt.contextId);
-    this.failPendingToolCues(pkt.contextId); // G3: the aborted delegate's cue fails (R5)
+    this.failPendingToolCues(pkt.contextId);
     this.latencyFiller.cancel(pkt.contextId);
-    // A barged turn still produced first audio, and its TTFA is a real measurement.
-    // Deferring emission to tts.end (so later tool passes are counted) must not make
-    // interrupted turns vanish from the metric: barge-in correlates with slow turns,
-    // so silently dropping them biases the sample toward the fast ones — the worst
-    // turns would disappear from exactly the number meant to detect them.
     this.flushPendingTurnLatency(pkt.contextId);
     this.emitAcousticSignal(pkt.contextId, pkt.timestampMs, "interruption", {
       source: pkt.source,
@@ -2140,31 +1793,20 @@ export class VoiceAgentSession {
       ),
     );
 
-    // Stop idle timeout
     this.bus.push(Route.Critical, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
 
     this.bus.push(Route.Critical, make.recordAssistantTruncate(pkt.contextId, Date.now()));
 
-    // Interrupt TTS, then LLM
     this.bus.push(Route.Critical, make.interruptTts(pkt.contextId, pkt.timestampMs));
     this.bus.push(Route.Critical, make.interruptLlm(pkt.contextId, pkt.timestampMs));
-    // Reset STT transcript state too, so a barge-in cannot leak stale finalized
-    // segments into the next turn when a client reuses the same contextId
-    // (the provider STT plugins listen for interrupt.stt; previously unfired).
     this.bus.push(Route.Critical, make.interruptStt(pkt.contextId, pkt.timestampMs));
     this.generatingContextIds.delete(pkt.contextId);
   }
 
-  /**
-   * Cancel a stale prior-turn generation/playout when a new turn supersedes it
-   * (L1). Mirrors the interrupt teardown but without the barge-in metrics — this
-   * is a turn boundary, not a user interruption. Stops leftover TTS audio, aborts
-   * the LLM, and drops late deltas/audio for the stale context.
-   */
   private cancelStaleGeneration(contextId: string, timestampMs: number): void {
     this.cancelInteractionPlayoutTick(contextId);
     this.interruptedGenerationContextIds.add(contextId);
-    this.failPendingToolCues(contextId); // G3: a superseded turn's pending cue fails
+    this.failPendingToolCues(contextId);
     this.generatingContextIds.delete(contextId);
     this.pendingTurnLatency.delete(contextId);
     this.latencyFiller.cancel(contextId);
@@ -2205,38 +1847,26 @@ export class VoiceAgentSession {
       timestampMs: pkt.timestampMs,
     });
 
-    // G3: an LLM/bridge error while a tool call is pending means no result is coming.
     if (pkt.component === "llm" || pkt.component === "bridge") {
       this.failPendingToolCues(pkt.contextId);
     }
     this.latencyFiller.clear(pkt.contextId);
     this.generatingContextIds.delete(pkt.contextId);
-    // The packet's own recoverability verdict is authoritative when present: the
-    // bus marks handler exceptions (pipeline.error) recoverable by design — one
-    // misbehaving handler must degrade the turn, not kill the whole call.
     const recoverable = typeof pkt.isRecoverable === "boolean" ? pkt.isRecoverable : isRecoverable(pkt.category);
     if (!recoverable) {
-      // Fatal error — close session
-      void this.close().catch(() => {
-        // Best effort
-      });
+      void this.close().catch(() => {});
       return;
     }
-    // Recoverable errors are handled by individual component retry logic. But never
-    // leave the caller in unexplained silence: if the reasoning layer failed the turn,
-    // speak a graceful fallback (G4 — Deepgram guide "never fail silently").
     this.maybeSpeakErrorFallback(pkt);
     this.emitTurnLocalization(pkt.contextId);
   }
 
   private maybeSpeakErrorFallback(pkt: VoiceErrorPacket): void {
     if (!this.errorFallbackText) return;
-    // Only the reasoning layer: a TTS/STT failure can't reliably use the same TTS path
-    // for a fallback (that needs canned audio / a clarification prompt — out of scope).
     if (pkt.component !== "llm") return;
     const contextId = pkt.contextId;
-    if (contextId.endsWith(FALLBACK_CONTEXT_SUFFIX)) return; // never fall back for a fallback
-    if (this.fallbackInjectedContexts.has(contextId)) return; // at most once per turn
+    if (contextId.endsWith(FALLBACK_CONTEXT_SUFFIX)) return;
+    if (this.fallbackInjectedContexts.has(contextId)) return;
     this.fallbackInjectedContexts.add(contextId);
     this.bus.push(Route.Background, make.metric(contextId, "error.fallback_spoken", pkt.component));
     this.bus.push(
@@ -2267,7 +1897,6 @@ export class VoiceAgentSession {
       return;
     }
 
-    // Inject as synthetic LLM output — goes through normal TTS path
     this.bus.push(Route.Main, make.llmDelta(pkt.contextId, Date.now(), pkt.text));
     this.bus.push(Route.Main, make.llmDone(pkt.contextId, Date.now(), pkt.text));
   }
@@ -2291,14 +1920,8 @@ export class VoiceAgentSession {
       data: { reason: pkt.reason },
       timestampMs: pkt.timestampMs,
     });
-    void this.close().catch(() => {
-      // Best effort
-    });
+    void this.close().catch(() => {});
   }
-
-  // =========================================================================
-  // Init Chain
-  // =========================================================================
 
   private buildInitChain(): void {
     const steps: InitStep[] = [];
@@ -2344,7 +1967,6 @@ export class VoiceAgentSession {
         }),
     });
 
-    // Behavior is always last (idle timeout, max session)
     orderedPluginSteps.push({
       name: "idle_timeout",
       stage: InitStage.Behavior,
@@ -2406,10 +2028,6 @@ export class VoiceAgentSession {
     if (capability.owner === "smart_turn") return capability.owner === this.endpointingOwner;
     return true;
   }
-
-  // =========================================================================
-  // Helpers
-  // =========================================================================
 
   private emitDebug(
     component: string,

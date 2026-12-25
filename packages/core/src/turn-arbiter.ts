@@ -1,7 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// CR-09 — explicit turn-taking state for barge-in decisions (G1 + VE-02).
-
 import { Route, type PipelineBus } from "./pipeline-bus.js";
 import type {
   VadAudioPacket,
@@ -11,7 +7,10 @@ import type {
 } from "./packets.js";
 import { PrimarySpeakerGate } from "./primary-speaker-gate.js";
 import { TtsPlayoutClock } from "./tts-playout-clock.js";
+import { TimerScheduler, type Scheduler } from "./scheduler.js";
 import * as make from "./packet-factories.js";
+
+const PROVIDER_INTERRUPT_TIMER = "turn_arbiter.provider_interrupt";
 
 type TurnInterruptionState =
   | { kind: "idle" }
@@ -82,9 +81,8 @@ export interface TurnArbiterDeps {
   readonly ttsPlayout: TtsPlayoutClock;
   readonly minInterruptionMs: number;
   readonly onInterrupt?: (interruptedContextId: string, source: "vad") => void;
-  /** When true, emit `interaction.duck` while evaluating a barge-in during active TTS,
-   *  and `interaction.resume` if the pending window resolves without an interrupt. */
   readonly pauseThenResolveBargeIn?: boolean;
+  readonly scheduler?: Scheduler;
 }
 
 export class TurnArbiter {
@@ -92,8 +90,11 @@ export class TurnArbiter {
   private latestInterimText = "";
   private latestInterimConfidence: number | null = null;
   private ducked = false;
+  private readonly scheduler: Scheduler;
 
-  constructor(private readonly deps: TurnArbiterDeps) {}
+  constructor(private readonly deps: TurnArbiterDeps) {
+    this.scheduler = deps.scheduler ?? new TimerScheduler();
+  }
 
   noteInterimEvidence(text: string, confidence?: number): void {
     this.latestInterimText = text;
@@ -103,13 +104,11 @@ export class TurnArbiter {
   onSpeechStarted(pkt: VadSpeechStartedPacket, interruptedContextId: string): void {
     const { minInterruptionMs, bus, primarySpeakerGate } = this.deps;
 
-    // Idempotent for an already-pending barge-in: with both a local VAD and a
-    // provider STT emitting speech-start (vad_events), the later event must not
-    // reset firstSpeechMs and delay the commit.
     if (this.pendingFor(pkt.contextId)) return;
 
     if (minInterruptionMs <= 0) {
       if (this.shouldDeferImmediateBargeInForSpeakerGate()) {
+        this.resetInterimEvidence();
         this.transitionToPending(pkt, interruptedContextId, true);
         return;
       }
@@ -118,6 +117,7 @@ export class TurnArbiter {
       return;
     }
 
+    this.resetInterimEvidence();
     this.transitionToPending(pkt, interruptedContextId, false);
   }
 
@@ -128,11 +128,6 @@ export class TurnArbiter {
     this.tryCommit(pkt.timestampMs);
   }
 
-  // Barge-in evidence for deployments where the provider STT owns endpointing and
-  // no VAD plugin emits vad.speech_started: interim/final transcripts arriving
-  // while TTS playout is active are the speech signal. First evidence opens the
-  // pending window; later evidence commits once sustained past minInterruptionMs,
-  // through the same backchannel / low-confidence / speaker-gate suppression.
   onProviderSttEvidence(userContextId: string, timestampMs: number, interruptedContextId: string): void {
     const state = this.turnInterruption;
     if (state.kind === "pending") {
@@ -140,7 +135,20 @@ export class TurnArbiter {
       this.tryCommit(timestampMs);
       return;
     }
-    this.transitionToPending({ contextId: userContextId, timestampMs }, interruptedContextId, false);
+    const evidence = { contextId: userContextId, timestampMs };
+    const { minInterruptionMs } = this.deps;
+    if (minInterruptionMs <= 0) {
+      const awaitingAudio = this.shouldDeferImmediateBargeInForSpeakerGate();
+      this.transitionToPending(evidence, interruptedContextId, awaitingAudio);
+      if (!awaitingAudio) this.tryCommit(timestampMs);
+      return;
+    }
+    this.transitionToPending(evidence, interruptedContextId, false);
+    this.scheduler.schedule(PROVIDER_INTERRUPT_TIMER, minInterruptionMs, () => {
+      const pending = this.pendingFor(userContextId);
+      if (!pending) return;
+      this.tryCommit(pending.firstSpeechMs + minInterruptionMs, (id) => this.emitInterruptDetected(id));
+    });
   }
 
   onSpeechEnded(pkt: VadSpeechEndedPacket, hasActiveTts: boolean): void {
@@ -186,6 +194,7 @@ export class TurnArbiter {
 
   commitClientInterrupt(interruptedContextId: string): void {
     if (!this.deps.ttsPlayout.isActive(interruptedContextId)) return;
+    this.cancelProviderTimer();
     this.turnInterruption = { kind: "idle" };
     this.ducked = false;
     this.deps.primarySpeakerGate.resetBargeInWindow();
@@ -196,10 +205,19 @@ export class TurnArbiter {
   }
 
   clear(): void {
+    this.cancelProviderTimer();
     this.turnInterruption = { kind: "idle" };
+    this.resetInterimEvidence();
+    this.ducked = false;
+  }
+
+  private cancelProviderTimer(): void {
+    this.scheduler.cancel(PROVIDER_INTERRUPT_TIMER);
+  }
+
+  private resetInterimEvidence(): void {
     this.latestInterimText = "";
     this.latestInterimConfidence = null;
-    this.ducked = false;
   }
 
   private pendingFor(userContextId: string): PendingTurnInterruption | null {
@@ -213,12 +231,8 @@ export class TurnArbiter {
     interruptedContextId: string,
     awaitingAudio: boolean,
   ): void {
+    this.cancelProviderTimer();
     this.deps.primarySpeakerGate.beginBargeInWindow();
-    // Reset interim evidence so a stale low-confidence/backchannel interim from a
-    // previous turn cannot suppress this new turn's barge-in. The current turn's
-    // own interims (noteInterimEvidence) repopulate it before tryCommit reads it.
-    this.latestInterimText = "";
-    this.latestInterimConfidence = null;
     this.turnInterruption = {
       kind: "pending",
       userContextId: pkt.contextId,
@@ -243,7 +257,10 @@ export class TurnArbiter {
     return gate.isEnabled() && gate.hasProfile();
   }
 
-  private tryCommit(nowMs: number): void {
+  private tryCommit(
+    nowMs: number,
+    interrupt: (interruptedContextId: string) => void = (id) => this.decideInterrupt(id),
+  ): void {
     const pending = this.turnInterruption.kind === "pending" ? this.turnInterruption : null;
     if (!pending) return;
     if (nowMs - pending.firstSpeechMs < this.deps.minInterruptionMs) return;
@@ -263,6 +280,7 @@ export class TurnArbiter {
       this.suppress(pending, "interrupt.suppressed_backchannel", sustainedMs);
       return;
     }
+    this.cancelProviderTimer();
     this.turnInterruption = { kind: "idle" };
     gate.resetBargeInWindow();
     this.ducked = false;
@@ -285,9 +303,8 @@ export class TurnArbiter {
       Route.Background,
       make.metric(pending.interruptedContextId, "interrupt.latency_ms", String(sustainedMs)),
     );
-    this.decideInterrupt(pending.interruptedContextId);
-    this.latestInterimText = "";
-    this.latestInterimConfidence = null;
+    interrupt(pending.interruptedContextId);
+    this.resetInterimEvidence();
   }
 
   private decideInterrupt(interruptedContextId: string): void {
@@ -303,6 +320,7 @@ export class TurnArbiter {
     metricName: string,
     durationMs: number,
   ): void {
+    this.cancelProviderTimer();
     if (metricName === "interrupt.suppressed_non_primary") {
       this.deps.primarySpeakerGate.beginBargeInWindow();
       this.turnInterruption = { ...pending };
@@ -318,7 +336,6 @@ export class TurnArbiter {
       Route.Background,
       make.metric(pending.interruptedContextId, metricName, String(durationMs)),
     );
-    this.latestInterimText = "";
-    this.latestInterimConfidence = null;
+    this.resetInterimEvidence();
   }
 }

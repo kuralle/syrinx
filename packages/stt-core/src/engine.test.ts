@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import { Route } from "@kuralle-syrinx/core";
 import type { SocketData } from "@kuralle-syrinx/ws";
@@ -123,6 +121,7 @@ function harness(
     emitEosOnFinal?: boolean;
     protocol?: FakeProtocol;
     sampleRateHz?: number;
+    ensureReady?: () => Promise<void>;
   } = {},
 ) {
   const sent: SocketData[] = [];
@@ -131,7 +130,7 @@ function harness(
   let resetCount = 0;
   const protocol = opts.protocol ?? new FakeProtocol();
   const transport: Transport = {
-    ensureReady: async () => {},
+    ensureReady: opts.ensureReady ?? (async () => {}),
     send: (frame) => {
       sent.push(frame);
     },
@@ -174,7 +173,28 @@ function harness(
     eosRetracted: () => byKind("eos.retracted"),
     speechStarted: () => byKind("vad.speech_started"),
     errors: () => byKind("stt.error"),
+    metrics: () => byKind("metric.conversation"),
   };
+}
+
+function frame(n: number): Uint8Array {
+  return new Uint8Array([n & 0xff, (n >> 8) & 0xff]);
+}
+
+function finalizeFrame(contextId: string): string {
+  return JSON.stringify({ op: "finalize", contextId });
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 describe("SttEngine", () => {
@@ -233,7 +253,6 @@ describe("SttEngine", () => {
       }),
       false,
     );
-    // Repeat the same cumulative duration — must not bill again.
     h.engine.onMessage(
       JSON.stringify({
         t: "final",
@@ -266,7 +285,6 @@ describe("SttEngine", () => {
 
   it("bills by sent PCM bytes when final has no audioSeconds", async () => {
     const h = harness({ emitEosOnFinal: false, sampleRateHz: 16000 });
-    // 640 bytes pcm_s16le @ 16kHz = 0.02 s
     await h.engine.onAudio(new Uint8Array(640), "ctx-bytes");
     h.engine.onMessage(
       JSON.stringify({ t: "final", text: "hello", contextId: "ctx-bytes" }),
@@ -296,7 +314,6 @@ describe("SttEngine", () => {
       }),
       false,
     );
-    // Same audio already billed via duration; no more bytes sent → no second usage.
     h.engine.onMessage(
       JSON.stringify({ t: "final", text: "no offset", contextId: "ctx-sync" }),
       false,
@@ -306,7 +323,6 @@ describe("SttEngine", () => {
       expect.objectContaining({ audioSeconds: 1.25, contextId: "ctx-sync" }),
     );
 
-    // New audio after the duration bill should bill only the delta via bytes.
     await h.engine.onAudio(new Uint8Array(320), "ctx-sync");
     h.engine.onMessage(
       JSON.stringify({ t: "final", text: "more", contextId: "ctx-sync" }),
@@ -378,14 +394,6 @@ describe("SttEngine", () => {
     ]);
   });
 
-  it("stt.finalize triggers encodeFinalize", async () => {
-    const h = harness();
-    await h.engine.onAudio(new Uint8Array(2), "ctx-fin");
-    await h.engine.onFinalize("ctx-fin");
-    expect(h.protocol.finalized).toEqual(["ctx-fin"]);
-    expect(h.sent).toContainEqual(JSON.stringify({ op: "finalize", contextId: "ctx-fin" }));
-  });
-
   it("emitEosOnFinal gates eos.turn_complete", async () => {
     const gated = harness({ emitEosOnFinal: false });
     gated.engine.onMessage(
@@ -418,7 +426,6 @@ describe("SttEngine", () => {
       }),
     ]);
 
-    // speechFinal false must not emit eos even when emitEosOnFinal is true
     const partial = harness({ emitEosOnFinal: true });
     partial.engine.onMessage(
       JSON.stringify({
@@ -430,21 +437,6 @@ describe("SttEngine", () => {
       false,
     );
     expect(partial.eos()).toHaveLength(0);
-  });
-
-  it("buffers outbound audio until the protocol is ready, then flushes it in order", async () => {
-    const protocol = new FakeProtocol();
-    protocol.ready = false;
-    const h = harness({ protocol });
-    // Pre-handshake audio is BUFFERED (accepted), not dropped, and not sent yet.
-    const ok = await h.engine.onAudio(new Uint8Array(8), "ctx-wait");
-    expect(ok).toBe(true);
-    expect(h.sent).toHaveLength(0);
-    // Once ready, the next audio flushes the buffered frame first, then sends the current one.
-    protocol.ready = true;
-    const ok2 = await h.engine.onAudio(new Uint8Array(8), "ctx-wait");
-    expect(ok2).toBe(true);
-    expect(h.sent).toHaveLength(2);
   });
 
   it("maps decode errors to stt.error", () => {
@@ -460,23 +452,17 @@ describe("SttEngine", () => {
 
   it("retires billing on turn completion/interrupt, not on turn.change (bills the finalize tail after rotation)", async () => {
     const h = harness({ emitEosOnFinal: false, sampleRateHz: 16000 });
-    // Smart-turn path: ctx-a streams audio, then the turn rotates BEFORE ctx-a's finalize tail
-    // arrives. turn.change must NOT drop ctx-a's unbilled bytes.
-    await h.engine.onAudio(new Uint8Array(640), "ctx-a"); // 0.02s @ 16kHz PCM16 mono
+    await h.engine.onAudio(new Uint8Array(640), "ctx-a");
     h.engine.onTurnChange("ctx-b");
-    // The late (from_finalize) final for ctx-a must still bill its trailing audio.
     h.engine.onMessage(JSON.stringify({ t: "final", text: "a tail", contextId: "ctx-a" }), false);
     expect(h.usage()).toEqual([expect.objectContaining({ contextId: "ctx-a", audioSeconds: 0.02 })]);
-    // ctx-b received no audio of its own — no cross-context leak.
     h.engine.onMessage(JSON.stringify({ t: "final", text: "b", contextId: "ctx-b" }), false);
     expect(h.usage()).toHaveLength(1);
 
-    // A speech-final result retires that context's billing.
-    await h.engine.onAudio(new Uint8Array(320), "ctx-c"); // 0.01s
+    await h.engine.onAudio(new Uint8Array(320), "ctx-c");
     h.engine.onMessage(JSON.stringify({ t: "final", text: "c", contextId: "ctx-c", speechFinal: true }), false);
     expect(h.usage()).toHaveLength(2);
 
-    // Interrupt (barge-in) abandons the current turn's billing.
     await h.engine.onAudio(new Uint8Array(320), "ctx-d");
     h.engine.onInterrupt();
     h.engine.onMessage(JSON.stringify({ t: "final", text: "gone", contextId: "ctx-d" }), false);
@@ -486,7 +472,6 @@ describe("SttEngine", () => {
   it("maps turn_complete to eos.turn_complete without stt.result or usage", async () => {
     const h = harness({ emitEosOnFinal: true, sampleRateHz: 16000 });
     await h.engine.onAudio(new Uint8Array(640), "ctx-tc");
-    // Prior segment final bills usage once.
     h.engine.onMessage(
       JSON.stringify({ t: "final", text: "seg", contextId: "ctx-tc" }),
       false,
@@ -545,6 +530,97 @@ describe("SttEngine", () => {
     expect(h.protocol.finalized).toEqual(["ctx-ofs"]);
     expect(h.protocol.finalizeSent).toEqual(["ctx-ofs"]);
     expect(h.sent).toContainEqual(JSON.stringify({ op: "finalize", contextId: "ctx-ofs" }));
+  });
+
+  it("sends audio accepted before a finalize ahead of it when the transport becomes ready late", async () => {
+    const gate = deferred();
+    let calls = 0;
+    const h = harness({
+      ensureReady: () => {
+        calls += 1;
+        return calls === 1 ? gate.promise : Promise.resolve();
+      },
+    });
+    const audio = [h.engine.onAudio(frame(1), "ctx-order"), h.engine.onAudio(frame(2), "ctx-order")];
+    const finalize = h.engine.onFinalize("ctx-order");
+    await settle();
+    expect(h.sent).toHaveLength(0);
+
+    gate.resolve();
+    await Promise.all([...audio, finalize]);
+
+    expect(h.sent).toEqual([frame(1), frame(2), finalizeFrame("ctx-order")]);
+  });
+
+  it("holds a finalize until pre-handshake audio drains, preserving the accepted order", async () => {
+    const protocol = new FakeProtocol();
+    protocol.ready = false;
+    const h = harness({ protocol });
+    await h.engine.onAudio(frame(1), "ctx-pre");
+    await h.engine.onFinalize("ctx-pre");
+    await h.engine.onAudio(frame(2), "ctx-pre");
+    expect(h.sent).toHaveLength(0);
+
+    protocol.ready = true;
+    h.engine.onMessage(JSON.stringify({ t: "handshake" }), false);
+
+    expect(h.sent).toEqual([frame(1), finalizeFrame("ctx-pre"), frame(2)]);
+    expect(protocol.finalizeSent).toEqual(["ctx-pre"]);
+  });
+
+  it("drops the oldest pre-handshake frame on overflow and reports it", async () => {
+    const protocol = new FakeProtocol();
+    protocol.ready = false;
+    const h = harness({ protocol });
+    for (let i = 0; i < 257; i += 1) {
+      await h.engine.onAudio(frame(i), "ctx-flood");
+    }
+    expect(h.metrics()).toEqual([
+      expect.objectContaining({ name: "stt.pending_audio_dropped", value: "1", contextId: "ctx-flood" }),
+    ]);
+
+    protocol.ready = true;
+    h.engine.onMessage(JSON.stringify({ t: "handshake" }), false);
+
+    expect(h.sent).toHaveLength(256);
+    expect(h.sent[0]).toEqual(frame(1));
+    expect(h.sent.at(-1)).toEqual(frame(256));
+  });
+
+  it("keeps audio queued across a failed readiness wait and delivers it on recovery", async () => {
+    let failing = true;
+    const h = harness({
+      ensureReady: () => (failing ? Promise.reject(new Error("WebSocket connect timeout")) : Promise.resolve()),
+    });
+    expect(await h.engine.onAudio(frame(1), "ctx-retry")).toBe(false);
+    expect(h.errors()).toHaveLength(1);
+
+    failing = false;
+    expect(await h.engine.onAudio(frame(2), "ctx-retry")).toBe(true);
+
+    expect(h.sent).toEqual([frame(1), frame(2)]);
+  });
+
+  it("close sends audio still waiting on readiness before the close frame", async () => {
+    const gate = deferred();
+    const h = harness({ ensureReady: () => gate.promise });
+    void h.engine.onAudio(frame(7), "ctx-close");
+    const closing = h.engine.close();
+    await settle();
+    gate.resolve();
+    await closing;
+
+    expect(h.sent).toEqual([frame(7), JSON.stringify({ op: "close" })]);
+  });
+
+  it("marks only speech-final results as turn-final", () => {
+    const h = harness({ emitEosOnFinal: false });
+    h.engine.onMessage(JSON.stringify({ t: "final", text: "segment", contextId: "c" }), false);
+    h.engine.onMessage(
+      JSON.stringify({ t: "final", text: "done", contextId: "c", speechFinal: true }),
+      false,
+    );
+    expect(h.results().map((r) => r["isTurnFinal"])).toEqual([false, true]);
   });
 
   it("onFinalize does not call onFinalizeSent when transport is not ready", async () => {

@@ -1,11 +1,5 @@
-// SPDX-License-Identifier: MIT
-//
-// The streaming-STT deep module. Owns the lifecycle adapters used to re-implement:
-// context tracking, outbound audio send + finalize, transcript funnel (interim/final),
-// usage delta-billing at finals, and optional eos.turn_complete. Socket-free: depends
-// only on injected ports so the funnel is unit-testable without a real WebSocket.
-
 import {
+  RingBuffer,
   Route,
   assertAudioPayload,
   categorizeSttError,
@@ -24,11 +18,8 @@ export interface SttEngineDeps {
   readonly transport: Transport;
   readonly sink: PacketSink;
   readonly provider: { readonly name: string; readonly model: string; readonly region?: string };
-  /** When true, emit `eos.turn_complete` for finals with `speechFinal: true`. */
   readonly emitEosOnFinal: boolean;
-  /** Default language stamped on `stt.result` when the event omits one. */
   readonly language: string;
-  /** When set, outbound audio is validated with `assertAudioPayload` before send. */
   readonly format?: AudioFormat;
   readonly now?: () => number;
 }
@@ -48,19 +39,31 @@ export function createSttEngine(deps: SttEngineDeps): SttEngine {
   return new SttEngineImpl(deps);
 }
 
-/** Cap the pre-handshake audio buffer so a never-ready session cannot grow it unbounded. */
 const MAX_PENDING_AUDIO_FRAMES = 256;
+const CLOSE_DRAIN_TIMEOUT_MS = 1_000;
+
+interface PendingAudioFrame {
+  readonly seq: number;
+  readonly contextId: string;
+  readonly audio: Uint8Array;
+}
+
+interface PendingFinalize {
+  readonly contextId: string;
+  readonly throughSeq: number;
+}
 
 class SttEngineImpl implements SttEngine {
   private contextId = "";
-  /** Cumulative billed audio-seconds per context (provider duration is often cumulative). */
   private readonly billedDurationByContextId = new Map<string, number>();
-  /** Sent PCM byte totals per context (for providers without a duration signal). */
   private readonly sentBytesByContextId = new Map<string, number>();
-  /** Already-billed PCM byte totals per context (kept in sync with duration billing). */
   private readonly billedBytesByContextId = new Map<string, number>();
-  /** Audio that arrived before the provider handshake (isReady()) — flushed on the ready transition. */
-  private readonly pendingAudio: Uint8Array[] = [];
+  private readonly pendingAudio = new RingBuffer<PendingAudioFrame>(MAX_PENDING_AUDIO_FRAMES);
+  private readonly pendingFinalizes = new RingBuffer<PendingFinalize>(Infinity);
+  private opQueue: Promise<void> = Promise.resolve();
+  private queuedDrain: Promise<void> | null = null;
+  private acceptedAudioSeq = 0;
+  private closed = false;
   private readonly now: () => number;
 
   constructor(private readonly deps: SttEngineDeps) {
@@ -77,55 +80,87 @@ class SttEngineImpl implements SttEngine {
     return this.contextId;
   }
 
-  async onAudio(audio: Uint8Array, contextId?: string): Promise<boolean> {
+  onAudio(audio: Uint8Array, contextId?: string): Promise<boolean> {
     if (contextId) this.contextId = contextId;
-    if (audio.byteLength === 0) return true;
+    if (audio.byteLength === 0) return Promise.resolve(true);
     try {
       if (this.deps.format) assertAudioPayload(this.deps.format, audio);
-      await this.deps.transport.ensureReady();
-      // Buffer (don't drop) audio that races ahead of the provider handshake (e.g. Grok's
-      // transcript.created); the pending frames flush on the isReady() transition in onMessage.
-      // Prevents losing the start of speech and the pre-handshake send/receive race.
-      if (this.deps.protocol.isReady && !this.deps.protocol.isReady()) {
-        this.pendingAudio.push(audio);
-        if (this.pendingAudio.length > MAX_PENDING_AUDIO_FRAMES) this.pendingAudio.shift();
-        this.recordSentBytes(this.contextId, audio.byteLength);
-        return true;
-      }
-      this.flushPendingAudioIfReady(); // drain anything buffered before the handshake, in order
-      this.sendEncodedAudio(audio);
-      this.recordSentBytes(this.contextId, audio.byteLength);
-      return true;
     } catch (err) {
-      this.emitError(this.contextId, err instanceof Error ? err : new Error(String(err)));
-      return false;
+      this.emitError(this.contextId, toError(err));
+      return Promise.resolve(false);
+    }
+    this.acceptedAudioSeq += 1;
+    const evicted = this.pendingAudio.push({ seq: this.acceptedAudioSeq, contextId: this.contextId, audio });
+    if (evicted) this.emitPendingAudioDropped(evicted.contextId);
+    return this.scheduleDrain().then(
+      () => true,
+      () => false,
+    );
+  }
+
+  onFinalize(contextId?: string): Promise<void> {
+    this.pendingFinalizes.push({ contextId: contextId ?? this.contextId, throughSeq: this.acceptedAudioSeq });
+    return this.scheduleDrain().catch(() => undefined);
+  }
+
+  private scheduleDrain(): Promise<void> {
+    if (this.queuedDrain) return this.queuedDrain;
+    const drain = this.opQueue.then(async () => {
+      this.queuedDrain = null;
+      try {
+        await this.deps.transport.ensureReady();
+        this.flushPending();
+      } catch (err) {
+        this.emitError(this.contextId, toError(err));
+        throw err;
+      }
+    });
+    this.queuedDrain = drain;
+    this.opQueue = drain.catch(() => undefined);
+    return drain;
+  }
+
+  private flushPending(): void {
+    if (this.closed) return;
+    const protocolReady = !this.deps.protocol.isReady || this.deps.protocol.isReady();
+    for (;;) {
+      const frame = this.pendingAudio.peek();
+      const finalize = this.pendingFinalizes.peek();
+      if (finalize && (!frame || frame.seq > finalize.throughSeq)) {
+        this.sendFinalize(finalize.contextId);
+        this.pendingFinalizes.shift();
+        continue;
+      }
+      if (!frame || !protocolReady) return;
+      for (const data of this.encodeAudioOrDiscard(frame.audio)) this.deps.transport.send(data);
+      this.pendingAudio.shift();
+      this.recordSentBytes(frame.contextId, frame.audio.byteLength);
     }
   }
 
-  async onFinalize(contextId?: string): Promise<void> {
-    const ctx = contextId ?? this.contextId;
-    try {
-      await this.deps.transport.ensureReady();
-      if (this.deps.transport.isReady === false) return;
-      for (const frame of this.deps.protocol.encodeFinalize(ctx)) {
-        this.deps.transport.send(frame);
-      }
-      this.deps.protocol.onFinalizeSent?.(ctx);
-    } catch (err) {
-      this.emitError(ctx, err instanceof Error ? err : new Error(String(err)));
+  private sendFinalize(contextId: string): void {
+    if (this.deps.transport.isReady === false) return;
+    for (const frame of this.deps.protocol.encodeFinalize(contextId)) {
+      this.deps.transport.send(frame);
     }
+    this.deps.protocol.onFinalizeSent?.(contextId);
+  }
+
+  private emitPendingAudioDropped(contextId: string): void {
+    this.deps.sink.push(Route.Background, {
+      kind: "metric.conversation",
+      contextId,
+      timestampMs: this.now(),
+      name: "stt.pending_audio_dropped",
+      value: "1",
+    });
   }
 
   onTurnChange(nextContextId: string): void {
-    // Do NOT retire the prior context's billing here: a provider's finalize tail (e.g. nova's
-    // `from_finalize` final under smart-turn) can arrive AFTER turn.change rotates the context.
-    // Clearing on rotation would bill that trailing audio against a wiped counter (0s = under-bill).
-    // Billing is retired on true turn completion instead (speechFinal final / turn_complete / interrupt).
     this.contextId = nextContextId;
   }
 
   onInterrupt(): void {
-    // Barge-in abandons the current turn — retire its billing (no trailing final will be billed).
     if (this.contextId) this.clearContextBilling(this.contextId);
     this.contextId = "";
   }
@@ -135,27 +170,24 @@ class SttEngineImpl implements SttEngine {
     try {
       events = this.deps.protocol.decode(data, isBinary);
     } catch (err) {
-      this.emitError(this.contextId, err instanceof Error ? err : new Error(String(err)));
+      this.emitError(this.contextId, toError(err));
       return;
     }
     for (const event of events) this.dispatch(event);
-    this.flushPendingAudioIfReady();
-  }
-
-  private flushPendingAudioIfReady(): void {
-    if (this.pendingAudio.length === 0) return;
-    if (this.deps.protocol.isReady && !this.deps.protocol.isReady()) return;
-    const frames = this.pendingAudio.splice(0);
     try {
-      for (const audio of frames) this.sendEncodedAudio(audio);
+      this.flushPending();
     } catch (err) {
-      this.emitError(this.contextId, err instanceof Error ? err : new Error(String(err)));
+      this.emitError(this.contextId, toError(err));
     }
   }
 
-  private sendEncodedAudio(audio: Uint8Array): void {
-    const frames = this.deps.protocol.encodeAudio?.(audio) ?? [audio];
-    for (const frame of frames) this.deps.transport.send(frame);
+  private encodeAudioOrDiscard(audio: Uint8Array): readonly SocketData[] {
+    try {
+      return this.deps.protocol.encodeAudio?.(audio) ?? [audio];
+    } catch (err) {
+      this.pendingAudio.shift();
+      throw err;
+    }
   }
 
   private recordSentBytes(contextId: string, byteLength: number): void {
@@ -175,22 +207,32 @@ class SttEngineImpl implements SttEngine {
   }
 
   async close(): Promise<void> {
+    await this.drainBeforeClose();
+    this.closed = true;
     this.billedDurationByContextId.clear();
     this.sentBytesByContextId.clear();
     this.billedBytesByContextId.clear();
-    this.pendingAudio.length = 0;
-    try {
-      const frames = this.deps.protocol.encodeClose?.() ?? [];
-      if (frames.length > 0) {
-        await this.deps.transport.ensureReady();
-        if (this.deps.transport.isReady !== false) {
-          for (const frame of frames) this.deps.transport.send(frame);
-        }
-      }
-    } catch {
-      // Best-effort session shutdown.
-    }
+    this.pendingAudio.clear();
+    this.pendingFinalizes.clear();
+    await this.sendCloseFrames().catch(() => undefined);
     await this.deps.transport.close();
+  }
+
+  private async sendCloseFrames(): Promise<void> {
+    const frames = this.deps.protocol.encodeClose?.() ?? [];
+    if (frames.length === 0) return;
+    await this.deps.transport.ensureReady();
+    if (this.deps.transport.isReady === false) return;
+    for (const frame of frames) this.deps.transport.send(frame);
+  }
+
+  private async drainBeforeClose(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, CLOSE_DRAIN_TIMEOUT_MS);
+    });
+    await Promise.race([this.opQueue, deadline]);
+    clearTimeout(timer);
   }
 
   private dispatch(event: SttEvent): void {
@@ -224,7 +266,6 @@ class SttEngineImpl implements SttEngine {
     }
   }
 
-  /** Eos-only: result + usage already emitted on per-segment `final` events. */
   private handleTurnComplete(event: Extract<SttEvent, { type: "turn_complete" }>): void {
     const text = event.text.trim();
     if (!text) return;
@@ -238,7 +279,6 @@ class SttEngineImpl implements SttEngine {
       endpointingOwner: "provider_stt",
       endpointingReason: "end_of_speech",
     });
-    // Turn committed (per-segment results already billed) — retire billing.
     this.clearContextBilling(contextId);
   }
 
@@ -317,9 +357,9 @@ class SttEngineImpl implements SttEngine {
       confidence: event.confidence ?? 0,
       language: event.language ?? this.deps.language,
       provider: event.provider ? { ...providerBase, ...event.provider } : providerBase,
+      isTurnFinal: Boolean(event.speechFinal),
     };
     this.deps.sink.push(Route.Main, packet);
-    // Bill at the final-result funnel so usage fires under smart-turn endpointing too.
     this.emitSttUsage(contextId, event.audioSeconds);
     if (event.speechFinal) {
       if (this.deps.emitEosOnFinal) {
@@ -333,23 +373,16 @@ class SttEngineImpl implements SttEngine {
           endpointingReason: "end_of_speech",
         });
       }
-      // Turn completed via a speech-final result (usage already billed above) — retire billing.
       this.clearContextBilling(contextId);
     }
   }
 
-  /**
-   * Prefer provider duration when present (Grok duration / Google resultEndOffset); otherwise
-   * bill unbilled PCM bytes as audio-seconds. Duration path also advances the byte marker so a
-   * later no-duration final cannot double-bill the same audio.
-   */
   private emitSttUsage(contextId: string, duration: number | undefined): void {
     if (typeof duration === "number" && Number.isFinite(duration) && duration > 0) {
       const billed = this.billedDurationByContextId.get(contextId) ?? 0;
       const audioSeconds = duration - billed;
       if (audioSeconds <= 0) return;
       this.billedDurationByContextId.set(contextId, duration);
-      // Keep byte marker in sync so a later final without offset does not double-bill.
       this.billedBytesByContextId.set(contextId, this.sentBytesByContextId.get(contextId) ?? 0);
       this.deps.sink.push(Route.Background, {
         kind: "usage.recorded",
@@ -395,4 +428,8 @@ class SttEngineImpl implements SttEngine {
     };
     this.deps.sink.push(Route.Critical, packet);
   }
+}
+
+function toError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(String(err));
 }

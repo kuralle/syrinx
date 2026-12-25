@@ -1,10 +1,8 @@
-// SPDX-License-Identifier: MIT
-
 import { Route, type PipelineBus } from "./pipeline-bus.js";
 import type { SttResultPacket } from "./packets.js";
 import { ErrorCategory, SessionState } from "./packets.js";
 import type { VoicePlugin } from "./plugin-contract.js";
-import { TimerScheduler, type Scheduler } from "./scheduler.js";
+import { DeadlineTimer, TimerScheduler, type Scheduler } from "./scheduler.js";
 import { TtsPlayoutClock } from "./tts-playout-clock.js";
 import * as make from "./packet-factories.js";
 
@@ -75,24 +73,32 @@ export interface VoiceSessionWatchdogsDeps {
   readonly isGenerationInterrupted: (contextId: string) => boolean;
   readonly onVaqiMissedResponseFired: (contextId: string) => void;
   readonly scheduler?: Scheduler;
+  readonly now?: () => number;
 }
 
 export class VoiceSessionWatchdogs {
   private readonly scheduler: Scheduler;
-  private sttForceFinalizeScheduled = false;
+  private readonly sttForceFinalize: DeadlineTimer;
+  private readonly ttsStall: DeadlineTimer;
+  private readonly inputCadence: DeadlineTimer;
   private pendingSttContextId = "";
-  /** Contexts whose STT the force-finalize watchdog has already fired on this turn. */
   private readonly forceFinalizedContexts = new Set<string>();
   private vaqiMissedResponseScheduled = false;
   private vaqiMissedResponseContextId = "";
   private vaqiMissedResponseStartMs = 0;
-  private ttsStallScheduled = false;
   private ttsStallContextId = "";
-  private inputCadenceScheduled = false;
   private inputCadenceContextId = "";
 
   constructor(private readonly deps: VoiceSessionWatchdogsDeps) {
     this.scheduler = deps.scheduler ?? new TimerScheduler();
+    const now = deps.now ?? (() => Date.now());
+    this.sttForceFinalize = new DeadlineTimer(this.scheduler, "voice.watchdog.stt_force_finalize", now, () =>
+      this.fireSttForceFinalize(),
+    );
+    this.ttsStall = new DeadlineTimer(this.scheduler, "voice.watchdog.tts_stall", now, () => this.fireTtsStall());
+    this.inputCadence = new DeadlineTimer(this.scheduler, "voice.watchdog.input_cadence", now, () =>
+      this.fireInputCadenceStall(),
+    );
   }
 
   dispose(): void {
@@ -108,26 +114,21 @@ export class VoiceSessionWatchdogs {
     if (this.deps.sttForceFinalizeTimeoutMs <= 0) return;
 
     this.pendingSttContextId = contextId;
-    this.clearSttForceFinalizeTimer(false);
-    this.sttForceFinalizeScheduled = true;
-    this.scheduler.schedule("voice.watchdog.stt_force_finalize", this.deps.sttForceFinalizeTimeoutMs, () => {
-      this.sttForceFinalizeScheduled = false;
-      this.forceFinalizedContexts.add(contextId);
-      // Broadcast the decision on the bus: the completing eos may come from the STT
-      // plugin (which cannot know the watchdog fired), so the metrics tracker reads
-      // this mark to label the turn rather than each emitter re-deriving it.
-      this.deps.bus.push(Route.Background, make.metric(contextId, "stt.force_finalized", "1"));
-      const plugin = findForceFinalizableSttPlugin(this.deps.plugins);
-      plugin?.forceFinalize(contextId);
-    });
+    this.sttForceFinalize.arm(this.deps.sttForceFinalizeTimeoutMs);
   }
 
-  /** True when the force-finalize watchdog has already fired for this context this turn. */
+  private fireSttForceFinalize(): void {
+    const contextId = this.pendingSttContextId;
+    this.forceFinalizedContexts.add(contextId);
+    this.deps.bus.push(Route.Background, make.metric(contextId, "stt.force_finalized", "1"));
+    const plugin = findForceFinalizableSttPlugin(this.deps.plugins);
+    plugin?.forceFinalize(contextId);
+  }
+
   wasForceFinalized(contextId: string): boolean {
     return this.forceFinalizedContexts.has(contextId);
   }
 
-  /** Retire the flag once the turn has completed (read by the emitter + metrics tracker). */
   clearForceFinalized(contextId: string): void {
     this.forceFinalizedContexts.delete(contextId);
   }
@@ -163,28 +164,27 @@ export class VoiceSessionWatchdogs {
 
   armTtsStallTimer(contextId: string): void {
     if (this.deps.ttsStallMs <= 0) return;
-    this.clearTtsStallTimer();
     this.ttsStallContextId = contextId;
-    this.ttsStallScheduled = true;
-    this.scheduler.schedule("voice.watchdog.tts_stall", this.deps.ttsStallMs, () => {
-      this.ttsStallScheduled = false;
-      const cid = this.ttsStallContextId;
-      this.ttsStallContextId = "";
-      if (this.deps.isGenerationInterrupted(cid)) return;
-      if (!this.deps.ttsPlayout.isActive(cid)) return;
-      this.deps.ttsPlayout.release(cid);
-      this.deps.bus.push(Route.Background, make.metric(cid, "tts.stall_detected", String(this.deps.ttsStallMs)));
-      this.deps.bus.push(
-        Route.Critical,
-        make.ttsError(
-          cid,
-          Date.now(),
-          new Error(`TTS output stalled: no audio or tts.end for ${String(this.deps.ttsStallMs)}ms`),
-          ErrorCategory.NetworkTimeout,
-          true,
-        ),
-      );
-    });
+    this.ttsStall.arm(this.deps.ttsStallMs);
+  }
+
+  private fireTtsStall(): void {
+    const cid = this.ttsStallContextId;
+    this.ttsStallContextId = "";
+    if (this.deps.isGenerationInterrupted(cid)) return;
+    if (!this.deps.ttsPlayout.isActive(cid)) return;
+    this.deps.ttsPlayout.release(cid);
+    this.deps.bus.push(Route.Background, make.metric(cid, "tts.stall_detected", String(this.deps.ttsStallMs)));
+    this.deps.bus.push(
+      Route.Critical,
+      make.ttsError(
+        cid,
+        Date.now(),
+        new Error(`TTS output stalled: no audio or tts.end for ${String(this.deps.ttsStallMs)}ms`),
+        ErrorCategory.NetworkTimeout,
+        true,
+      ),
+    );
   }
 
   clearTtsStallTimerFor(contextId: string): void {
@@ -195,48 +195,39 @@ export class VoiceSessionWatchdogs {
     if (this.deps.inputCadenceTimeoutMs <= 0) return;
     if (this.deps.getSessionState() !== SessionState.Ready) return;
 
-    this.clearInputCadenceWatchdog();
     this.inputCadenceContextId = contextId;
-    this.inputCadenceScheduled = true;
-    this.scheduler.schedule("voice.watchdog.input_cadence", this.deps.inputCadenceTimeoutMs, () => {
-      this.inputCadenceScheduled = false;
-      const cid = this.inputCadenceContextId;
-      if (this.deps.getSessionState() !== SessionState.Ready) return;
+    this.inputCadence.arm(this.deps.inputCadenceTimeoutMs);
+  }
 
-      this.deps.bus.push(
-        Route.Background,
-        make.metric(cid, "input.cadence_stall_ms", String(this.deps.inputCadenceTimeoutMs)),
-      );
-      this.deps.bus.push(Route.Critical, {
-        kind: "pipeline.error",
-        contextId: cid,
-        timestampMs: Date.now(),
-        component: "pipeline",
-        category: ErrorCategory.NetworkTimeout,
-        cause: new Error("inbound audio stalled"),
-        isRecoverable: true,
-      });
+  private fireInputCadenceStall(): void {
+    const cid = this.inputCadenceContextId;
+    if (this.deps.getSessionState() !== SessionState.Ready) return;
 
-      this.scheduleInputCadenceWatchdog(cid);
+    this.deps.bus.push(
+      Route.Background,
+      make.metric(cid, "input.cadence_stall_ms", String(this.deps.inputCadenceTimeoutMs)),
+    );
+    this.deps.bus.push(Route.Critical, {
+      kind: "pipeline.error",
+      contextId: cid,
+      timestampMs: Date.now(),
+      component: "pipeline",
+      category: ErrorCategory.NetworkTimeout,
+      cause: new Error("inbound audio stalled"),
+      isRecoverable: true,
     });
+
+    this.scheduleInputCadenceWatchdog(cid);
   }
 
   clearInputCadenceWatchdog(): void {
-    if (this.inputCadenceScheduled) {
-      this.scheduler.cancel("voice.watchdog.input_cadence");
-      this.inputCadenceScheduled = false;
-    }
+    this.inputCadence.clear();
     this.inputCadenceContextId = "";
   }
 
-  private clearSttForceFinalizeTimer(clearContext = true): void {
-    if (this.sttForceFinalizeScheduled) {
-      this.scheduler.cancel("voice.watchdog.stt_force_finalize");
-      this.sttForceFinalizeScheduled = false;
-    }
-    if (clearContext) {
-      this.pendingSttContextId = "";
-    }
+  private clearSttForceFinalizeTimer(): void {
+    this.sttForceFinalize.clear();
+    this.pendingSttContextId = "";
   }
 
   private clearVaqiMissedResponseTimer(): void {
@@ -249,10 +240,7 @@ export class VoiceSessionWatchdogs {
   }
 
   private clearTtsStallTimer(): void {
-    if (this.ttsStallScheduled) {
-      this.scheduler.cancel("voice.watchdog.tts_stall");
-      this.ttsStallScheduled = false;
-    }
+    this.ttsStall.clear();
     this.ttsStallContextId = "";
   }
 }

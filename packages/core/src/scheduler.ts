@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 export type ScheduledCallback = () => void | Promise<void>;
 
 export interface Scheduler {
@@ -24,5 +22,44 @@ export class TimerScheduler implements Scheduler {
     if (!timer) return;
     clearTimeout(timer);
     this.timers.delete(key);
+  }
+}
+
+export class DeadlineTimer {
+  private deadlineMs = 0;
+  private wakeAtMs: number | null = null;
+
+  constructor(
+    private readonly scheduler: Scheduler,
+    private readonly key: string,
+    private readonly now: () => number,
+    private readonly onExpire: () => void,
+  ) {}
+
+  arm(delayMs: number): void {
+    const nowMs = this.now();
+    this.deadlineMs = nowMs + delayMs;
+    if (this.wakeAtMs !== null && this.wakeAtMs <= this.deadlineMs) return;
+    this.wake(nowMs, delayMs);
+  }
+
+  clear(): void {
+    if (this.wakeAtMs === null) return;
+    this.scheduler.cancel(this.key);
+    this.wakeAtMs = null;
+  }
+
+  private wake(nowMs: number, delayMs: number): void {
+    const wakeAtMs = nowMs + delayMs;
+    this.wakeAtMs = wakeAtMs;
+    this.scheduler.schedule(this.key, delayMs, () => {
+      this.wakeAtMs = null;
+      const current = Math.max(this.now(), wakeAtMs);
+      if (current < this.deadlineMs) {
+        this.wake(current, this.deadlineMs - current);
+        return;
+      }
+      this.onExpire();
+    });
   }
 }

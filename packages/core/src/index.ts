@@ -1,10 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Public API
-//
-// Everything a consumer needs to build voice agents with the new kernel.
-
-// Core types
 export {
   type AudioFormat,
   type VoicePacket,
@@ -16,9 +9,12 @@ export {
   type InitStepCompletedPacket,
   type InitializationFailedPacket,
   type InitializationCompletedPacket,
+  type PacketKindMap,
+  type PacketByKind,
 } from "./packets.js";
 
-// Pipeline packets — input
+export { RingBuffer } from "./ring-buffer.js";
+
 export {
   type UserAudioReceivedPacket,
   type UserTextReceivedPacket,
@@ -44,7 +40,6 @@ export {
   type UserInputPacket,
 } from "./packets.js";
 
-// Pipeline packets — interruption
 export {
   type InterruptionDetectedPacket,
   type InterruptTtsPacket,
@@ -53,7 +48,6 @@ export {
   type TurnChangePacket,
 } from "./packets.js";
 
-// Telephony control packets (DTMF / transfer)
 export {
   type DtmfDigit,
   type DtmfReceivedPacket,
@@ -63,7 +57,6 @@ export {
 } from "./packets.js";
 export { parseDtmfDigit, dtmfReceived, dtmfSend, callTransfer } from "./packet-factories.js";
 
-// Pipeline packets — LLM
 export {
   type LlmDeltaPacket,
   type LlmResponseDonePacket,
@@ -74,13 +67,11 @@ export {
   type LlmPacket,
 } from "./packets.js";
 
-// Pipeline packets — reasoning (suspend/resume)
 export {
   type ReasoningSuspendedPacket,
   type ReasoningResumePacket,
 } from "./packets.js";
 
-// Pipeline packets — delegate (Responder-Thinker) observability
 export {
   type DelegateQueryPacket,
   type DelegateResultPacket,
@@ -88,13 +79,11 @@ export {
   type RealtimeResumptionHandlePacket,
 } from "./packets.js";
 
-// Durable reasoner session state (G4)
 export {
   InMemoryReasonerSessionStore,
   type ReasonerSessionStore,
 } from "./reasoner-session-store.js";
 
-// Incremental-Unit ledger (IU substrate — dormant until C2)
 export {
   type IuState,
   type IncrementalUnitId,
@@ -117,7 +106,6 @@ export {
   formatTranscriptIuId,
 } from "./transcript-views.js";
 
-// Pipeline packets — TTS
 export {
   type TextToSpeechTextPacket,
   type TextToSpeechDonePacket,
@@ -130,7 +118,6 @@ export {
   type TtsErrorPacket,
 } from "./packets.js";
 
-// Pipeline packets — behavior
 export {
   type RecordAssistantAudioDataPacket,
   type RecordAssistantAudioPacket,
@@ -142,13 +129,11 @@ export {
   type DisconnectRequestedPacket,
 } from "./packets.js";
 
-// Pipeline packets — mode
 export {
   type ModeSwitchRequestedPacket,
   type ModeSwitchCompletedPacket,
 } from "./packets.js";
 
-// Pipeline packets — persistence
 export {
   type MessageCreatePacket,
   type ConversationMetricPacket,
@@ -164,7 +149,6 @@ export {
   type HistoryCompactionPacket,
 } from "./packets.js";
 
-// Metering: price catalog + spend-cap guard (standalone; session wires later)
 export {
   type SttPrice,
   type LlmPrice,
@@ -180,7 +164,6 @@ export {
   type SpendCapCheck,
 } from "./spend-cap.js";
 
-// Observability backbone (VE-07)
 export {
   monotonicNowMs,
   type MetricTags,
@@ -202,7 +185,6 @@ export {
   type ObservabilityDims,
 } from "./observability-observer.js";
 
-// PipelineBus
 export {
   PipelineBusImpl,
   SLOW_HANDLER_WARN_MS,
@@ -212,12 +194,11 @@ export {
   type PipelineBusConfig,
   type PacketHandler,
   type DispatchMode,
+  type SyncHandlerResult,
 } from "./pipeline-bus.js";
 
-// Init chain
 export { runInitChain, runFinalizeChain, type InitStep, InitializationError } from "./init-chain.js";
 
-// Plugin contract
 export {
   type VoicePlugin,
   type PluginConfig,
@@ -229,28 +210,20 @@ export {
   optionalStringConfig,
 } from "./plugin-contract.js";
 
-// Error handler
 export { categorizeSttError, categorizeTtsError, categorizeLlmError, isRecoverable, isFatalError } from "./error-handler.js";
 
-// Retry helpers
 export { DEFAULT_RETRY_CONFIG, VOICE_PROVIDER_RETRY_CONFIG, VOICE_PROVIDER_OUTAGE_RETRY_CONFIG, readRetryConfig, readProviderRetryConfig, retryDelayMs, waitForRetryDelay, type RetryConfig } from "./retry.js";
 
-// Provider fallback/degradation
 export { ProviderFallback, type FallbackProvider, type ProviderFallbackOptions } from "./provider-fallback.js";
 
-// Runtime scheduler seam
 export { TimerScheduler, type Scheduler, type ScheduledCallback } from "./scheduler.js";
 
-// Idle timeout
 export { IdleTimeoutManager, type IdleTimeoutConfig, DEFAULT_IDLE_TIMEOUT_CONFIG } from "./idle-timeout.js";
 
-// Mode switcher
 export { ModeSwitcher, type ModeSwitchHandlers } from "./mode-switcher.js";
 
-// Conversation events
 export { type ConversationEvent, createConversationEventStream } from "./conversation-event.js";
 
-// Websocket audio envelope
 export {
   SYRINX_AUDIO_ENVELOPE_NAME,
   SYRINX_AUDIO_ENVELOPE_MAGIC,
@@ -271,7 +244,6 @@ export {
   type LoudnessState,
 } from "./audio/index.js";
 
-// Interaction policy seam (IP-C1)
 export {
   type InteractionPolicy,
   type LifecycleInteractionPolicy,
@@ -292,7 +264,6 @@ export {
   type InteractionResumePacket,
 } from "./packets.js";
 
-// VoiceAgentSession
 export {
   VoiceAgentSession,
   type VoiceAgentSessionConfig,
@@ -301,7 +272,6 @@ export {
   type SessionStageUsage,
 } from "./voice-agent-session.js";
 
-// Primary-speaker barge-in gate (VE-02)
 export {
   PrimarySpeakerGate,
   extractSpeakerFingerprint,
@@ -318,7 +288,6 @@ export {
   ASSISTANT_ECHO_TONE_HZ,
 } from "./primary-speaker-fixtures.js";
 
-// Latency-hiding filler track (VE-03)
 export {
   LatencyFillerController,
   selectLatencyFillerConnective,
@@ -333,10 +302,8 @@ export {
   type LatencyFillerFixture,
 } from "./latency-filler-fixtures.js";
 
-// Voice text: markdown/formatting normalization + leaked-tool-call guard before TTS
 export { normalizeForSpeech, stripLeakedToolCalls } from "./voice-text.js";
 
-// Reasoner seam (RFC §4.2)
 export {
   type Reasoner,
   type ReasonerCapabilities,
@@ -348,8 +315,6 @@ export {
   type ReasoningPart,
 } from "./reasoner.js";
 
-// HistoryCompactor seam — managed compaction transition (RFC: Continuous-interaction
-// architecture §2.4/§4 L3), replacing the bare trimHistory() slice() in the cascade bridge.
 export {
   type HistoryCompactor,
   SummarizingHistoryCompactor,
@@ -357,10 +322,8 @@ export {
   safeCompactionBoundary,
 } from "./history-compaction.js";
 
-// Hedged reasoner (Lever C — reasoner-latency RFC)
 export { HedgedReasoner, type HedgedReasonerOptions } from "./reasoner-hedge.js";
 
-// Routing reasoner (Lever B — reasoner-latency RFC)
 export {
   RoutingReasoner,
   type RoutingReasonerOptions,

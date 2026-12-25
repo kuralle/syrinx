@@ -1,39 +1,18 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Init Chain
-//
-// Serial initialization of pipeline components with ordered teardown on failure.
-// Each step runs synchronously in order. On failure, already-initialized steps
-// are torn down in reverse order.
-
 import type { PipelineBus } from "./pipeline-bus.js";
 import { Route } from "./pipeline-bus.js";
 import type {
-  InitStage,
   InitStepCompletedPacket,
   InitializationFailedPacket,
   InitializationCompletedPacket,
 } from "./packets.js";
-import { ErrorCategory } from "./packets.js";
-
-// =============================================================================
-// Types
-// =============================================================================
+import { ErrorCategory, InitStage } from "./packets.js";
 
 export interface InitStep {
-  /** Human-readable name for logging and error messages. */
   readonly name: string;
-  /** Which initialization stage this step represents. */
   readonly stage: InitStage;
-  /** Run the initialization. Throws on failure. */
   run(): Promise<void>;
-  /** Clean up resources. Called during teardown (on failure) or finalize chain. */
   cleanup?(): Promise<void>;
 }
-
-// =============================================================================
-// Error
-// =============================================================================
 
 export class InitializationError extends Error {
   constructor(
@@ -46,69 +25,32 @@ export class InitializationError extends Error {
   }
 }
 
-// =============================================================================
-// Core
-// =============================================================================
-
-/**
- * Run a serial init chain. Each step runs in order. On failure:
- * 1. Emits InitializationFailedPacket through the bus.
- * 2. Tears down already-initialized steps in reverse order.
- * 3. Throws InitializationError.
- *
- * On success:
- * 1. Emits InitStepCompletedPacket for each step (with initMs).
- * 2. Emits InitializationCompletedPacket.
- */
 export async function runInitChain(
   bus: PipelineBus,
   steps: readonly InitStep[],
 ): Promise<void> {
-  const initialized: InitStep[] = [];
+  const initialized = new Set<InitStep>();
+  const groups = [
+    steps.filter((step) => step.stage !== InitStage.Behavior),
+    steps.filter((step) => step.stage === InitStage.Behavior),
+  ];
 
-  for (const step of steps) {
-    const startMs = performance.now();
-    try {
-      await step.run();
-      const initMs = performance.now() - startMs;
+  for (const group of groups) {
+    const results = await Promise.allSettled(
+      group.map(async (step) => {
+        await runStep(bus, step);
+        initialized.add(step);
+      }),
+    );
+    const failures = results.flatMap((result, index) =>
+      result.status === "rejected" ? [{ step: group[index]!, error: toError(result.reason) }] : [],
+    );
+    const first = failures[0];
+    if (!first) continue;
 
-      const completed: InitStepCompletedPacket = {
-        kind: "init.step_completed",
-        contextId: "",
-        timestampMs: Date.now(),
-        stage: step.stage,
-        component: step.name,
-        initMs,
-      };
-      bus.push(Route.Main, completed);
-      initialized.push(step);
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-
-      const failed: InitializationFailedPacket = {
-        kind: "init.failed",
-        contextId: "",
-        timestampMs: Date.now(),
-        stage: step.stage,
-        component: step.name,
-        category: ErrorCategory.InternalFault,
-        cause: error,
-        isRecoverable: false,
-      };
-      bus.push(Route.Main, failed);
-
-      // Reverse teardown of already-initialized steps
-      for (const done of [...initialized].reverse()) {
-        try {
-          await done.cleanup?.();
-        } catch (cleanupErr) {
-          // Log but don't throw — cleanup failures shouldn't mask the init error
-          // In production, this goes to the bus as a warning
-        }
-      }
-
-      throw new InitializationError(step.stage, step.name, error);
-    }
+    for (const { step, error } of failures) pushInitFailed(bus, step, error);
+    await tearDown(bus, steps.filter((step) => initialized.has(step)));
+    throw new InitializationError(first.step.stage, first.step.name, first.error);
   }
 
   const completed: InitializationCompletedPacket = {
@@ -119,11 +61,54 @@ export async function runInitChain(
   bus.push(Route.Main, completed);
 }
 
-/**
- * Run a reverse finalize chain. Steps are torn down in reverse order.
- * Errors during teardown are logged but do not stop the chain.
- * All steps get their cleanup called regardless of earlier failures.
- */
+async function runStep(bus: PipelineBus, step: InitStep): Promise<void> {
+  const startMs = performance.now();
+  await step.run();
+  const completed: InitStepCompletedPacket = {
+    kind: "init.step_completed",
+    contextId: "",
+    timestampMs: Date.now(),
+    stage: step.stage,
+    component: step.name,
+    initMs: performance.now() - startMs,
+  };
+  bus.push(Route.Main, completed);
+}
+
+function pushInitFailed(bus: PipelineBus, step: InitStep, error: Error): void {
+  const failed: InitializationFailedPacket = {
+    kind: "init.failed",
+    contextId: "",
+    timestampMs: Date.now(),
+    stage: step.stage,
+    component: step.name,
+    category: ErrorCategory.InternalFault,
+    cause: error,
+    isRecoverable: false,
+  };
+  bus.push(Route.Main, failed);
+}
+
+async function tearDown(bus: PipelineBus, initialized: readonly InitStep[]): Promise<void> {
+  for (const step of [...initialized].reverse()) {
+    try {
+      await step.cleanup?.();
+    } catch {
+      bus.push(Route.Background, {
+        kind: "metric.conversation",
+        contextId: "",
+        timestampMs: Date.now(),
+        name: "init.cleanup_failed",
+        value: step.name,
+      });
+    }
+  }
+}
+
+function toError(reason: unknown): Error {
+  return reason instanceof Error ? reason : new Error(String(reason));
+}
+
 export async function runFinalizeChain(
   steps: readonly InitStep[],
 ): Promise<void> {
@@ -131,7 +116,7 @@ export async function runFinalizeChain(
     try {
       await step.cleanup?.();
     } catch {
-      // Log but continue — finalize must complete
+      continue;
     }
   }
 }

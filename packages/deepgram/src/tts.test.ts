@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as voice from "@kuralle-syrinx/core";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -283,7 +281,6 @@ describe("DeepgramTTSPlugin", () => {
     bus.push(Route.Critical, { kind: "interrupt.tts", contextId: "turn-x", timestampMs: Date.now() });
     await waitForCondition(() => received.some((m) => m["type"] === "Clear"));
 
-    // Audio arriving after the interrupt for the cancelled turn must be dropped.
     socketRef!.send(Buffer.from([9, 9]), { binary: true });
     await new Promise((resolve) => setTimeout(resolve, 30));
 
@@ -316,22 +313,17 @@ describe("DeepgramTTSPlugin", () => {
 
     await plugin.initialize(bus, { api_key: "test-deepgram-key", endpoint_url: endpointUrl });
 
-    // Turn 1 speaks, user barges in -> Clear is sent and clearedPending arms.
     bus.push(Route.Main, { kind: "tts.text", contextId: "turn-1", timestampMs: Date.now(), text: "First turn." });
     await waitForCondition(() => received.some((m) => m["type"] === "Speak"));
     bus.push(Route.Critical, { kind: "interrupt.tts", contextId: "turn-1", timestampMs: Date.now() });
     await waitForCondition(() => received.some((m) => m["type"] === "Clear"));
 
-    // Turn 2 starts before Deepgram acks the Clear: currentContextId is now turn-2.
     bus.push(Route.Main, { kind: "tts.text", contextId: "turn-2", timestampMs: Date.now(), text: "Second turn." });
     await waitForCondition(() => received.filter((m) => m["type"] === "Speak").length >= 2);
 
-    // Trailing PCM from the interrupted turn arrives before "Cleared" — must be
-    // dropped, never attributed to turn-2.
     socketRef!.send(Buffer.from([9, 9]), { binary: true });
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // Deepgram acks the Clear; turn-2's real audio follows and must be emitted.
     socketRef!.send(JSON.stringify({ type: "Cleared" }));
     await new Promise((resolve) => setTimeout(resolve, 20));
     socketRef!.send(Buffer.from([2, 2]), { binary: true });
@@ -380,8 +372,6 @@ describe("DeepgramTTSPlugin", () => {
   it("realigns PCM split across binary frame boundaries", async () => {
     const socketFactory = makeDeepgramTtsFakeFactory((msg, socket) => {
       if (msg["type"] === "Speak") {
-        // Three bytes then one byte: the plugin must carry the odd byte over so
-        // every emitted chunk stays 16-bit aligned (no half-sample corruption).
         socket.receive(new Uint8Array([0x11, 0x22, 0x33]), true);
         socket.receive(new Uint8Array([0x44]), true);
       }
@@ -500,6 +490,65 @@ describe("DeepgramTTSPlugin", () => {
       }),
     );
     payloadSpy.mockRestore();
+
+    await plugin.close();
+    bus.stop();
+    await started;
+  });
+});
+
+describe("DeepgramTTSPlugin while the provider socket is reconnecting", () => {
+  class ReconnectingSocket extends FakeSocket {
+    private closeListener: ((code: number, reason: string) => void) | null = null;
+    override onClose(listener?: (code: number, reason: string) => void): void {
+      this.closeListener = listener ?? null;
+    }
+    drop(): void {
+      this.isOpen = false;
+      this.closeListener?.(1006, "dropped");
+    }
+  }
+
+  it("keeps the bus moving, handles interrupt.tts at once and never sends the cancelled Speak", async () => {
+    const sockets: ReconnectingSocket[] = [];
+    const bus = new PipelineBusImpl();
+    const started = bus.start();
+    const plugin = new DeepgramTTSPlugin(() => {
+      const socket = new ReconnectingSocket();
+      sockets.push(socket);
+      if (sockets.length === 1) setTimeout(() => socket.openNow(), 0);
+      return socket;
+    });
+    const seen: string[] = [];
+    const errors: TtsErrorPacket[] = [];
+    bus.on("tts.error", (pkt) => {
+      errors.push(pkt);
+    });
+    await plugin.initialize(bus, { api_key: "k", finish_timeout_ms: 0 });
+    bus.on("interrupt.tts", () => {
+      seen.push("interrupt.tts");
+    });
+    bus.on("user.input", () => {
+      seen.push("user.input");
+    });
+
+    sockets[0]!.drop();
+    bus.push(Route.Main, { kind: "tts.text", contextId: "turn-1", timestampMs: 0, text: "Never spoken." });
+    bus.push(Route.Main, { kind: "tts.done", contextId: "turn-1", timestampMs: 0 });
+    bus.push(Route.Main, { kind: "user.input", contextId: "turn-2", timestampMs: 0, text: "next" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seen).toEqual(["user.input"]);
+
+    bus.push(Route.Critical, { kind: "interrupt.tts", contextId: "turn-1", timestampMs: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seen).toEqual(["user.input", "interrupt.tts"]);
+
+    await waitForCondition(() => sockets.length === 2);
+    sockets[1]!.openNow();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(sockets[1]!.sent).toEqual([JSON.stringify({ type: "Clear" })]);
+    expect(errors.filter((e) => e.contextId === "turn-1")).toEqual([]);
 
     await plugin.close();
     bus.stop();

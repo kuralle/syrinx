@@ -1,12 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Shared Silero VAD turn state machine + PCM windowing — the single source of
-// truth for both the Node (onnxruntime-node) and Workers (onnxruntime-web)
-// plugins. The two runtimes differ only in how the ONNX session is created and
-// where the model bytes come from; everything that decides "is the user
-// speaking" lives here so the variants can never drift again (v2.1.0 shipped
-// the telephony saturation hardening in the Node copy only).
-
 import {
   Route,
   type PipelineBus,
@@ -15,7 +6,6 @@ import {
   type VadSpeechEndedPacket,
   type VadSpeechStartedPacket,
 } from "@kuralle-syrinx/core";
-import { pcm16BytesToSamples } from "@kuralle-syrinx/core/audio";
 
 export const WINDOW_SAMPLES_16K = 512;
 export const CONTEXT_SAMPLES_16K = 64;
@@ -30,6 +20,8 @@ export interface VadTuning {
   readonly speechPadMs: number;
   readonly speechStartDurationMs: number;
   readonly speakingStateResetIntervalMs: number;
+  readonly volumeSmoothingAlpha: number;
+  readonly minVolume: number;
 }
 
 export function readVadTuning(config: PluginConfig): VadTuning {
@@ -39,31 +31,72 @@ export function readVadTuning(config: PluginConfig): VadTuning {
     speechPadMs: readNumber(config, "speech_pad_ms", 80),
     speechStartDurationMs: readNumber(config, "speech_start_duration_ms", 32),
     speakingStateResetIntervalMs: readNumber(config, "speaking_state_reset_interval_ms", 12_000),
+    volumeSmoothingAlpha: readSmoothingAlpha(config),
+    minVolume: readNumber(config, "min_volume", 0),
   };
 }
 
-/** Accumulates inbound PCM16 bytes and yields normalized 512-sample model windows. */
+function readSmoothingAlpha(config: PluginConfig): number {
+  const alpha = readNumber(config, "volume_smoothing_alpha", 0.3);
+  if (alpha <= 0 || alpha > 1) {
+    throw new Error(`volume_smoothing_alpha must be in (0, 1], got ${String(alpha)}`);
+  }
+  return alpha;
+}
+
+export function windowRms(window: Float32Array): number {
+  let sumOfSquares = 0;
+  for (let i = 0; i < window.length; i += 1) {
+    sumOfSquares += window[i]! * window[i]!;
+  }
+  return Math.sqrt(sumOfSquares / window.length);
+}
+
 export class Pcm16WindowBuffer {
-  private pendingSamples: number[] = [];
+  private ring = new Float32Array(WINDOW_SAMPLES_16K * 4);
+  private readonly window = new Float32Array(WINDOW_SAMPLES_16K);
+  private head = 0;
+  private count = 0;
 
   push(audio: Uint8Array): void {
-    const samples = pcm16BytesToSamples(audio);
-    for (let i = 0; i < samples.length; i += 1) {
-      this.pendingSamples.push(samples[i]! / 32768);
+    const incoming = audio.byteLength >> 1;
+    this.reserve(this.count + incoming);
+    const mask = this.ring.length - 1;
+    const tail = this.head + this.count;
+    for (let i = 0; i < incoming; i += 1) {
+      const unsigned = audio[i * 2]! | (audio[i * 2 + 1]! << 8);
+      this.ring[(tail + i) & mask] = ((unsigned << 16) >> 16) / 32768;
     }
+    this.count += incoming;
   }
 
   next(): Float32Array | null {
-    if (this.pendingSamples.length < WINDOW_SAMPLES_16K) return null;
-    const window = new Float32Array(WINDOW_SAMPLES_16K);
+    if (this.count < WINDOW_SAMPLES_16K) return null;
+    const mask = this.ring.length - 1;
     for (let i = 0; i < WINDOW_SAMPLES_16K; i += 1) {
-      window[i] = this.pendingSamples.shift()!;
+      this.window[i] = this.ring[(this.head + i) & mask]!;
     }
-    return window;
+    this.head = (this.head + WINDOW_SAMPLES_16K) & mask;
+    this.count -= WINDOW_SAMPLES_16K;
+    return this.window;
   }
 
   clear(): void {
-    this.pendingSamples = [];
+    this.head = 0;
+    this.count = 0;
+  }
+
+  private reserve(required: number): void {
+    if (required <= this.ring.length) return;
+    let size = this.ring.length;
+    while (size < required) size *= 2;
+    const grown = new Float32Array(size);
+    const mask = this.ring.length - 1;
+    for (let i = 0; i < this.count; i += 1) {
+      grown[i] = this.ring[(this.head + i) & mask]!;
+    }
+    this.ring = grown;
+    this.head = 0;
   }
 }
 
@@ -73,11 +106,11 @@ export class SileroVadStateMachine {
   private silenceFrames = 0;
   private stoppingSpikeFrames = 0;
   private lastResetMs = Date.now();
+  private smoothedVolume = 0;
 
   constructor(
     private readonly bus: PipelineBus,
     private readonly tuning: VadTuning,
-    /** Zero the runtime's model state/context tensors; the machine owns when. */
     private readonly onModelReset: () => void,
   ) {}
 
@@ -85,21 +118,25 @@ export class SileroVadStateMachine {
     this.lastResetMs = Date.now();
   }
 
-  observe(confidence: number, contextId: string): void {
+  observe(confidence: number, contextId: string, rms?: number): void {
     const now = Date.now();
+    if (rms !== undefined) {
+      this.smoothedVolume += this.tuning.volumeSmoothingAlpha * (rms - this.smoothedVolume);
+    }
 
-    // Long-quiet model reset: keep the LSTM fresh between utterances.
     if (this.vadState === "quiet" && now - this.lastResetMs >= QUIET_MODEL_RESET_INTERVAL_MS) {
       this.onModelReset();
       this.lastResetMs = now;
     }
 
     const isSpeech = confidence >= this.tuning.confidenceThreshold;
+    const isLoudEnough = rms === undefined || this.smoothedVolume >= this.tuning.minVolume;
+    const isOnset = isSpeech && isLoudEnough;
     const silenceFrameTarget = Math.max(1, Math.ceil(this.tuning.minSilenceDurationMs / 32));
 
     switch (this.vadState) {
       case "quiet":
-        if (isSpeech) {
+        if (isOnset) {
           this.vadState = "starting";
           this.speechFrames = 1;
           this.promoteStartingToSpeakingIfReady(confidence, contextId, now);
@@ -107,7 +144,7 @@ export class SileroVadStateMachine {
         break;
 
       case "starting":
-        if (isSpeech) {
+        if (isOnset) {
           if (!this.promoteStartingToSpeakingIfReady(confidence, contextId, now)) {
             this.speechFrames += 1;
             this.promoteStartingToSpeakingIfReady(confidence, contextId, now);
@@ -120,11 +157,6 @@ export class SileroVadStateMachine {
 
       case "speaking":
         if (isSpeech) {
-          // Silero v5 LSTM state saturates on long continuous segments
-          // (telephony monologues): confidence then flaps high through genuine
-          // silence and the end never fires. Periodically reset model state
-          // mid-speech; the spike debounce in "stopping" makes the brief
-          // post-reset confidence dip harmless for real speech.
           if (now - this.lastResetMs >= this.tuning.speakingStateResetIntervalMs) {
             this.onModelReset();
             this.lastResetMs = now;
@@ -146,10 +178,6 @@ export class SileroVadStateMachine {
 
       case "stopping":
         if (isSpeech) {
-          // Single-frame confidence spikes are a known Silero failure mode on
-          // long telephony segments (state saturation flaps high through real
-          // silence). Require sustained speech to leave "stopping" so one
-          // spike cannot reset the silence countdown forever.
           this.stoppingSpikeFrames += 1;
           if (this.stoppingSpikeFrames >= 2) {
             this.vadState = "speaking";

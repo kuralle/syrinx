@@ -1,13 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Silero VAD Plugin (Node, onnxruntime-node)
-//
-// Runs the Silero ONNX model locally and emits VAD packets through PipelineBus.
-// All turn/state decisions live in the shared SileroVadStateMachine
-// (vad-state-machine.ts) — this file only owns the Node-specific ONNX runtime
-// and on-disk model loading. The Workers variant (workers.ts) shares the same
-// machine with onnxruntime-web, so the two can never drift again.
-
 import { fileURLToPath } from "node:url";
 
 import type { PipelineBus } from "@kuralle-syrinx/core";
@@ -25,6 +15,7 @@ import {
   Pcm16WindowBuffer,
   SileroVadStateMachine,
   readVadTuning,
+  windowRms,
 } from "./vad-state-machine.js";
 
 type Ort = typeof import("onnxruntime-node");
@@ -43,6 +34,7 @@ export class SileroVADPlugin implements VoicePlugin {
   private machine: SileroVadStateMachine | null = null;
   private sampleRate = DEFAULT_SAMPLE_RATE;
   private disposers: Array<() => void> = [];
+  private frameQueue: Promise<void> = Promise.resolve();
 
   async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
     this.bus = bus;
@@ -59,36 +51,12 @@ export class SileroVADPlugin implements VoicePlugin {
     this.resetModelState();
     this.machine.noteModelReset();
 
-    // Inference is STATEFUL, so frames must be processed in order — but awaiting
-    // the handler also parks the Main drain loop, so every packet behind it (STT
-    // audio included) is delivered late. Measured 2026-07-26: worst-case loop delay
-    // 27ms -> 163ms, stt.audio delayed up to 29ms.
-    //
-    // Return immediately and chain on an internal queue: ordering is preserved by
-    // the chain, and the bus is free to dispatch between frames. `{ concurrent:
-    // true }` alone would run inferences in parallel and corrupt the model state.
-    //
-    // After: loop p99 23ms -> 13ms, max 163ms -> 81ms, utilization 0.15 -> 0.042,
-    // and stt.audio queueing disappeared entirely. The residual 81ms is ONNX
-    // compute blocking the loop inline; removing that needs a worker thread, which
-    // is a larger change than this one and is NOT done here.
     this.disposers.push(
-      bus.on(
-        "vad.audio",
-        (pkt: unknown) => {
-          const audioPkt = pkt as { audio: Uint8Array; contextId: string };
-          this.frameQueue = this.frameQueue.then(
-            () => this.processAudio(audioPkt.audio, audioPkt.contextId),
-            () => this.processAudio(audioPkt.audio, audioPkt.contextId),
-          );
-        },
-        { concurrent: true },
-      ),
+      bus.on("vad.audio", (pkt) => {
+        this.enqueueAudio(pkt.audio, pkt.contextId);
+      }),
     );
   }
-
-  /** Serialises inference without holding the bus. See the vad.audio registration. */
-  private frameQueue: Promise<void> = Promise.resolve();
 
   async processAudio(audio: Uint8Array, contextId: string): Promise<void> {
     if (!this.bus || !this.session || !this.ort || !this.machine) return;
@@ -97,12 +65,11 @@ export class SileroVADPlugin implements VoicePlugin {
       return;
     }
 
-    // Offset-safe: inbound PCM is often a Uint8Array view into a pooled Node
-    // Buffer at an ODD byteOffset — the shared buffer reads via DataView.
     this.windows.push(audio);
     for (let window = this.windows.next(); window; window = this.windows.next()) {
+      const rms = windowRms(window);
       const confidence = await this.runModel(window, contextId);
-      this.machine.observe(confidence, contextId);
+      this.machine.observe(confidence, contextId, rms);
     }
   }
 
@@ -141,6 +108,14 @@ export class SileroVADPlugin implements VoicePlugin {
       this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
       return 0;
     }
+  }
+
+  private enqueueAudio(audio: Uint8Array, contextId: string): void {
+    this.frameQueue = this.frameQueue
+      .then(() => this.processAudio(audio, contextId))
+      .catch((err: unknown) => {
+        this.emitError(contextId, err instanceof Error ? err : new Error(String(err)));
+      });
   }
 
   private resetModelState(): void {

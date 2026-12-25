@@ -1,12 +1,6 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, it, expect, vi } from "vitest";
 import { PipelineBusImpl, Route, type PipelineBusConfig } from "../src/pipeline-bus.js";
 import type { VoicePacket, ConversationMetricPacket } from "../src/packets.js";
-
-// =============================================================================
-// Helpers
-// =============================================================================
 
 function pkt(kind: string, contextId = "ctx-1"): VoicePacket {
   return { kind, contextId, timestampMs: Date.now() };
@@ -16,25 +10,18 @@ function createBus(config?: PipelineBusConfig): PipelineBusImpl {
   return new PipelineBusImpl(config);
 }
 
-/** Start bus, run fn, stop bus, await drain completion. */
 async function withBus(
   config: PipelineBusConfig | undefined,
   fn: (bus: PipelineBusImpl) => void | Promise<void>,
 ): Promise<void> {
   const bus = createBus(config);
   const startP = bus.start();
-  // Give the start loop a tick to begin
   await new Promise((r) => setTimeout(r, 5));
   await fn(bus);
-  // Allow pending dispatches to complete
   await new Promise((r) => setTimeout(r, 20));
   bus.stop();
   await startP;
 }
-
-// =============================================================================
-// Tests
-// =============================================================================
 
 describe("PipelineBusImpl", () => {
   describe("push and drain order", () => {
@@ -94,12 +81,6 @@ describe("PipelineBusImpl", () => {
       expect(metrics).toContain("pipeline.bus.background.dropped");
     });
 
-    it("does not throw on Main overflow", () => {
-      const bus = createBus({ mainCapacity: 1 });
-      bus.push(Route.Main, pkt("main.1"));
-      expect(() => bus.push(Route.Main, pkt("main.2"))).not.toThrow();
-    });
-
     it("drops oldest Main on overflow without throwing", async () => {
       const dropped: VoicePacket[] = [];
       const metrics: string[] = [];
@@ -154,7 +135,6 @@ describe("PipelineBusImpl", () => {
       expect(dispatched).toContain("pkt-4");
       expect(dispatched).not.toContain("pkt-2");
 
-      // Session recovers — a subsequent packet dispatches normally after the stall.
       bus.push(Route.Main, pkt("llm.delta", "pkt-recovery"));
       await new Promise((r) => setTimeout(r, 80));
       expect(dispatched).toContain("pkt-recovery");
@@ -165,9 +145,6 @@ describe("PipelineBusImpl", () => {
     });
 
     it("logs a Main overflow episode once, not per dropped packet", () => {
-      // Once Main saturates, every push drops one. A log per drop would put a
-      // synchronous stderr write on the hot path of an already-struggling
-      // session. The metric and callback still fire per drop.
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       const dropped: VoicePacket[] = [];
       const bus = createBus({
@@ -186,12 +163,17 @@ describe("PipelineBusImpl", () => {
       errorSpy.mockRestore();
     });
 
-    it("Critical never overflows", () => {
-      const bus = createBus();
-      for (let i = 0; i < 10000; i++) {
-        bus.push(Route.Critical, pkt("critical.event"));
-      }
-      expect(true).toBe(true);
+    it("Critical never overflows", async () => {
+      const sent = Array.from({ length: 10_000 }, (_, i) => `c-${String(i)}`);
+      const delivered: string[] = [];
+      await withBus(undefined, async (bus) => {
+        bus.on("critical.event", (p) => {
+          delivered.push(p.contextId);
+        });
+        for (const contextId of sent) bus.push(Route.Critical, pkt("critical.event", contextId));
+        await vi.waitFor(() => expect(delivered.length).toBe(sent.length));
+      });
+      expect(delivered).toEqual(sent);
     });
   });
 
@@ -260,11 +242,8 @@ describe("PipelineBusImpl", () => {
 
     it("does not retain packets when no reader is attached (drop-on-unread)", async () => {
       const bus = createBus();
-      // No getReader() → stream unlocked → nothing retained (else a call with no
-      // recorder would buffer every audio packet and OOM).
       for (let i = 0; i < 1000; i++) bus.push(Route.Main, pkt("main.event", `n-${i}`));
 
-      // A reader that attaches later sees only packets pushed AFTER it attaches.
       const reader = bus.allPackets.getReader();
       bus.push(Route.Main, pkt("main.event", "after-reader"));
       const next = await reader.read();
@@ -302,7 +281,6 @@ describe("PipelineBusImpl", () => {
       try {
         const bus = createBus();
         bus.on("tts.audio", delivered);
-        // An audio kind on Route.Main takes the path that asks whether development checks are on.
         expect(() => bus.push(Route.Main, pkt("tts.audio"))).not.toThrow();
       } finally {
         vi.unstubAllGlobals();

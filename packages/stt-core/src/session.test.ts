@@ -1,6 +1,4 @@
-// SPDX-License-Identifier: MIT
-
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PipelineBusImpl, Route, type SttReconfigurePartial } from "@kuralle-syrinx/core";
 import type { ManagedSocket, SocketData, SocketFactory } from "@kuralle-syrinx/ws";
 import { startStreamingSttSession } from "./session.js";
@@ -43,7 +41,6 @@ class FakeSocket implements ManagedSocket {
     this.isOpen = true;
     this.openHandler?.();
   }
-  /** Expose for reset/reconnect tests. */
   emitClose(code = 1000, reason = ""): void {
     this.isOpen = false;
     this.closeHandler?.(code, reason);
@@ -61,7 +58,7 @@ class SessionProtocol implements SttWireProtocol {
   reconfigurePartial: SttReconfigurePartial | null = null;
 
   encodeFinalize(): readonly SocketData[] {
-    return [];
+    return [JSON.stringify({ op: "finalize" })];
   }
 
   onOpen(): readonly SocketData[] {
@@ -87,7 +84,6 @@ function makeFactory(sockets: FakeSocket[]): SocketFactory {
   return () => {
     const socket = new FakeSocket();
     sockets.push(socket);
-    // Defer past WebSocketConnection's await-continuation so onOpen is bound first.
     setTimeout(() => socket.openNow(), 0);
     return socket;
   };
@@ -141,9 +137,44 @@ describe("startStreamingSttSession", () => {
 
     session.reset();
     await new Promise((r) => setTimeout(r, 30));
-    // reset disposes the current socket and opens a new one; onOpen re-fires.
     expect(sockets.length).toBeGreaterThanOrEqual(2);
     expect(sockets.at(-1)!.sent).toContainEqual(JSON.stringify({ op: "config" }));
+
+    await session.dispose();
+    bus.stop();
+    await started;
+  });
+
+  it("sends media-lane audio before a critical-lane finalize, including while reconnecting", async () => {
+    const sockets: FakeSocket[] = [];
+    const bus = new PipelineBusImpl();
+    const started = bus.start();
+
+    const session = await startStreamingSttSession(bus, {
+      protocol: new SessionProtocol(),
+      provider: { name: "fake", model: "stt" },
+      url: () => "ws://example.test/stt",
+      socketFactory: makeFactory(sockets),
+      retry: { maxAttempts: 5, baseDelayMs: 1, maxDelayMs: 5 },
+      format: { encoding: "pcm_s16le", sampleRateHz: 16000, channels: 1 },
+    });
+    const audio = [1, 2, 3].map((n) => new Uint8Array([n, 0]));
+
+    session.reset();
+    for (const chunk of audio) {
+      bus.push(Route.Media, { kind: "stt.audio", contextId: "t1", timestampMs: Date.now(), audio: chunk });
+    }
+    bus.push(Route.Critical, { kind: "stt.finalize", contextId: "t1", timestampMs: Date.now() });
+
+    await vi.waitFor(() => {
+      expect(sockets.at(-1)!.sent).toContainEqual(JSON.stringify({ op: "finalize" }));
+    });
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
+    expect(sockets.at(-1)!.sent).toEqual([
+      JSON.stringify({ op: "config" }),
+      ...audio,
+      JSON.stringify({ op: "finalize" }),
+    ]);
 
     await session.dispose();
     bus.stop();

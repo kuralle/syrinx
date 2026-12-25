@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, it, expect, vi } from "vitest";
 import { PipelineBusImpl, Route } from "./pipeline-bus.js";
 import { TurnArbiter, isAcknowledgement } from "./turn-arbiter.js";
@@ -301,8 +299,6 @@ describe("TurnArbiter", () => {
     });
 
     ttsPlayout.noteAudio("assistant-turn", 100, 1000);
-    // Realistic ordering: VAD detects onset first, then STT emits the interim for
-    // this same utterance, then sustained activity drives the commit decision.
     arbiter.onSpeechStarted(
       {
         kind: "vad.speech_started",
@@ -334,8 +330,6 @@ describe("TurnArbiter", () => {
       interrupts.push(pkt as InterruptionDetectedPacket);
     });
 
-    // A backchannel interim lands while no barge-in is pending (e.g. STT emits it
-    // during a lull). It must NOT survive into the next, real barge-in's decision.
     arbiter.noteInterimEvidence("uh huh");
 
     ttsPlayout.noteAudio("assistant-turn", 100, 1000);
@@ -348,8 +342,6 @@ describe("TurnArbiter", () => {
       } satisfies VadSpeechStartedPacket,
       "assistant-turn",
     );
-    // Sustained barge-in with no fresh interim for this turn: the stale "uh huh"
-    // from before the window must have been cleared, so this commits.
     arbiter.onSpeechActivity({
       kind: "vad.speech_activity",
       contextId: "user",
@@ -372,8 +364,6 @@ describe("TurnArbiter", () => {
     });
 
     ttsPlayout.noteAudio("assistant-turn", 100, 1000);
-    // Realistic ordering: onset first, then the low-confidence interim for this
-    // utterance, then sustained activity reaching the commit decision.
     arbiter.onSpeechStarted(
       {
         kind: "vad.speech_started",
@@ -643,7 +633,6 @@ describe("TurnArbiter pause-then-resolve barge-in (pauseThenResolveBargeIn)", ()
       } satisfies VadSpeechStartedPacket,
       "assistant-turn",
     );
-    // Idempotent: second speech start for same user context must not re-duck
     arbiter.onSpeechStarted(
       {
         kind: "vad.speech_started",
@@ -730,6 +719,36 @@ describe("TurnArbiter provider STT evidence", () => {
 
     expect(interrupts).toHaveLength(0);
     expect(metrics).toContain("interrupt.suppressed_backchannel");
+  });
+
+  it("cancels the deferred provider commit when the arbiter is cleared", async () => {
+    const { bus, ttsPlayout, arbiter } = await createArbiter(20);
+    const interrupts: InterruptionDetectedPacket[] = [];
+    bus.on("interrupt.detected", (pkt) => {
+      interrupts.push(pkt as InterruptionDetectedPacket);
+    });
+
+    ttsPlayout.noteAudio("assistant-turn", 100, 1000);
+    arbiter.onProviderSttEvidence("user", 2000, "assistant-turn");
+    arbiter.clear();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(interrupts).toHaveLength(0);
+  });
+
+  it("does not commit a second time from the timer after later evidence already committed", async () => {
+    const { bus, ttsPlayout, arbiter } = await createArbiter(20);
+    const interrupts: InterruptionDetectedPacket[] = [];
+    bus.on("interrupt.detected", (pkt) => {
+      interrupts.push(pkt as InterruptionDetectedPacket);
+    });
+
+    ttsPlayout.noteAudio("assistant-turn", 100, 1000);
+    arbiter.onProviderSttEvidence("user", 2000, "assistant-turn");
+    arbiter.onProviderSttEvidence("user", 2050, "assistant-turn");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(interrupts).toHaveLength(1);
   });
 
   it("ignores evidence for a different user context while a barge-in is pending", async () => {

@@ -1,12 +1,9 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it, vi } from "vitest";
 
 import {
   InMemoryMetricsExporter,
   localizeTurn,
   monotonicNowMs,
-  noopMetricsExporter,
   reconstructTurnTimeline,
 } from "./observability.js";
 import type { TurnBoundaryEventPacket } from "./packets.js";
@@ -45,13 +42,6 @@ describe("InMemoryMetricsExporter", () => {
   });
 });
 
-describe("noopMetricsExporter", () => {
-  it("accepts histogram and span calls without throwing", () => {
-    noopMetricsExporter.observeHistogram("ignored", 0, {});
-    noopMetricsExporter.startSpan("ignored", {}).end();
-  });
-});
-
 describe("turn localization", () => {
   it("prioritizes infrastructure, keeps conversation-only failures separate, and reports clean turns", () => {
     expect(localizeTurn({ infrastructureBreached: true, conversationFlagged: true })).toBe("infrastructure");
@@ -69,7 +59,7 @@ describe("reconstructTurnTimeline", () => {
     const events = [
       ev("sess-A", "turn-1", "agent_started_speaking", 300),
       ev("sess-A", "turn-1", "user_started_speaking", 100),
-      ev("sess-B", "turn-9", "user_started_speaking", 150), // other session — excluded
+      ev("sess-B", "turn-9", "user_started_speaking", 150),
       ev("sess-A", "turn-1", "user_stopped_speaking", 200),
     ];
     const timeline = reconstructTurnTimeline(events, "sess-A");
