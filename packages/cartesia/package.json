@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/cartesia",
-  "version": "4.6.3",
+  "version": "5.0.0",
   "private": false,
   "description": "Cartesia streaming TTS adapter for Syrinx",
   "keywords": [

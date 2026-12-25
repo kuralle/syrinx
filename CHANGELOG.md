@@ -2,7 +2,25 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
-## Unreleased
+## 5.0.0 — 2026-12-25
+
+This is a major release. It has three breaking changes and two smaller changes that can
+break a build. It also adds a separate queue for audio, one record of each turn, managed
+conversation history, and full tool support on Gemini Live.
+
+### Upgrade from 4.6.x
+
+- **Plugins with an `async` bus handler:** add a dispatch mode. Change
+  `bus.on(kind, handler)` to `bus.on(kind, handler, { concurrent: true })`. Use
+  `{ serial: true }` when the handler must finish before the next packet.
+- **`cf-agents`:** replace `withVoice(Agent, { pipeline: { kind, … } })` with the peer
+  fields `realtime`, `stt`, `tts`, `vad` and `eos`.
+- **Clients that read the `metrics` websocket message:** use the `turn_latency` field
+  names (`ttfaMs`, `llmTtftMs`, `ttsTtfbMs`, …). `sttMs`, `llmTTFTMs`, `ttsTTFBMs` and
+  `e2eMs` are gone.
+- **Custom reasoners:** remove `injectContext`. Nothing called it.
+- **Code that constructs session events:** `user_input_partial`, `user_input_final`,
+  `agent_text_delta` and `agent_finished` now need an `iuId`. Listeners need no change.
 
 ### Breaking — `core`: a handler's dispatch mode is now declared at registration
 
@@ -10,7 +28,7 @@ All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 registration order. An `async` handler (or one that returns a `Promise`) must now
 declare `{ concurrent: true }` or `{ serial: true }` as a third argument — omitting
 it is a **compile error**, not a runtime warning. This is the fix for the class of
-bug the dev-only `SLOW_HANDLER_WARN_MS` guard (4.6.x) could only report after the
+bug the dev-only `SLOW_HANDLER_WARN_MS` guard (new in this release) could only report after the
 fact: on Cloudflare Workers/Durable Objects, an awaited non-concurrent handler defers
 delivery of the provider's inbound socket events for the whole await, so TTS audio
 stops being produced for that duration (measured live: `main` stalled 3/6 runs with
@@ -22,7 +40,7 @@ is unaffected. The old loose `{ concurrent: false }` also stops compiling, and a
 third-party implementation of the `PipelineBus` interface must adopt the new `on`
 signature. New exported type `DispatchMode`.
 
-### Changed — the `metrics` wire message now shares its field names with `turn_latency`
+### Breaking — `server-websocket`: the `metrics` wire message now shares its field names with `turn_latency`
 
 The `metrics` websocket message (`server-websocket`) dropped `sttMs`/`llmTTFTMs`/`ttsTTFBMs`/`e2eMs` in favor of the `turn_latency` event's own names (`ttfaMs`, `anchor`, `llmTtftMs`, `ttsTtfbMs`, ...), copied verbatim instead of recomputed — a dashboard can now join the two messages on `turnId`.
 
@@ -44,6 +62,119 @@ apply to (a cascade-only `vad`/`eos`/`endpointingOwner`/`sttForceFinalizeTimeout
 `speculative` on a realtime front, or `delegateToolName`/`toolResultFormat`/
 `renderDirective` on a cascade) throws naming the field. No alias is kept.
 
+### Removed — `core`: `Reasoner.injectContext`
+
+`Reasoner.injectContext` is deleted. No reasoner implemented it and nothing called it.
+Context injection is unchanged: it still goes through the session, the bridge and the
+adapter.
+
+### Added — `core`: audio has its own queue
+
+`Route` gains a fourth member, `Route.Media`, with its own drain loop. A slow handler on
+`Route.Main` can no longer delay an audio packet: the worst measured delay went from
+2,034 ms to 0.6 ms. Every package now pushes the audio kinds (`user.audio_received`,
+`vad.audio`, `stt.audio`, `eos.audio`, `tts.audio`, `record.*`) on this queue.
+`MEDIA_KINDS` lists them.
+
+- The media queue holds 8,192 packets (`busConfig.mediaCapacity`). On overflow it drops the
+  oldest packet, calls `onMediaDrop` and reports `pipeline.bus.media.dropped`.
+- A plugin that still pushes an audio kind on `Route.Main` keeps working. It gets one
+  development warning for each kind.
+- The main queue no longer throws at its limit (4,096 packets, `busConfig.mainCapacity`).
+  It drops the oldest packet, calls `onMainDrop` and reports `pipeline.bus.main.dropped`.
+  The throw ended a live call.
+- In development, the bus warns once for each kind when a handler that is not concurrent
+  holds the drain loop for longer than `SLOW_HANDLER_WARN_MS` (100 ms). The development
+  checks are off in production and on a runtime that has no `process` global.
+
+### Added — `core`: one record of each turn, and two transcript views
+
+The session now owns one `IuLedger` that records each turn boundary. A partial transcript
+adds a user turn and the final transcript commits it. A response start adds an assistant
+response and the end of playout commits it. A barge-in commits only the part that the
+caller heard. A backchannel such as "mm hmm" creates no entry, so it can no longer become
+a turn of its own.
+
+- `session.committedTranscript()` returns committed text only, cut to what the caller
+  heard. `session.speculativeTranscript()` also includes text that is not yet final, for a
+  live display.
+- The reasoner history, the durable snapshot, and the `turn_complete` and
+  `agent_interrupted` websocket messages use the committed view.
+- `user_input_partial`, `user_input_final`, `agent_text_delta` and `agent_finished` carry
+  an `iuId`.
+- A plugin that segments turns can implement `bindIuLedger()` to receive the session
+  ledger. Ledger anomalies reach the observability hook.
+- When the text-to-speech provider sends no word timings, the heard part of an interrupted
+  reply is estimated from playout time (about 15 characters for each second, cut at a word
+  boundary), and the session pushes `heard_prefix.estimated`. Before, the whole reply was
+  recorded as heard. Only Cartesia sends word timings today.
+
+### Added — `core`, `aisdk`: reasoner prewarm
+
+`Reasoner` gains an optional `prewarm(ctx)`. The cascade plugin calls it at session start
+and stops waiting after a timeout, so a stalled backend cannot delay readiness. `fromAiSdk`
+implements it. `HedgedReasoner` warms both branches and `RoutingReasoner` warms every
+route. The new types `ReasonerCapabilities` and `ComposedReasoner` make a wrapper fail to
+compile when it does not forward a capability.
+
+### Added — `core`, `aisdk`: managed conversation history
+
+`ReasoningBridge` accepts `historyCompaction: { compactor, highWaterTokens?, retainMessages? }`.
+When the history passes the high-water mark (4,000 estimated tokens by default), the
+bridge replaces the oldest part with one summary message and keeps the most recent
+messages (8 by default) as they are. Before, the start of a long call was dropped with no
+signal.
+
+- `SummarizingHistoryCompactor` uses any `Reasoner` to write the summary. Implement
+  `HistoryCompactor` to supply your own.
+- The cut never separates a tool call from its result (`safeCompactionBoundary`).
+- Compaction runs after a turn completes, never during one. A `history_compaction` packet
+  reports the `started` and `committed` phases.
+- Without the option, behaviour is unchanged. `maxHistoryTurns` stays the hard limit.
+
+### Added — `core`: a reasoner can send a message to the client
+
+`ReasoningPart` gains `{ type: "client-message", payload }`. A tool can use it to send a
+card, a link or a progress update to the client during a turn. The payload keeps its
+position in the stream, is never spoken, and is dropped on barge-in with the rest of the
+turn. The session emits `agent_client_message`. The Node websocket host sends it as a
+`client_message` message, and `browser-client` parses it.
+
+### Added — `core`, `server-websocket`: startup time and turn latency reach the client
+
+- The session emits `session_start` once, when it is ready. The event has `totalMs`,
+  `unattributedMs`, and the stages `transportMs`, `admissionMs` and `pluginInitMs` when
+  the host can measure them. The Workers host omits `transportMs` and `pluginInitMs`: the
+  clock there does not advance between I/O, so those values would be false zeros.
+- The Node websocket host forwards `turn_latency` to the browser as a JSON message. A
+  stage that was not measured is absent, not zero.
+
+### Added — `core`: unknown packet kinds are always forwarded
+
+`VoicePacket.kind` is an open string, and this is now a tested guarantee. A packet with a
+vendor kind reaches its handler with no error and no drop. Give your own kinds a vendor
+prefix.
+
+### Added — `realtime`: Gemini Live calls longer than nine minutes, and full tool support
+
+- **Long calls.** Gemini ends a session after about ten minutes and sends `goAway` about
+  50 seconds earlier. The adapter now reconnects with the resumption handle at the next
+  idle moment, or 5 seconds before the deadline at the latest. Before, the call dropped.
+- **Tool behaviour.** `RealtimeToolDef.behavior: "NON_BLOCKING"` lets the model continue
+  to speak while a tool runs. `injectToolResult(id, result, { scheduling, willContinue })`
+  sets when the answer is spoken (`"SILENT" | "WHEN_IDLE" | "INTERRUPT"`) and permits
+  several partial answers before the last one. `caps.supportsToolBehavior` is true on
+  Gemini Live and absent on the OpenAI-family adapters.
+- **Cancelled tool calls.** When a barge-in makes Gemini cancel a tool call, the adapter
+  emits `tool_call_cancelled` and `RealtimeBridge` aborts the reasoner turn for that call.
+- **Usage.** The adapter forwards Gemini `usageMetadata`, so the pricing catalog and the
+  spend limit now count Gemini sessions. Before, they counted zero.
+- **Turn control.** `manualActivityDetection: true` turns off Gemini's own voice
+  detection, so Syrinx endpointing and interaction policies decide the turn.
+  `requestResponse()` and `startUserActivity()` send the activity signals.
+- **Errors.** A socket close that has a reason, such as an invalid API key, is reported
+  as an adapter error immediately. Before, the session waited for a timeout.
+
 ### Added — `realtime`: NON_BLOCKING delegate dispatch on `RealtimeBridge`
 
 `RealtimeBridgeOptions.delegateBehavior: "NON_BLOCKING"` (default `"BLOCKING"`), paired with
@@ -52,6 +183,13 @@ apply to (a cascade-only `vad`/`eos`/`endpointingOwner`/`sttForceFinalizeTimeout
 is true (Gemini Live), the delegate tool call acks immediately instead of holding the turn, the
 front tells the caller it is checking, and the reasoner's answer is injected as a terminal tool
 result when it arrives. Front tools (`onFrontToolCall`) now run off the serial event pump.
+
+### Added — `cf-agents`: `onTurn` hook
+
+`withVoice` accepts `onTurn(ctx)`. It fires once for each realtime turn, also when the
+front model answered without the delegate. `ctx.consulted` is true when the front called
+the delegate in that turn; it is recorded when the call is made, so a `NON_BLOCKING` call
+that finishes after the turn still reports true. `TurnContext` is exported.
 
 ### Changed — `core`: less framework work per audio frame
 
@@ -76,6 +214,21 @@ and now uses about 0.03–0.08%.
   memory the caller owns.
 - The Workers Twilio and Telnyx adapters and the `realtime` base64 helper use the native
   `Uint8Array` base64 methods when the runtime has them.
+
+### Fixed
+
+- **`core`, `aisdk`: a long utterance was recorded as its last fragment.** The
+  speech-to-text provider sends one final transcript for each segment, and only the last
+  one was kept. `user_input_final`, the committed transcript and the reasoner history now
+  hold the whole utterance. In a live run, a 311-character turn that was recorded as 32
+  characters is now recorded in full.
+- **`aisdk`:** an accepted speculative draft no longer writes a shortened user turn to
+  history.
+- **`realtime` (Gemini Live):** when Gemini sends a tool call without an id, the adapter
+  no longer sends its own placeholder id back. The tool-name map now has a limit and is
+  cleared on close.
+- **`cf-agents`:** the map that pairs assistant text with its turn now has a limit, so
+  interrupted turns no longer accumulate for the life of the Durable Object.
 
 ## 4.6.3 — 2026-07-27
 
