@@ -75,6 +75,7 @@ export interface PipelineBusConfig {
   onMainDrop?: (dropped: VoicePacket) => void;
   onQueueDelay?: (kind: string, delayMs: number) => void;
   onPacket?: (route: Route, packet: VoicePacket) => void;
+  interceptMedia?: (packet: VoicePacket) => VoicePacket | null;
 }
 
 export class PipelineBusImpl implements PipelineBus {
@@ -84,8 +85,10 @@ export class PipelineBusImpl implements PipelineBus {
   private readonly background: RingBuffer<VoicePacket>;
   private handlers = new Map<string, Set<PacketHandler>>();
   private concurrentHandlers = new Set<PacketHandler>();
+  private readonly serialMediaHandlers = new Set<PacketHandler>();
   private running = false;
-  private mediaResolver: (() => void) | null = null;
+  private flushingMedia = false;
+  private sttAudioDepth = 0;
   private restResolver: (() => void) | null = null;
   private warnedMainMediaKinds = new Set<string>();
   private warnedSlowKinds = new Set<string>();
@@ -104,6 +107,7 @@ export class PipelineBusImpl implements PipelineBus {
   private readonly onQueueDelay: ((kind: string, delayMs: number) => void) | undefined;
   private readonly enqueuedAt = new WeakMap<VoicePacket, number>();
   private readonly onPacket: ((route: Route, packet: VoicePacket) => void) | undefined;
+  private readonly interceptMedia: ((packet: VoicePacket) => VoicePacket | null) | undefined;
 
   constructor(config?: PipelineBusConfig) {
     const mediaCapacity = config?.mediaCapacity ?? 8192;
@@ -122,6 +126,7 @@ export class PipelineBusImpl implements PipelineBus {
     this.onBgDrop = config?.onBackgroundDrop;
     this.onQueueDelay = config?.onQueueDelay;
     this.onPacket = config?.onPacket;
+    this.interceptMedia = config?.interceptMedia;
     this.allPackets = new ReadableStream<{ route: Route; packet: VoicePacket }>({
       start: (controller) => {
         this.allPacketsController = controller;
@@ -138,8 +143,14 @@ export class PipelineBusImpl implements PipelineBus {
         this.warnMediaOnMainOnce(p.kind);
       }
       this.publishAllPackets(route, p);
+      const isMediaOrdered = MEDIA_ORDERED_KINDS.has(p.kind);
+      const lane = isMediaOrdered ? Route.Media : route;
+      if (lane === Route.Media && this.running && !(isMediaOrdered && this.hasUnfinishedMedia())) {
+        this.dispatchMedia(p);
+        continue;
+      }
       if (this.onQueueDelay) this.enqueuedAt.set(p, Date.now());
-      this.enqueue(MEDIA_ORDERED_KINDS.has(p.kind) ? Route.Media : route, p);
+      this.enqueue(lane, p);
     }
   }
 
@@ -156,9 +167,11 @@ export class PipelineBusImpl implements PipelineBus {
     const h = handler as unknown as PacketHandler;
     set.add(h);
     if (mode?.concurrent) this.concurrentHandlers.add(h);
+    if (mode?.serial && (MEDIA_KINDS.has(kind) || MEDIA_ORDERED_KINDS.has(kind))) this.serialMediaHandlers.add(h);
     return () => {
       set!.delete(h);
       this.concurrentHandlers.delete(h);
+      this.serialMediaHandlers.delete(h);
       if (set!.size === 0) {
         this.handlers.delete(kind);
       }
@@ -172,17 +185,17 @@ export class PipelineBusImpl implements PipelineBus {
 
   async start(): Promise<void> {
     this.running = true;
-    await Promise.all([this.drainMedia(), this.drainRest()]);
+    this.flushMedia();
+    await this.drainRest();
   }
 
   stop(): void {
     this.running = false;
     this.drainOnStop(this.critical);
-    this.drainOnStop(this.media);
+    this.flushMedia();
     this.drainOnStop(this.main);
     this.background.clear();
-    this.wakeDrainLoop(Route.Critical);
-    this.wakeDrainLoop(Route.Media);
+    this.wakeDrainLoop();
   }
 
   private queueFor(r: Route): RingBuffer<VoicePacket> {
@@ -199,7 +212,7 @@ export class PipelineBusImpl implements PipelineBus {
     }
     const evicted = queue.push(packet);
     if (evicted) this.handleOverflow(lane, evicted);
-    this.wakeDrainLoop(lane);
+    if (lane !== Route.Media) this.wakeDrainLoop();
   }
 
   private handleOverflow(lane: Route, evicted: VoicePacket): void {
@@ -229,12 +242,7 @@ export class PipelineBusImpl implements PipelineBus {
     this.enqueueDropMetric("pipeline.bus.background.dropped", evicted);
   }
 
-  private wakeDrainLoop(route: Route): void {
-    if (route === Route.Media) {
-      this.mediaResolver?.();
-      this.mediaResolver = null;
-      return;
-    }
+  private wakeDrainLoop(): void {
     this.restResolver?.();
     this.restResolver = null;
   }
@@ -262,16 +270,20 @@ export class PipelineBusImpl implements PipelineBus {
     }
   }
 
-  private async drainMedia(): Promise<void> {
-    while (this.running) {
-      const packet = this.media.shift();
-      if (!packet) {
-        await new Promise<void>((resolve) => {
-          this.mediaResolver = resolve;
-        });
-        continue;
+  private hasUnfinishedMedia(): boolean {
+    return this.media.length > 0 || this.sttAudioDepth > 0;
+  }
+
+  private flushMedia(): void {
+    if (this.flushingMedia) return;
+    this.flushingMedia = true;
+    try {
+      for (let packet = this.media.shift(); packet; packet = this.media.shift()) {
+        this.reportQueueDelay(packet);
+        this.dispatchMedia(packet);
       }
-      await this.dispatch(packet);
+    } finally {
+      this.flushingMedia = false;
     }
   }
 
@@ -311,7 +323,7 @@ export class PipelineBusImpl implements PipelineBus {
     };
     this.publishAllPackets(Route.Background, metric);
     this.background.push(metric);
-    this.wakeDrainLoop(Route.Background);
+    this.wakeDrainLoop();
   }
 
   private dequeueBatch(): VoicePacket[] {
@@ -326,14 +338,75 @@ export class PipelineBusImpl implements PipelineBus {
     return batch;
   }
 
-  private async dispatch(pkt: VoicePacket): Promise<void> {
-    if (this.onQueueDelay) {
-      const at = this.enqueuedAt.get(pkt);
-      if (at !== undefined) {
-        this.enqueuedAt.delete(pkt);
-        this.onQueueDelay(pkt.kind, Date.now() - at);
-      }
+  private reportQueueDelay(pkt: VoicePacket): void {
+    if (!this.onQueueDelay) return;
+    const at = this.enqueuedAt.get(pkt);
+    if (at === undefined) return;
+    this.enqueuedAt.delete(pkt);
+    this.onQueueDelay(pkt.kind, Date.now() - at);
+  }
+
+  private intercept(pkt: VoicePacket): VoicePacket | null {
+    if (!this.interceptMedia) return pkt;
+    try {
+      return this.interceptMedia(pkt);
+    } catch (err) {
+      this.emitHandlerError(pkt, err);
+      return null;
     }
+  }
+
+  private dispatchMedia(incoming: VoicePacket): void {
+    const pkt = this.intercept(incoming);
+    if (!pkt) return;
+    const matches = this.handlers.get(pkt.kind);
+    if (!matches) return;
+    const isSttAudio = pkt.kind === "stt.audio";
+    if (isSttAudio) this.sttAudioDepth += 1;
+    const startedAt = this.timeHandlers ? Date.now() : 0;
+    for (const handler of matches) this.invokeMediaHandler(handler, pkt);
+    if (this.timeHandlers && Date.now() - startedAt >= SLOW_HANDLER_WARN_MS) this.warnSlowHandlerOnce(pkt.kind);
+    if (!isSttAudio) return;
+    this.sttAudioDepth -= 1;
+    if (this.sttAudioDepth === 0 && this.media.length > 0) this.flushMedia();
+  }
+
+  private invokeMediaHandler(handler: PacketHandler, pkt: VoicePacket): void {
+    const returnedPromise = this.invokeWithoutWaiting(handler, pkt);
+    if (!returnedPromise || !this.serialMediaHandlers.delete(handler)) return;
+    this.emitHandlerError(
+      pkt,
+      new Error(
+        `PipelineBus: "${pkt.kind}" is dispatched synchronously on the media lane, so { serial: true } cannot be honoured. ` +
+          `Return synchronously and chain the work, or register the handler with { concurrent: true }.`,
+      ),
+    );
+  }
+
+  private invokeWithoutWaiting(handler: PacketHandler, pkt: VoicePacket): boolean {
+    try {
+      const pending = handler(pkt);
+      if (!pending) return false;
+      void this.reportRejection(pending, pkt);
+      return true;
+    } catch (err) {
+      this.emitHandlerError(pkt, err);
+      return false;
+    }
+  }
+
+  private async reportRejection(pending: Promise<void>, pkt: VoicePacket): Promise<void> {
+    try {
+      await pending;
+    } catch (err) {
+      this.emitHandlerError(pkt, err);
+    }
+  }
+
+  private async dispatch(incoming: VoicePacket): Promise<void> {
+    this.reportQueueDelay(incoming);
+    const pkt = MEDIA_KINDS.has(incoming.kind) ? this.intercept(incoming) : incoming;
+    if (!pkt) return;
     const matches = this.handlers.get(pkt.kind);
     if (!matches || matches.size === 0) return;
 
@@ -344,16 +417,9 @@ export class PipelineBusImpl implements PipelineBus {
       return;
     }
 
-    for (const h of matches) {
-      const handler = h as PacketHandler;
+    for (const handler of matches) {
       if (this.concurrentHandlers.has(handler)) {
-        void (async () => {
-          try {
-            await handler(pkt);
-          } catch (err) {
-            this.emitHandlerError(pkt, err);
-          }
-        })();
+        this.invokeWithoutWaiting(handler, pkt);
         continue;
       }
       try {

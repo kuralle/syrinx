@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Live acceptance gate for WBS-1: open gpt-realtime-2, send one fixture turn,
-// capture provider audio, resample 24k→16k, round-trip through Syrinx envelope codec.
-
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -79,7 +74,6 @@ async function main(): Promise<void> {
   const adapter = fromOpenAIRealtime({
     apiKey,
     socketFactory: createNodeWsSocket,
-    // Deterministic end-of-turn for the gate (semantic_vad can be too conservative on synthetic TTS).
     turnDetection: { type: "server_vad", silence_duration_ms: 500 },
   });
 
@@ -126,17 +120,7 @@ async function main(): Promise<void> {
     const audio16k = pcmToBytes(pcm16At16k);
     const durationMs = Math.round((audio16k.byteLength / 2 / INPUT_SAMPLE_RATE_HZ) * 1000);
 
-    const envelope = encodeSyrinxAudioEnvelope(
-      {
-        type: "audio",
-        sampleRateHz: INPUT_SAMPLE_RATE_HZ,
-        encoding: "pcm_s16le",
-        channels: 1,
-        byteLength: audio16k.byteLength,
-        durationMs,
-      },
-      audio16k,
-    );
+    const envelope = encodeSyrinxAudioEnvelope({ sampleRateHz: INPUT_SAMPLE_RATE_HZ, durationMs }, audio16k);
     decodeSyrinxAudioEnvelope(envelope);
 
     console.log(

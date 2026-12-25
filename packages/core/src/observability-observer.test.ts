@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import { PipelineBusImpl, Route } from "./pipeline-bus.js";
 import { InMemoryMetricsExporter } from "./observability.js";
@@ -218,6 +216,7 @@ describe("ObservabilityObserver", () => {
           },
         ],
       } satisfies EndOfSpeechPacket);
+      await drainBus();
       bus.push(Route.Media, {
         kind: "tts.audio",
         contextId: SPEECH_ID,

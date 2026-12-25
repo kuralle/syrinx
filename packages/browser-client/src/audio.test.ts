@@ -100,19 +100,18 @@ describe("browser audio frames", () => {
 
   it("encodes turn-scoped binary envelope frames", () => {
     const frame = encodeBrowserAudioEnvelopeFrame(new Float32Array(480), new BrowserAudioResampler(48_000, 16_000), {
-      contextId: "review-turn",
+      turnEpoch: 6,
       sequence: 9,
     });
-    const decoded = decodeBrowserAssistantAudio(frame);
+    const decoded = decodeBrowserAssistantAudio(frame, null, (epoch) => `turn-${String(epoch)}`);
 
     expect(decoded.metadata).toMatchObject({
-      type: "audio",
-      contextId: "review-turn",
+      contextId: "turn-6",
+      turnEpoch: 6,
       sampleRateHz: 16_000,
       sequence: 9,
       encoding: "pcm_s16le",
       channels: 1,
-      byteLength: 320,
       durationMs: 10,
     });
     expect(decoded.data.byteLength).toBe(320);
@@ -129,21 +128,17 @@ describe("browser audio frames", () => {
   });
 
   it("decodes enveloped assistant audio before playback", () => {
-    const encoded = encodeSyrinxAudioEnvelope({
-      type: "audio",
-      contextId: "turn-tts",
-      sampleRateHz: 16000,
-      sequence: 2,
-      byteLength: 4,
-    }, new Uint8Array([1, 2, 3, 4]));
+    const encoded = encodeSyrinxAudioEnvelope({ sampleRateHz: 16000, sequence: 2 }, new Uint8Array([1, 2, 3, 4]));
 
     const decoded = decodeBrowserAssistantAudio(encoded);
 
     expect(new Uint8Array(decoded.data)).toEqual(new Uint8Array([1, 2, 3, 4]));
-    expect(decoded.metadata).toMatchObject({
-      contextId: "turn-tts",
-      sampleRateHz: 16000,
-      sequence: 2,
-    });
+    expect(decoded.metadata).toMatchObject({ sampleRateHz: 16000, sequence: 2 });
+  });
+
+  it("refuses an encoding it cannot play instead of playing it as PCM", () => {
+    const encoded = encodeSyrinxAudioEnvelope({ sampleRateHz: 8000, encoding: "mulaw" }, new Uint8Array(160));
+
+    expect(() => decodeBrowserAssistantAudio(encoded)).toThrow("must be pcm_s16le or opus, got mulaw");
   });
 });

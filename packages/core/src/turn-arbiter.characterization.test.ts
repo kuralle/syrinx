@@ -1,8 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// CR-09 Stage 0 — pins the implicit barge-in / turn-taking transition table on the
-// session before extraction. Values are observed from driving the real session.
-
 import { describe, it, expect } from "vitest";
 import { VoiceAgentSession } from "./voice-agent-session.js";
 import { Route } from "./index.js";
@@ -42,6 +37,7 @@ async function enrollPrimarySpeaker(
     timestampMs: t0,
     confidence: 0.99,
   } satisfies VadSpeechStartedPacket);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   for (let i = 0; i < 12; i += 1) {
     session.bus.push(Route.Media, {
       kind: "user.audio_received",
@@ -183,6 +179,7 @@ describe("turn-taking transition table (CR-09 characterization)", () => {
       timestampMs: t0,
       confidence: 0.99,
     } satisfies VadSpeechStartedPacket);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     for (let i = 0; i < 10; i += 1) {
       session.bus.push(Route.Media, {
         kind: "vad.audio",
@@ -341,6 +338,7 @@ describe("turn-taking transition table (CR-09 characterization)", () => {
       timestampMs: t0,
       confidence: 0.99,
     } satisfies VadSpeechStartedPacket);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     for (let i = 0; i < 8; i += 1) {
       session.bus.push(Route.Media, {
         kind: "user.audio_received",
@@ -370,6 +368,7 @@ describe("turn-taking transition table (CR-09 characterization)", () => {
       timestampMs: t1,
       confidence: 0.99,
     } satisfies VadSpeechStartedPacket);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     for (let i = 0; i < 10; i += 1) {
       session.bus.push(Route.Media, {
         kind: "vad.audio",
@@ -427,6 +426,7 @@ describe("turn-taking transition table (CR-09 characterization)", () => {
       timestampMs: t0,
       confidence: 0.99,
     } satisfies VadSpeechStartedPacket);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     for (let i = 0; i < 12; i += 1) {
       session.bus.push(Route.Media, {
         kind: "user.audio_received",

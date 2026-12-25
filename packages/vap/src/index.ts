@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { PluginConfig } from "@kuralle-syrinx/core";
 import type {
   AcousticSignalSink,
@@ -70,6 +68,7 @@ export interface VapInteractionPolicyDeps {
 }
 
 export class VapInteractionPolicy implements InteractionPolicy {
+  readonly observesAudioFrames = true;
   private readonly predictor: VapPredictor;
   private readonly thresholds: VapThresholds;
   private readonly fuseTranscript?: VapTranscriptFusion;

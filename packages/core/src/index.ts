@@ -227,14 +227,30 @@ export { type ConversationEvent, createConversationEventStream } from "./convers
 export {
   SYRINX_AUDIO_ENVELOPE_NAME,
   SYRINX_AUDIO_ENVELOPE_MAGIC,
+  SYRINX_AUDIO_ENVELOPE_HEADER_BYTES,
+  TurnEpochMap,
   assertAudioFormat,
   assertAudioPayload,
   encodeSyrinxAudioEnvelope,
+  encodeSyrinxAudioEnvelopeInto,
+  stampSyrinxAudioHeader,
+  createSyrinxAudioEnvelopeView,
   decodeSyrinxAudioEnvelope,
+  decodeSyrinxAudioEnvelopeInto,
   hasSyrinxAudioEnvelope,
   type SyrinxAudioEnvelope,
   type SyrinxAudioEnvelopeHeader,
+  type SyrinxAudioEnvelopeView,
+  type AudioMode,
 } from "./audio-envelope.js";
+
+export {
+  MediaPlane,
+  type AudioEncoding,
+  type AudioFrameView,
+  type AudioProcessor,
+  type SyncMediaSink,
+} from "./media-plane.js";
 
 export {
   StreamingPcm16Resampler,

@@ -4,16 +4,15 @@ import WebSocket from "ws";
 import {
   Route,
   VoiceAgentSession,
+  decodeSyrinxAudioEnvelope,
+  encodeSyrinxAudioEnvelope,
+  type SyrinxAudioEnvelopeHeader,
   type ConversationMetricPacket,
-  type PipelineBus,
-  type PluginConfig,
   type UserAudioReceivedPacket,
   type UserTextReceivedPacket,
-  type VadAudioPacket,
-  type VoicePlugin,
 } from "@kuralle-syrinx/core";
-import { Decoder as OpusDecoder, Encoder as OpusEncoder } from "@evan/opus";
-import { pcm16BytesToSamples, pcm16SamplesToBytes, StreamingPcm16Resampler } from "@kuralle-syrinx/core/audio";
+import { Encoder as OpusEncoder } from "@evan/opus";
+import { pcm16SamplesToBytes, StreamingPcm16Resampler } from "@kuralle-syrinx/core/audio";
 import {
   createSmartPbxMediaStreamServer,
   createTelnyxMediaStreamServer,
@@ -34,7 +33,6 @@ import {
   registerServer,
   registerSocket,
   setupTransportTestCleanup,
-  waitForClose,
   waitForCondition,
 } from "./test-helpers.js";
 
@@ -48,48 +46,16 @@ function websocketUrlWithSession(port: number, sessionId: string): string {
   return `ws://127.0.0.1:${port}/ws?sessionId=${encodeURIComponent(sessionId)}`;
 }
 
-const BINARY_AUDIO_ENVELOPE_MAGIC = Buffer.from("SYRXA1\n", "ascii");
-
-function encodeTestBinaryAudioEnvelope(header: Record<string, unknown>, audio: Uint8Array): Buffer {
-  const headerBytes = Buffer.from(JSON.stringify(header), "utf8");
-  const output = Buffer.alloc(BINARY_AUDIO_ENVELOPE_MAGIC.byteLength + 4 + headerBytes.byteLength + audio.byteLength);
-  BINARY_AUDIO_ENVELOPE_MAGIC.copy(output, 0);
-  output.writeUInt32LE(headerBytes.byteLength, BINARY_AUDIO_ENVELOPE_MAGIC.byteLength);
-  headerBytes.copy(output, BINARY_AUDIO_ENVELOPE_MAGIC.byteLength + 4);
-  Buffer.from(audio).copy(output, BINARY_AUDIO_ENVELOPE_MAGIC.byteLength + 4 + headerBytes.byteLength);
-  return output;
+function sendTurnAudio(client: WebSocket, turnId: string, header: SyrinxAudioEnvelopeHeader, audio: Uint8Array): void {
+  const turnEpoch = 2;
+  client.send(JSON.stringify({ type: "turn_change", turnId, turnEpoch }));
+  client.send(encodeSyrinxAudioEnvelope({ ...header, turnEpoch }, audio));
 }
 
-function decodeTestBinaryAudioEnvelope(data: Buffer): { readonly header: any; readonly audio: Buffer } {
-  expect(data.subarray(0, BINARY_AUDIO_ENVELOPE_MAGIC.byteLength)).toEqual(BINARY_AUDIO_ENVELOPE_MAGIC);
-  const headerLength = data.readUInt32LE(BINARY_AUDIO_ENVELOPE_MAGIC.byteLength);
-  const headerStart = BINARY_AUDIO_ENVELOPE_MAGIC.byteLength + 4;
-  const headerEnd = headerStart + headerLength;
-  return {
-    header: JSON.parse(data.subarray(headerStart, headerEnd).toString("utf8")),
-    audio: data.subarray(headerEnd),
-  };
-}
-
-class VadAlignmentProbe implements VoicePlugin {
-  readonly observed: Array<{ contextId: string; byteOffsetParity: number; samples: number[] }> = [];
-  private dispose: (() => void) | null = null;
-
-  async initialize(bus: PipelineBus, _config: PluginConfig): Promise<void> {
-    this.dispose = bus.on("vad.audio", (pkt) => {
-      const audioPkt = pkt as VadAudioPacket;
-      this.observed.push({
-        contextId: audioPkt.contextId,
-        byteOffsetParity: audioPkt.audio.byteOffset % 2,
-        samples: Array.from(pcm16BytesToSamples(audioPkt.audio)),
-      });
-    });
-  }
-
-  async close(): Promise<void> {
-    this.dispose?.();
-    this.dispose = null;
-  }
+function corruptFrame(change: (frame: Uint8Array) => void): Uint8Array {
+  const frame = encodeSyrinxAudioEnvelope({ sampleRateHz: 16_000 }, new Uint8Array(640));
+  change(frame);
+  return frame;
 }
 
 describe("createVoiceWebSocketServer", () => {
@@ -177,7 +143,7 @@ describe("createVoiceWebSocketServer", () => {
       type: "error",
       component: "transport",
       category: "invalid_input",
-      message: "Raw binary websocket audio is disabled; use syrinx.audio.v1 or JSON audio frames",
+      message: "Raw binary websocket audio is disabled; use syrinx.audio.v2 or JSON audio frames",
     });
     expect(received).toEqual([]);
 
@@ -208,7 +174,7 @@ describe("createVoiceWebSocketServer", () => {
       encoding: "opus",
       supportedInputCodecs: ["pcm_s16le", "opus"],
       channels: 1,
-      binaryEnvelope: "syrinx.audio.v1",
+      binaryEnvelope: "syrinx.audio.v2",
       rawBinaryInput: true,
       maxInboundMessageBytes: 2097152,
     });
@@ -573,10 +539,8 @@ describe("createVoiceWebSocketServer", () => {
       encoding: "opus",
       channels: 1,
     });
-    const envelope = decodeTestBinaryAudioEnvelope(await audioMessage);
+    const envelope = decodeSyrinxAudioEnvelope(await audioMessage);
     expect(envelope.header).toMatchObject({
-      type: "audio",
-      contextId: "turn-2",
       sequence: 1,
       sampleRateHz: 48000,
       encoding: "opus",
@@ -1290,15 +1254,7 @@ describe("createVoiceWebSocketServer", () => {
     const [client] = await openBrowserClientAndReadReady(websocketUrl(port));
     const samples48k = new Int16Array([0, 3000, 6000, 9000, 12000, 15000]);
 
-    client.send(encodeTestBinaryAudioEnvelope({
-      type: "audio",
-      contextId: "turn-envelope",
-      sampleRateHz: 48000,
-      encoding: "pcm_s16le",
-      channels: 1,
-      byteLength: samples48k.byteLength,
-      sequence: 7,
-    }, new Uint8Array(samples48k.buffer)));
+    sendTurnAudio(client, "turn-envelope", { sampleRateHz: 48000, sequence: 7 }, new Uint8Array(samples48k.buffer));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(received).toEqual([
@@ -1308,46 +1264,6 @@ describe("createVoiceWebSocketServer", () => {
       }),
     ]);
     expect(received[0]!.audio).toEqual(pcm16SamplesToBytes(new StreamingPcm16Resampler(48000, 16000).process(samples48k)));
-
-    client.close();
-    await server.close();
-  });
-
-  it("routes odd-offset binary envelope PCM through the session VAD branch", async () => {
-    const session = new VoiceAgentSession({ plugins: {} });
-    const probe = new VadAlignmentProbe();
-    session.registerPlugin("vad_alignment_probe", probe);
-    const transportErrors: any[] = [];
-    session.bus.on("pipeline.error", (pkt) => {
-      transportErrors.push(pkt);
-    });
-
-    const { server, port } = await startLoopbackTransportServer(createVoiceWebSocketServer, {
-      inputSampleRateHz: 16000,
-      createSession: () => session,
-      contextId: () => "turn-test",
-    });
-
-    const [client] = await openBrowserClientAndReadReady(websocketUrl(port));
-    const audio = pcm16SamplesToBytes(new Int16Array([0, 32767, -32768, 16384]));
-    const contexts = Array.from({ length: 8 }, (_, i) => `turn-envelope-vad-${"x".repeat(i)}`);
-    for (const [index, contextId] of contexts.entries()) {
-      client.send(encodeTestBinaryAudioEnvelope({
-        type: "audio",
-        contextId,
-        sampleRateHz: 16000,
-        encoding: "pcm_s16le",
-        channels: 1,
-        byteLength: audio.byteLength,
-        sequence: index + 1,
-      }, audio));
-    }
-    await waitForCondition(() => probe.observed.length === contexts.length, 500);
-
-    expect(transportErrors).toEqual([]);
-    const oddOffsetPacket = probe.observed.find((entry) => entry.byteOffsetParity === 1);
-    expect(probe.observed.map((entry) => entry.byteOffsetParity)).toContain(1);
-    expect(oddOffsetPacket?.samples).toEqual([0, 32767, -32768, 16384]);
 
     client.close();
     await server.close();
@@ -1375,23 +1291,9 @@ describe("createVoiceWebSocketServer", () => {
       });
     });
 
-    client.send(encodeTestBinaryAudioEnvelope({
-      type: "audio",
-      contextId: "turn-envelope-rate",
-      sampleRateHz: 48000,
-      encoding: "pcm_s16le",
-      channels: 1,
-      byteLength: 12,
-    }, new Uint8Array(new Int16Array([0, 3000, 6000, 9000, 12000, 15000]).buffer)));
+    sendTurnAudio(client, "turn-envelope-rate", { sampleRateHz: 48000 }, new Uint8Array(new Int16Array([0, 3000, 6000, 9000, 12000, 15000]).buffer));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    client.send(encodeTestBinaryAudioEnvelope({
-      type: "audio",
-      contextId: "turn-envelope-rate",
-      sampleRateHz: 44100,
-      encoding: "pcm_s16le",
-      channels: 1,
-      byteLength: 8,
-    }, new Uint8Array(new Int16Array([0, 1000, 2000, 3000]).buffer)));
+    sendTurnAudio(client, "turn-envelope-rate", { sampleRateHz: 44100 }, new Uint8Array(new Int16Array([0, 1000, 2000, 3000]).buffer));
 
     await expect(errorMessage).resolves.toMatchObject({
       type: "error",
@@ -1428,25 +1330,9 @@ describe("createVoiceWebSocketServer", () => {
     });
     const audio = new Uint8Array(new Int16Array([0, 1000]).buffer);
 
-    client.send(encodeTestBinaryAudioEnvelope({
-      type: "audio",
-      contextId: "turn-envelope-sequence",
-      sampleRateHz: 16000,
-      encoding: "pcm_s16le",
-      channels: 1,
-      byteLength: audio.byteLength,
-      sequence: 5,
-    }, audio));
+    sendTurnAudio(client, "turn-envelope-sequence", { sampleRateHz: 16000, sequence: 5 }, audio);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    client.send(encodeTestBinaryAudioEnvelope({
-      type: "audio",
-      contextId: "turn-envelope-sequence",
-      sampleRateHz: 16000,
-      encoding: "pcm_s16le",
-      channels: 1,
-      byteLength: audio.byteLength,
-      sequence: 4,
-    }, audio));
+    sendTurnAudio(client, "turn-envelope-sequence", { sampleRateHz: 16000, sequence: 4 }, audio);
 
     await expect(errorMessage).resolves.toMatchObject({
       type: "error",
@@ -1460,7 +1346,7 @@ describe("createVoiceWebSocketServer", () => {
     await server.close();
   });
 
-  it("rejects enveloped audio without valid sample-rate metadata", async () => {
+  it("rejects enveloped audio with an unknown sample-rate code", async () => {
     const session = new VoiceAgentSession({ plugins: {} });
     const received: UserAudioReceivedPacket[] = [];
     session.bus.on("user.audio_received", (pkt) => {
@@ -1482,19 +1368,13 @@ describe("createVoiceWebSocketServer", () => {
       });
     });
 
-    client.send(encodeTestBinaryAudioEnvelope({
-      type: "audio",
-      contextId: "turn-envelope",
-      encoding: "pcm_s16le",
-      channels: 1,
-      byteLength: 4,
-    }, new Uint8Array([1, 2, 3, 4])));
+    client.send(corruptFrame((frame) => { frame[5] = 9; }));
 
     await expect(errorMessage).resolves.toMatchObject({
       type: "error",
       component: "transport",
       category: "invalid_input",
-      message: "Syrinx binary audio envelope sampleRateHz must be a positive integer",
+      message: "Unsupported Syrinx binary audio sampleRateHz code: 9",
     });
     expect(received).toEqual([]);
 
@@ -1524,15 +1404,7 @@ describe("createVoiceWebSocketServer", () => {
       });
     });
 
-    client.send(encodeTestBinaryAudioEnvelope({
-      type: "audio",
-      contextId: "turn-envelope",
-      sampleRateHz: 16000,
-      encoding: "pcm_s16le",
-      channels: 1,
-      byteLength: 640,
-      durationMs: 200,
-    }, new Uint8Array(640)));
+    client.send(corruptFrame((frame) => { frame[6] = 200; }));
 
     await expect(errorMessage).resolves.toMatchObject({
       type: "error",
@@ -1574,7 +1446,7 @@ describe("createVoiceWebSocketServer", () => {
       sampleRateHz: 16000,
     });
 
-    const envelope = decodeTestBinaryAudioEnvelope(await binaryMessage);
+    const envelope = decodeSyrinxAudioEnvelope(await binaryMessage);
     expect(envelope.header).toMatchObject({
       encoding: "pcm_s16le",
       sampleRateHz: 16000,
@@ -1583,7 +1455,7 @@ describe("createVoiceWebSocketServer", () => {
 
     expect(envelope.audio.byteLength % 2).toBe(0);
     const expectedDurationMs = Math.round((envelope.audio.byteLength / 2 / 16000) * 1000);
-    expect(Math.abs((envelope.header.durationMs ?? -1) - expectedDurationMs)).toBeLessThanOrEqual(1);
+    expect(Math.abs((envelope.header.durationMs) - expectedDurationMs)).toBeLessThanOrEqual(1);
 
     client.close();
     await server.close();
@@ -1598,7 +1470,7 @@ describe("createVoiceWebSocketServer", () => {
     });
 
     const [client, ready] = await openBrowserClientAndReadReady(websocketUrl(port));
-    expect(ready.audio).toMatchObject({ binaryEnvelope: "syrinx.audio.v1" });
+    expect(ready.audio).toMatchObject({ binaryEnvelope: "syrinx.audio.v2" });
 
     const binaryMessage = new Promise<Buffer>((resolve) => {
       client.on("message", (data, isBinary) => {
@@ -1616,17 +1488,14 @@ describe("createVoiceWebSocketServer", () => {
       sampleRateHz: 16000,
     });
 
-    const envelope = decodeTestBinaryAudioEnvelope(await binaryMessage);
+    const envelope = decodeSyrinxAudioEnvelope(await binaryMessage);
     expect(envelope.header).toMatchObject({
-      type: "audio",
-      contextId: "turn-tts",
       sequence: 1,
       sampleRateHz: 48000,
       encoding: "opus",
       channels: 1,
     });
     expect(envelope.audio.byteLength).toBeGreaterThan(0);
-    expect(envelope.header.byteLength).toBe(envelope.audio.byteLength);
 
     client.close();
     await server.close();
@@ -1846,16 +1715,7 @@ describe("createVoiceWebSocketServer", () => {
     const encoder = new OpusEncoder({ channels: 1, sample_rate: 48000, application: "voip" });
     const opus = encoder.encode(pcm16SamplesToBytes(pcm));
 
-    client.send(encodeTestBinaryAudioEnvelope({
-      type: "audio",
-      contextId: "turn-opus",
-      sampleRateHz: 48000,
-      sequence: 1,
-      encoding: "opus",
-      channels: 1,
-      byteLength: opus.byteLength,
-      durationMs: BROWSER_OPUS_FRAME_DURATION_MS,
-    }, opus));
+    sendTurnAudio(client, "turn-opus", { sampleRateHz: 48000, sequence: 1, encoding: "opus", durationMs: BROWSER_OPUS_FRAME_DURATION_MS }, opus);
 
     await waitForCondition(() => received.length > 0, 2_000);
     expect(received[0]!.audio.byteLength).toBeGreaterThan(0);

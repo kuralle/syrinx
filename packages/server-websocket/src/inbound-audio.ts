@@ -1,9 +1,8 @@
-// SPDX-License-Identifier: MIT
-
 import {
   SYRINX_AUDIO_ENVELOPE_NAME,
   decodeSyrinxAudioEnvelope,
   hasSyrinxAudioEnvelope,
+  type TurnEpochMap,
 } from "@kuralle-syrinx/core";
 import {
   pcm16BytesToSamples,
@@ -12,10 +11,13 @@ import {
   type StreamingPcm16Resampler,
 } from "@kuralle-syrinx/core/audio";
 
+import { contextIdForEpoch } from "./turn-epoch.js";
+
 export type OpusIngressDecoder = (wire: Uint8Array, sampleRateHz: number) => Uint8Array;
 
 export interface DecodedInboundBinaryAudio {
   readonly contextId?: string;
+  readonly turnEpoch: number;
   readonly sampleRateHz: number;
   readonly sequence?: number;
   readonly audio: Uint8Array;
@@ -30,6 +32,7 @@ export function decodeInboundBinaryAudio(
   data: Uint8Array,
   defaultSampleRateHz: number,
   rawBinaryInput: boolean,
+  turnEpochs: TurnEpochMap,
   engineInputSampleRateHz: number,
   streamingResamplers: Map<string, StreamingPcm16Resampler>,
   decodeOpusIngress: OpusIngressDecoder | null,
@@ -38,24 +41,22 @@ export function decodeInboundBinaryAudio(
     if (!rawBinaryInput) {
       throw new Error(`Raw binary websocket audio is disabled; use ${SYRINX_AUDIO_ENVELOPE_NAME} or JSON audio frames`);
     }
-    return { sampleRateHz: defaultSampleRateHz, audio: data };
+    return { turnEpoch: 0, sampleRateHz: defaultSampleRateHz, audio: data };
   }
   const { header, audio } = decodeSyrinxAudioEnvelope(data);
-  const sampleRateHz = requirePositiveIntegerFromHeader(header.sampleRateHz) ?? defaultSampleRateHz;
+  const contextId = contextIdForEpoch(turnEpochs, header.turnEpoch);
   const isOpus = header.encoding === "opus";
+  if (!isOpus && header.encoding !== "pcm_s16le") {
+    throw new Error(`Browser websocket audio must be pcm_s16le or opus, got ${header.encoding}`);
+  }
   const wireAudio = isOpus
-    ? decodeOpusIngressMessage(audio, sampleRateHz, decodeOpusIngress, engineInputSampleRateHz, streamingResamplers)
+    ? decodeOpusIngressMessage(audio, header.sampleRateHz, decodeOpusIngress, engineInputSampleRateHz, streamingResamplers)
     : audio;
-  // Opus ingress is decoded AND resampled to the engine rate inside
-  // decodeOpusIngressMessage, so the returned PCM is already at engineInputSampleRateHz.
-  // Report that as its rate — reporting the 48 kHz *header* rate made the caller
-  // resample the already-16 kHz audio a second time, delivering ~1/3 the samples
-  // (3× sped-up audio → STT garbage). PCM carries its true header source rate.
-  const effectiveSampleRateHz = isOpus ? engineInputSampleRateHz : sampleRateHz;
   return {
-    contextId: typeof header.contextId === "string" && header.contextId.length > 0 ? header.contextId : undefined,
-    sampleRateHz: effectiveSampleRateHz,
-    sequence: header.sequence,
+    contextId,
+    turnEpoch: header.turnEpoch,
+    sampleRateHz: isOpus ? engineInputSampleRateHz : header.sampleRateHz,
+    sequence: header.sequence === 0 ? undefined : header.sequence,
     audio: wireAudio,
   };
 }
@@ -101,9 +102,4 @@ export function resampleAudioBytes(
   const samples = pcm16BytesToSamples(audio);
   const resampled = resamplePcm16Streaming(streamingResamplers, samples, sourceSampleRateHz, targetSampleRateHz);
   return pcm16SamplesToBytes(resampled);
-}
-
-function requirePositiveIntegerFromHeader(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) return null;
-  return value;
 }

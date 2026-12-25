@@ -1,7 +1,6 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import {
+  MediaPlane,
   PipelineBusImpl,
   Route,
   VoiceAgentSession as VoiceAgentSessionImpl,
@@ -21,7 +20,6 @@ import { CORE_METRICS_FIELDS } from "./turn-metrics.js";
 
 const KEEP_ALIVE_KEY = "voice.edge.keep_alive";
 
-/** Scheduler whose tasks fire only when the test calls fire() — no real timers. */
 class ManualScheduler implements Scheduler {
   readonly tasks = new Map<string, ScheduledCallback>();
   schedule(key: string, _delayMs: number, cb: ScheduledCallback): void {
@@ -82,14 +80,6 @@ class FakeSocket implements ManagedSocket {
   }
 }
 
-/**
- * `fakeSession` swaps out the real session's internal state machine for raw bus
- * pushes, so these tests exercise the edge transport in isolation. `metrics` now
- * derives from the session's own `turn_latency` event rather than raw packets, so
- * this fake also needs a real (if minimal) `on`/`off` pub-sub plus a way for a test
- * to fire `turn_latency` itself — `fireTurnLatency` stands in for what the real
- * session's `fireTurnLatency` would have computed for the packets it drove.
- */
 interface FakeVoiceAgentSession extends VoiceAgentSession {
   readonly fireTurnLatency: (event: Parameters<VoiceAgentSessionEvents["turn_latency"]>[0]) => void;
 }
@@ -100,7 +90,7 @@ function fakeSession(received: UserAudioReceivedPacket[] = []): FakeVoiceAgentSe
     received.push(pkt as UserAudioReceivedPacket);
   });
   const listeners = new Map<string, Set<(event: unknown) => void>>();
-  return {
+  return withMediaPlane({
     bus,
     committedTranscript: () => [],
     async start() {
@@ -121,7 +111,7 @@ function fakeSession(received: UserAudioReceivedPacket[] = []): FakeVoiceAgentSe
     fireTurnLatency(event: unknown) {
       for (const handler of listeners.get("turn_latency") ?? []) handler(event);
     },
-  } as unknown as FakeVoiceAgentSession;
+  }) as unknown as FakeVoiceAgentSession;
 }
 
 function runConnection(
@@ -149,37 +139,18 @@ function waitForReady(socket: FakeSocket): void {
   expect(socket.json().some((m) => m.type === "ready")).toBe(true);
 }
 
-function encodeEnvelopeFrame(
-  sequence: number,
-  audio: Uint8Array,
-  contextId = "turn-envelope",
-): Uint8Array {
-  return encodeSyrinxAudioEnvelope({
-    type: "audio",
-    contextId,
-    sampleRateHz: 16000,
-    encoding: "pcm_s16le",
-    channels: 1,
-    byteLength: audio.byteLength,
-    sequence,
-  }, audio);
-}
-
-function findOddAndEvenEnvelopeFrames(
-  pcm: Uint8Array,
-): { ordered: [Uint8Array, Uint8Array]; odd: Uint8Array; even: Uint8Array } {
-  const candidates: Array<{ frame: Uint8Array; parity: number; sequence: number }> = [];
-  for (let index = 0; index < 32; index += 1) {
-    const frame = encodeEnvelopeFrame(index + 1, pcm, `turn-envelope-${"x".repeat(index)}`);
-    candidates.push({ frame, parity: frame.byteLength % 2, sequence: index + 1 });
-  }
-  const odd = candidates.find((entry) => entry.parity === 1);
-  const even = candidates.find((entry) => entry.parity === 0 && entry.sequence > (odd?.sequence ?? 0));
-  if (!odd || !even) throw new Error("Could not construct odd and even envelope frame lengths");
-  const ordered = odd.sequence < even.sequence
-    ? [odd.frame, even.frame] as [Uint8Array, Uint8Array]
-    : [even.frame, odd.frame] as [Uint8Array, Uint8Array];
-  return { ordered, odd: odd.frame, even: even.frame };
+function withMediaPlane<T extends { readonly bus: PipelineBusImpl }>(session: T): T & { readonly media: MediaPlane } {
+  const media = new MediaPlane();
+  media.onInbound((frame) => {
+    session.bus.push(Route.Media, {
+      kind: "user.audio_received",
+      contextId: frame.contextId,
+      timestampMs: frame.timestampMs,
+      audio: frame.bytes,
+      sampleRateHz: frame.sampleRateHz,
+    });
+  });
+  return { ...session, media };
 }
 
 describe("edge keep-alive / idle close", () => {
@@ -191,7 +162,6 @@ describe("edge keep-alive / idle close", () => {
     expect(socket.json().some((m) => m.type === "ready")).toBe(true);
     expect(scheduler.tasks.has(KEEP_ALIVE_KEY)).toBe(true);
 
-    // A fresh heartbeat with recent client activity must re-arm, not close.
     await scheduler.fire(KEEP_ALIVE_KEY);
     expect(socket.disposed).toBe(false);
     expect(scheduler.tasks.has(KEEP_ALIVE_KEY)).toBe(true);
@@ -202,7 +172,6 @@ describe("edge keep-alive / idle close", () => {
     const scheduler = new ManualScheduler();
     await runConnection(socket, scheduler, { idleTimeoutMs: 30, keepAliveIntervalMs: 1_000 });
 
-    // No further client traffic; let the idle window elapse, then beat.
     await new Promise((r) => setTimeout(r, 60));
     await scheduler.fire(KEEP_ALIVE_KEY);
 
@@ -216,7 +185,7 @@ describe("edge keep-alive / idle close", () => {
     await runConnection(socket, scheduler, { idleTimeoutMs: 30, keepAliveIntervalMs: 1_000 });
 
     await new Promise((r) => setTimeout(r, 60));
-    socket.emit(JSON.stringify({ type: "ping" })); // refreshes lastClientMessageMs
+    socket.emit(JSON.stringify({ type: "ping" }));
     await scheduler.fire(KEEP_ALIVE_KEY);
 
     expect(socket.disposed).toBe(false);
@@ -234,29 +203,36 @@ describe("edge keep-alive / idle close", () => {
 });
 
 describe("edge inbound binary audio envelopes", () => {
-  it("decodes syrinx.audio.v1 envelopes into even PCM payloads", async () => {
+  it("routes binary frames to the announced turn, and epoch 0 to the current turn", async () => {
     const received: UserAudioReceivedPacket[] = [];
     const socket = new FakeSocket();
-    const scheduler = new ManualScheduler();
-    await runConnection(socket, scheduler, { received });
+    await runConnection(socket, new ManualScheduler(), { received });
+    waitForReady(socket);
+    const pcm = pcm16SamplesToBytes(new Int16Array([0, 32767, -32768, 16384]));
+
+    socket.emit(JSON.stringify({ type: "turn_change", turnId: "turn-a", turnEpoch: 2 }));
+    socket.emit(encodeSyrinxAudioEnvelope({ sampleRateHz: 16000, sequence: 1, turnEpoch: 2 }, pcm), true);
+    socket.emit(encodeSyrinxAudioEnvelope({ sampleRateHz: 16000, sequence: 2 }, pcm), true);
+
+    expect(received.map((pkt) => pkt.contextId)).toEqual(["turn-a", "turn-a"]);
+    expect(received.map((pkt) => pkt.audio)).toEqual([pcm, pcm]);
+    expect(socket.json().some((m) => m.type === "error")).toBe(false);
+  });
+
+  it("rejects a frame whose turn was never announced", async () => {
+    const received: UserAudioReceivedPacket[] = [];
+    const socket = new FakeSocket();
+    await runConnection(socket, new ManualScheduler(), { received });
     waitForReady(socket);
 
-    const pcm = pcm16SamplesToBytes(new Int16Array([0, 32767, -32768, 16384]));
-    const { ordered, odd: oddHeaderFrame, even: evenHeaderFrame } = findOddAndEvenEnvelopeFrames(pcm);
-    expect(oddHeaderFrame.byteLength % 2).toBe(1);
-    expect(evenHeaderFrame.byteLength % 2).toBe(0);
+    socket.emit(encodeSyrinxAudioEnvelope({ sampleRateHz: 16000, turnEpoch: 40 }, new Uint8Array(2)), true);
 
-    for (const frame of ordered) socket.emit(frame, true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(received).toHaveLength(2);
-    for (const packet of received) {
-      expect(packet.kind).toBe("user.audio_received");
-      expect(packet.contextId?.startsWith("turn-envelope")).toBe(true);
-      expect(packet.audio.byteLength % 2).toBe(0);
-      expect(packet.audio).toEqual(pcm);
-    }
-    expect(socket.json().some((m) => m.type === "error")).toBe(false);
+    expect(received).toEqual([]);
+    expect(socket.json().at(-1)).toMatchObject({
+      type: "error",
+      category: "invalid_input",
+      message: "Websocket audio turnEpoch 40 was never announced with turn_change",
+    });
   });
 
   it("rejects raw binary audio unless rawBinaryInput is enabled", async () => {
@@ -274,7 +250,7 @@ describe("edge inbound binary audio envelopes", () => {
       type: "error",
       component: "transport",
       category: "invalid_input",
-      message: "Raw binary websocket audio is disabled; use syrinx.audio.v1 or JSON audio frames",
+      message: "Raw binary websocket audio is disabled; use syrinx.audio.v2 or JSON audio frames",
     });
   });
 });
@@ -291,7 +267,7 @@ describe("edge inbound JSON audio (sample-rate handling)", () => {
     bus.on("turn.change", (p) => {
       turns.push(p as { contextId: string; previousContextId?: string });
     });
-    return {
+    return withMediaPlane({
       bus,
       async start() {
         void bus.start();
@@ -303,7 +279,7 @@ describe("edge inbound JSON audio (sample-rate handling)", () => {
       off() {},
       requestClientInterrupt() {},
       noteSessionStart() {},
-    } as unknown as VoiceAgentSession;
+    }) as unknown as VoiceAgentSession;
   }
 
   it("resamples JSON audio from the client sampleRateHz to the engine input rate", async () => {
@@ -318,7 +294,6 @@ describe("edge inbound JSON audio (sample-rate handling)", () => {
     });
     waitForReady(socket);
 
-    // 8 kHz mono PCM16 → engine default 16 kHz: sample count (and byte length) should ~double.
     const pcm8k = pcm16SamplesToBytes(new Int16Array(80).fill(1000));
     socket.emit(
       JSON.stringify({ type: "audio", audio: Buffer.from(pcm8k).toString("base64"), sampleRateHz: 8000, contextId: "json-turn" }),
@@ -326,9 +301,7 @@ describe("edge inbound JSON audio (sample-rate handling)", () => {
     await new Promise((r) => setTimeout(r, 20));
 
     expect(audio).toHaveLength(1);
-    // BUG: JSON path pushed raw 8 kHz bytes unchanged instead of resampling to 16 kHz.
     expect(audio[0]!.audio.byteLength).toBeGreaterThan(pcm8k.byteLength * 1.5);
-    // BUG: JSON path never emitted turn.change on contextId rotation (text/binary branches do).
     expect(turns.some((t) => t.contextId === "json-turn")).toBe(true);
   });
 });
@@ -358,10 +331,10 @@ describe("edge recorder finalize on disconnect", () => {
     });
     waitForReady(socket);
 
-    socket.emitError(new Error("abnormal disconnect")); // error path, no clean onClose
+    socket.emitError(new Error("abnormal disconnect"));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(calls).toHaveLength(1); // recording must still be finalized
+    expect(calls).toHaveLength(1);
   });
 
   it("finalizes exactly once when both an error and a close fire", async () => {
@@ -377,10 +350,10 @@ describe("edge recorder finalize on disconnect", () => {
     waitForReady(socket);
 
     socket.emitError(new Error("drop"));
-    socket.dispose(); // fires onClose
+    socket.dispose();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(calls).toHaveLength(1); // idempotent teardown — not twice
+    expect(calls).toHaveLength(1);
   });
 });
 
@@ -482,7 +455,6 @@ describe("edge tool-call cues (G3/WBS-3)", () => {
     expect(socket.json()).toContainEqual({
       type: "tool_call_failed", turnId: "turn-1", toolId: "t1", toolName: "consult_knowledge",
     });
-    // Barge-in downlink unaffected — the flush messages still went out.
     expect(socket.json().some((m) => m.type === "audio_clear")).toBe(true);
   });
 });
@@ -499,7 +471,7 @@ describe("edge client playout progress", () => {
     bus.on("tts.playout_progress", (p) => {
       progress.push(p as unknown as ProgressPacket);
     });
-    return {
+    return withMediaPlane({
       bus,
       async start() {
         void bus.start();
@@ -511,7 +483,7 @@ describe("edge client playout progress", () => {
       off() {},
       requestClientInterrupt() {},
       noteSessionStart() {},
-    } as unknown as VoiceAgentSession;
+    }) as unknown as VoiceAgentSession;
   }
 
   it("maps a client playout_progress message onto a tts.playout_progress bus packet", async () => {
@@ -602,16 +574,14 @@ describe("edge background audio", () => {
       kind: "tts.audio",
       contextId: "bg-turn",
       timestampMs: Date.now(),
-      audio: pcm16SamplesToBytes(new Int16Array(4)), // silent speech chunk
+      audio: pcm16SamplesToBytes(new Int16Array(4)),
       sampleRateHz: 16000,
     });
     await new Promise((r) => setTimeout(r, 20));
 
-    // Recorder saw the CLEAN chunk.
     expect(recorded).toHaveLength(1);
     expect(Array.from(recorded[0]!)).toEqual([0, 0, 0, 0]);
 
-    // The wire envelope carries the bed: 2000 × 0.5 gain × 0.5 duck = 500.
     const binary = socket.sent.find((d): d is Uint8Array => d instanceof Uint8Array);
     expect(binary).toBeDefined();
     const wireSamples = new Int16Array(binary!.buffer.slice(binary!.byteOffset + (binary!.byteLength - 8)));
@@ -620,11 +590,6 @@ describe("edge background audio", () => {
 });
 
 describe("edge turn metrics (LDT-18 parity)", () => {
-  // LDT-18: a complete turn on wrangler dev -> CascadedVoiceAgent produced no `metrics`
-  // message — the Node websocket path (index.ts) emits it, the Workers/DO edge path
-  // (edge.ts) silently did not. This must not regress silently on either side: this
-  // test and the Node-side "emits populated metrics after paced TTS playout completes"
-  // test (index.test.ts) both assert the exact same FULLY_MEASURED_METRICS_FIELDS set.
   it("emits a populated metrics message once client-reported playout completes", async () => {
     const socket = new FakeSocket();
     const scheduler = new ManualScheduler();
@@ -666,10 +631,6 @@ describe("edge turn metrics (LDT-18 parity)", () => {
       audio: pcm16SamplesToBytes(new Int16Array(640).fill(1000)),
       sampleRateHz: 16000,
     });
-    // fakeSession bypasses the real session's state machine, so it cannot compute its
-    // own turn_latency — stand in for what the real session would have derived from
-    // the packets above (see index.test.ts's equivalent Node-path assertion for the
-    // same numbers, driven through a real VoiceAgentSession).
     session.fireTurnLatency({
       tsMs: speechEndMs + 700,
       turnId: "metrics-turn",
@@ -683,12 +644,6 @@ describe("edge turn metrics (LDT-18 parity)", () => {
       backchannelUsed: false,
     });
 
-    // Edge is client-paced: the browser reports playout position/completion over the
-    // wire instead of the server pacing it internally (that's the Node path). There is
-    // no `tts.playout_started` here, so the FIRST progress report is taken as the moment
-    // audio began playing — otherwise this runtime would silently report a poorer
-    // `metrics` than Node for the same turn, which is the drift this parity work exists
-    // to remove rather than to document.
     socket.emit(
       JSON.stringify({ type: "playout_progress", contextId: "metrics-turn", playedOutMs: 1200 }),
     );
@@ -706,14 +661,8 @@ describe("edge turn metrics (LDT-18 parity)", () => {
       ttsTtfbMs: 200,
     });
     expect(typeof (metrics as { ttfaMs?: number }).ttfaMs).toBe("number");
-    // Measured from the client's first progress report, not omitted: a browser that
-    // paces its own playout knows this, and Node reports it, so edge must too.
     expect((metrics as { firstAudioPlayedMs?: number }).firstAudioPlayedMs).toBeGreaterThan(0);
     expect((metrics as { lastAudioPlayedMs?: number }).lastAudioPlayedMs).toBeGreaterThan(0);
-    // Parity: the Node websocket path emits this same core field set (index.test.ts
-    // "emits populated metrics after paced TTS playout completes"). With the played
-    // marks now measured on both, there is no field a browser session gets on one
-    // runtime and not the other.
     for (const field of CORE_METRICS_FIELDS) expect(metrics).toHaveProperty(field);
   });
 
@@ -738,11 +687,6 @@ describe("edge turn metrics (LDT-18 parity)", () => {
       if (metric.name === "metrics.unmeasured_turn") unmeasured.push(metric);
     });
 
-    // A text-injected turn: no vad.speech_ended / eos.turn_complete, so the real
-    // session never anchors a turn_latency for it (see voice-agent-session.ts
-    // fireTurnLatency) — this fake correctly emits nothing (no fireTurnLatency
-    // call), matching that. The tts.end floor still runs (client never reports
-    // playout) but finds no stored turn_latency to derive `metrics` from.
     const textReadyMs = Date.now();
     session.bus.push(Route.Main, {
       kind: "llm.delta",
@@ -769,12 +713,6 @@ describe("edge turn metrics (LDT-18 parity)", () => {
   });
 });
 
-// Dispatch-mode audit (see @kuralle-syrinx/core's DispatchMode contract). A serial
-// (awaited, unmoded-by-default) handler on ANY kind edge.ts registers — Main lane or
-// Media lane — defers delivery of the provider's inbound socket events on Workers/DO
-// for the whole await, the exact failure this contract exists to make unrepresentable
-// at compile time. This test is the runtime backstop for handlers whose registration
-// slips past typecheck via a widened parameter type (e.g. `(pkt) => unknown`).
 describe("edge dispatch-mode audit", () => {
   interface RecordedOn {
     kind: string;
@@ -782,7 +720,6 @@ describe("edge dispatch-mode audit", () => {
     mode: { concurrent?: true; serial?: true } | undefined;
   }
 
-  /** Wraps a real PipelineBusImpl, recording every `.on()` registration's kind/async-ness/mode. */
   function auditBus(): { bus: VoiceAgentSession["bus"]; registrations: RecordedOn[] } {
     const inner = new PipelineBusImpl();
     const registrations: RecordedOn[] = [];

@@ -1,44 +1,13 @@
-// SPDX-License-Identifier: MIT
-//
-// Shared persistent-WebSocket connection manager for provider plugins.
-//
-// One long-lived socket per session that auto-reconnects with exponential
-// backoff, verifies the link before trusting a reconnect, guards against
-// concurrent reconnects, gives up fast when the socket keeps dying immediately
-// after connecting (bad key / policy rejection — backoff can't fix that), and
-// holds the connection open through idle with a KeepAlive.
-//
-// Runtime-agnostic: it drives a ManagedSocket adapter, not a concrete library.
-// Inject createNodeWsSocket (Node/Bun, via `ws`) or createWebSocketAdapter
-// (Cloudflare Workers / browser, via the built-in WebSocket). The reconnection
-// logic is identical everywhere; only the socket primitive differs.
-//
-// Reconnection model ported from Pipecat's WebsocketService
-// (services/websocket_service.py): _try_reconnect / _verify_connection /
-// quick-failure detection / disconnecting guard. Backoff reuses our equal-jitter
-// waitForRetryDelay.
-
 import { TimerScheduler, type RetryConfig, type Scheduler, waitForRetryDelay } from "@kuralle-syrinx/core";
 
-/** A WebSocket text or binary frame, normalized across runtimes. */
 export type SocketData = string | Uint8Array;
 
-/**
- * The minimal socket the connection manager drives. Implemented over Node `ws`
- * (createNodeWsSocket) or the built-in WebSocket (createWebSocketAdapter). Keeping the
- * manager behind this seam is what makes it portable to Cloudflare Workers,
- * where `ws` does not run and there are no ping frames.
- */
 export interface ManagedSocket {
   readonly isOpen: boolean;
   send(data: SocketData): void;
-  /** Fire-and-forget liveness ping (Node WS ping frame). No-op where unsupported. */
   keepAlivePing(): void;
-  /** When true, verify() sends a WS ping frame and awaits a pong (Node/Bun only). */
   readonly supportsFramePing?: boolean;
-  /** Probe liveness: Node pings and awaits a pong; the built-in WebSocket just reports readyState. */
   verify(timeoutMs: number): Promise<boolean>;
-  /** Remove listeners and close — used when replacing or tearing down. */
   dispose(): void;
   onOpen(handler: () => void): void;
   onMessage(handler: (data: SocketData, isBinary: boolean) => void): void;
@@ -46,54 +15,29 @@ export interface ManagedSocket {
   onError(handler: (err: Error) => void): void;
 }
 
-// May be async: a Cloudflare Workers socket is opened via a `fetch` upgrade.
 export type SocketFactory = (url: string, headers: Record<string, string>) => ManagedSocket | Promise<ManagedSocket>;
 
 export interface WebSocketConnectionOptions {
-  /** Build the connection URL fresh on every (re)connect. */
   readonly url: () => string;
   readonly headers?: Record<string, string>;
-  /** Creates the underlying socket for the host runtime (Node, Bun, Workers, browser). */
   readonly socketFactory: SocketFactory;
-  /** Backoff schedule for reconnect attempts (reused from the plugin's retry config). */
   readonly retry: RetryConfig;
-  /** Max reconnect attempts per disconnect burst before giving up. Defaults to retry.maxAttempts. */
   readonly maxReconnectAttempts?: number;
-  /** Periodic KeepAlive to stop idle providers from closing the socket. 0 disables. */
   readonly keepAliveIntervalMs?: number;
-  /** App-level KeepAlive payload (e.g. Deepgram `{"type":"KeepAlive"}`). When omitted a WS ping is used
-   *  (which is a no-op on built-in WebSockets — provide a message for KeepAlive on Workers/browser). */
   readonly keepAliveMessage?: () => SocketData;
-  /** A reconnect that re-opens then dies within this window counts as a quick failure. */
   readonly minStableMs?: number;
-  /** Consecutive quick failures before giving up (backoff can't fix an instantly-closing socket). */
   readonly maxQuickFailures?: number;
   readonly connectTimeoutMs?: number;
-  /** App-level round-trip liveness check used on runtimes without WS ping frames (web/workers). */
   readonly livenessProbe?: (socket: ManagedSocket) => Promise<boolean>;
-  /** Max wall-clock time for a reconnect burst before giving up. */
   readonly maxReconnectDurationMs?: number;
   readonly scheduler?: Scheduler;
   readonly onMessage: (data: SocketData, isBinary: boolean) => void;
-  /** Called once when a live connection drops unexpectedly, with the close cause — for
-   * failing in-flight work and dropping stale provider state before reconnecting. */
   readonly onConnectionLost?: (err: Error) => void;
-  /** Called before each reconnect attempt so the consumer can drop stale provider state. */
   readonly onReconnecting?: () => void;
-  /** Called after the socket is open/verified and before replay frames flush. */
   readonly onReadyBeforeReplay?: () => void;
   readonly onReconnected?: () => void;
-  /** Called when reconnection is abandoned (quick-failure loop or attempts exhausted). */
   readonly onUnrecoverable?: (err: Error) => void;
-  /**
-   * Max frames to buffer for replay-on-reconnect. 0 (default) disables replay — `send()` to a
-   * closed socket throws as before. When > 0, a `send()` that fails because the socket is not open
-   * (so the frame PROVABLY never reached the wire) is buffered and re-sent in order on the next
-   * reconnect. Frames that were sent on an open socket are never buffered, so a frame the provider
-   * may already have received is never replayed — no duplicate speech.
-   */
   readonly replayBufferSize?: number;
-  /** Observe replay activity: "deferred" (buffered), "replayed" (flushed on reconnect), "overflow" (dropped). */
   readonly onReplay?: (event: "deferred" | "replayed" | "overflow", count: number) => void;
 }
 
@@ -106,9 +50,6 @@ let connectionSequence = 0;
 export class WebSocketConnection {
   private socket: ManagedSocket | null = null;
   private ready = false;
-  /** True only once the connection is verified and onReadyBeforeReplay has been
-   * given the chance to run — send() must not reach an open-but-unconfigured
-   * socket, or caller frames beat the provider config frame on reconnect. */
   private established = false;
   private closed = false;
   private reconnecting = false;
@@ -135,24 +76,26 @@ export class WebSocketConnection {
     return Math.max(0, Math.floor(this.opts.replayBufferSize ?? 0));
   }
 
-  /** Open the initial connection. Rejects if it cannot be established (so init fails loudly). */
   async connect(): Promise<void> {
     this.closed = false;
     await this.openSocket();
+    this.markEstablished();
+  }
+
+  private markEstablished(): void {
     this.established = true;
     this.opts.onReadyBeforeReplay?.();
     this.flushReplay();
+    this.ready = true;
+    this.connResolver?.();
+    this.connResolver = null;
+    this.connRejecter = null;
   }
 
   get isReady(): boolean {
     return this.ready;
   }
 
-  /**
-   * Send a frame. If the socket is not open: when replay is enabled (`replayBufferSize > 0`) the
-   * frame is buffered for replay on reconnect (it provably never reached the wire); otherwise this
-   * throws and the caller decides how to retry/report.
-   */
   send(payload: SocketData): void {
     if (!this.socket || !this.socket.isOpen || !this.established) {
       if (this.replayBufferSize > 0 && !this.closed) {
@@ -173,7 +116,6 @@ export class WebSocketConnection {
     }
   }
 
-  /** Re-send frames buffered during a disconnect gap, in order, on the reconnected socket. */
   private flushReplay(): void {
     if (this.pendingReplay.length === 0) return;
     const frames = this.pendingReplay;
@@ -218,11 +160,6 @@ export class WebSocketConnection {
     this.socket = null;
   }
 
-  /**
-   * Force a reconnect now — for when the provider stream is wedged but the socket
-   * still looks open (e.g. an unanswered Finalize). Safe no-op if closed or a
-   * reconnect is already running.
-   */
   reset(): void {
     if (this.closed || this.reconnecting) return;
     this.abortPendingOpen(new Error("WebSocket connection reset"));
@@ -279,11 +216,6 @@ export class WebSocketConnection {
           fn();
         };
 
-        // settle() resolves THIS attempt's promise and is always safe to call (it
-        // is idempotent and owned by this socket). The shared connection state,
-        // however, must only be touched by the *current* socket: a socket replaced
-        // by a reconnect can emit a late close/message, and acting on it would
-        // clobber the healthy connection or trigger a spurious reconnect.
         const bindSocket = (active: ManagedSocket): boolean => active === this.socket;
 
         this.abortOpen = () => {
@@ -303,12 +235,8 @@ export class WebSocketConnection {
             created.onOpen(() => {
               settle(resolve);
               if (!bindSocket(created)) return;
-              this.ready = true;
               this.lastConnectAtMs = Date.now();
               this.startKeepAlive();
-              this.connResolver?.();
-              this.connResolver = null;
-              this.connRejecter = null;
             });
 
             created.onMessage((data, isBinary) => {
@@ -394,9 +322,6 @@ export class WebSocketConnection {
         }
       }
 
-      // Quick-failure guard: a socket that re-opens then dies within minStableMs,
-      // repeatedly, will never be fixed by backoff (the handshake keeps
-      // succeeding — usually a bad key or policy rejection). Stop and surface it.
       if (this.lastConnectAtMs > 0 && Date.now() - this.lastConnectAtMs < this.minStableMs) {
         this.quickFailures += 1;
         if (this.quickFailures >= this.maxQuickFailures) {
@@ -426,14 +351,11 @@ export class WebSocketConnection {
           await this.openSocket();
           if (this.socket && (await this.verifyConnection(VERIFY_TIMEOUT_MS))) {
             this.scheduleReconnectBurstReset();
-            this.established = true;
-            this.opts.onReadyBeforeReplay?.();
-            this.flushReplay();
+            this.markEstablished();
             this.opts.onReconnected?.();
             return;
           }
         } catch {
-          // openSocket rejected — fall through to backoff and retry
         }
         if (this.closed) return;
         await waitForRetryDelay(attempt, this.opts.retry);

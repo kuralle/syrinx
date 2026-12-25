@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 
 import {
@@ -14,7 +12,6 @@ import {
 
 const at = (message: unknown, atMs: number) => ({ message: message as never, atMs });
 
-/** Index into turns/toolCalls with a loud failure instead of a non-null assertion. */
 function turnAt(r: SessionRecord, i: number): TurnRecord {
   const t = r.turns[i];
   if (!t) throw new Error(`expected a turn at index ${i}, got ${r.turns.length} turn(s)`);
@@ -29,13 +26,13 @@ function toolAt(t: TurnRecord, i: number): ToolCall {
 describe("session record — config", () => {
   it("captures negotiated params from ready", () => {
     const r = buildSessionRecord([
-      at({ type: "ready", sessionId: "s1", resumeWindowMs: 30_000, audio: { inputSampleRateHz: 16000, outputSampleRateHz: 24000, encoding: "pcm_s16le", channels: 1, binaryEnvelope: "syrinx.audio.v1" } }, 0),
+      at({ type: "ready", sessionId: "s1", resumeWindowMs: 30_000, audio: { inputSampleRateHz: 16000, outputSampleRateHz: 24000, encoding: "pcm_s16le", channels: 1, binaryEnvelope: "syrinx.audio.v2" } }, 0),
     ]);
     expect(r.config.sessionId).toBe("s1");
     expect(r.config.inputSampleRateHz).toBe(16000);
     expect(r.config.outputSampleRateHz).toBe(24000);
     expect(r.config.encoding).toBe("pcm_s16le");
-    expect(r.config.binaryEnvelope).toBe("syrinx.audio.v1");
+    expect(r.config.binaryEnvelope).toBe("syrinx.audio.v2");
     expect(r.config.resumeWindowMs).toBe(30_000);
     expect(r.turns).toHaveLength(0);
   });
@@ -47,7 +44,6 @@ describe("session record — config", () => {
 });
 
 describe("session record — unknown message types", () => {
-  // Proven on the Cloudflare path: the agents SDK sends these before `ready`.
   it("tolerates cf_agent_* arriving before ready without throwing or creating turns", () => {
     const r = buildSessionRecord([
       at({ type: "cf_agent_identity", id: "abc" }, 0),
@@ -94,14 +90,14 @@ describe("session record — turn assembly", () => {
     const t = turnAt(r, 0);
     expect(r.turns).toHaveLength(1);
     expect(t.userTranscript).toBe("what is the deadline");
-    expect(t.userInterim).toBeUndefined(); // interim replaced in place by the final
+    expect(t.userInterim).toBeUndefined();
     expect(t.userConfidence).toBe(0.94);
-    expect(t.agentText).toBe("The deadline is March 1."); // chunks concatenated in order
+    expect(t.agentText).toBe("The deadline is March 1.");
     expect(t.ttsAudioBytes).toBe(10_000);
     expect(t.complete).toBe(true);
     expect(t.timings?.llmTtftMs).toBe(900);
-    expect(t.timings).not.toHaveProperty("turnId"); // envelope fields stripped
-    expect(t.toolCalls).toHaveLength(1); // one call, not four — merged by id
+    expect(t.timings).not.toHaveProperty("turnId");
+    expect(t.toolCalls).toHaveLength(1);
     expect(toolAt(t, 0)).toMatchObject({ name: "lookup", result: "March 1", phase: "complete", afterMs: 800 });
   });
 
@@ -117,7 +113,7 @@ describe("session record — turn assembly", () => {
   it("keeps a turn that never completes", () => {
     const r = buildSessionRecord([at({ type: "speech_started", turnId: "t1" }, 0)]);
     expect(turnAt(r, 0).complete).toBe(false);
-    expect(turnAt(r, 0).timings).toBeUndefined(); // Workers path emits no metrics
+    expect(turnAt(r, 0).timings).toBeUndefined();
   });
 
   it("collects errors without ending the turn", () => {
@@ -155,8 +151,8 @@ describe("session record — bounded by construction", () => {
     const msgs = Array.from({ length: 6 }, (_, i) => at({ type: "agent_chunk", turnId: `t${i}`, text: "x" }, i));
     const r = buildSessionRecord(msgs, {}, limits);
     expect(r.turns).toHaveLength(3);
-    expect(r.turns.map((t) => t.turnId)).toEqual(["t3", "t4", "t5"]); // newest kept
-    expect(r.droppedTurns).toBe(3); // surfaced, not silent
+    expect(r.turns.map((t) => t.turnId)).toEqual(["t3", "t4", "t5"]);
+    expect(r.droppedTurns).toBe(3);
   });
 
   it("caps events per turn and counts the loss", () => {
@@ -165,7 +161,7 @@ describe("session record — bounded by construction", () => {
     const r = buildSessionRecord(msgs, {}, limits);
     expect(turnAt(r, 0).events).toHaveLength(5);
     expect(turnAt(r, 0).droppedEvents).toBe(7);
-    expect(turnAt(r, 0).ttsAudioBytes).toBe(12); // derived state survives event eviction
+    expect(turnAt(r, 0).ttsAudioBytes).toBe(12);
   });
 
   it("has sane defaults", () => {
@@ -196,7 +192,6 @@ describe("session record — endpointing decision", () => {
     const t = turnAt(r, 0);
     expect(t.endpointingOwner).toBe("smart_turn");
     expect(t.endpointingReason).toBe("end_of_speech");
-    // The decision is a fact about the turn, not a timing — it must not leak into timings.
     expect(t.timings).not.toHaveProperty("endpointingOwner");
     expect(t.timings).not.toHaveProperty("endpointingReason");
   });

@@ -1,6 +1,5 @@
-// SPDX-License-Identifier: MIT
-
 import { encodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
+import type { BrowserEnvelopeOptions } from "./audio.js";
 import { pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 
 export const BROWSER_OPUS_SAMPLE_RATE_HZ = 48_000;
@@ -86,33 +85,20 @@ export function pickBrowserWireCodec(
 export function encodeBrowserOpusEnvelope(
   opusPayload: Uint8Array,
   sampleRateHz: number,
-  options: { readonly contextId?: string; readonly sequence?: number },
+  options: BrowserEnvelopeOptions,
 ): Uint8Array {
-  return encodeSyrinxAudioEnvelope({
-    type: "audio",
-    contextId: options.contextId,
-    sampleRateHz,
-    sequence: options.sequence,
-    encoding: "opus",
-    channels: 1,
-    byteLength: opusPayload.byteLength,
-    durationMs: BROWSER_OPUS_FRAME_DURATION_MS,
-  }, opusPayload);
+  const { sequence, turnEpoch } = options;
+  return encodeSyrinxAudioEnvelope(
+    { sampleRateHz, sequence, turnEpoch, encoding: "opus", durationMs: BROWSER_OPUS_FRAME_DURATION_MS },
+    opusPayload,
+  );
 }
 
 export function encodeBrowserPcmEnvelope(
   audio: Uint8Array,
   sampleRateHz: number,
-  options: { readonly contextId?: string; readonly sequence?: number },
+  options: BrowserEnvelopeOptions,
 ): Uint8Array {
-  return encodeSyrinxAudioEnvelope({
-    type: "audio",
-    contextId: options.contextId,
-    sampleRateHz,
-    sequence: options.sequence,
-    encoding: "pcm_s16le",
-    channels: 1,
-    byteLength: audio.byteLength,
-    durationMs: Math.round((audio.byteLength / 2 / sampleRateHz) * 1000),
-  }, audio);
+  const { sequence, turnEpoch } = options;
+  return encodeSyrinxAudioEnvelope({ sampleRateHz, sequence, turnEpoch }, audio);
 }

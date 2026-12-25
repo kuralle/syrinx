@@ -9,7 +9,6 @@ import {
   startLoopbackTransportServer,
   openSmartPbxSocket,
   readJsonMatching,
-  registerServer,
   setupTransportTestCleanup,
   waitForCondition,
 } from "./test-helpers.js";
@@ -449,13 +448,13 @@ describe("createSmartPbxMediaStreamServer", () => {
     const session = new VoiceAgentSession({ plugins: {} });
     const metrics: ConversationMetricPacket[] = [];
     const recording: RecordAssistantAudioPacket[] = [];
-    let releaseMain: () => void = () => undefined;
-    let notifyMainBlocked: () => void = () => undefined;
-    const mainReleased = new Promise<void>((resolve) => {
-      releaseMain = resolve;
+    let releaseConsumer: () => void = () => undefined;
+    let notifyConsumerWaiting: () => void = () => undefined;
+    const consumerReleased = new Promise<void>((resolve) => {
+      releaseConsumer = resolve;
     });
-    const mainBlocked = new Promise<void>((resolve) => {
-      notifyMainBlocked = resolve;
+    const consumerWaiting = new Promise<void>((resolve) => {
+      notifyConsumerWaiting = resolve;
     });
     session.bus.on("metric.conversation", (pkt) => {
       metrics.push(pkt as ConversationMetricPacket);
@@ -464,9 +463,9 @@ describe("createSmartPbxMediaStreamServer", () => {
       recording.push(pkt as RecordAssistantAudioPacket);
     });
     session.bus.on("user.audio_received", async () => {
-      notifyMainBlocked();
-      await mainReleased;
-    }, { serial: true });
+      notifyConsumerWaiting();
+      await consumerReleased;
+    }, { concurrent: true });
     const { server, port } = await startLoopbackTransportServer(createSmartPbxMediaStreamServer, {
       outputSampleRateHz: 16000,
       outboundFrameDurationMs: 250,
@@ -497,7 +496,7 @@ describe("createSmartPbxMediaStreamServer", () => {
           payload: Buffer.from(encodePcm16ToMuLaw(new Int16Array([0, 1000, -1000, 3000]))).toString("base64"),
         },
       }));
-      await mainBlocked;
+      await consumerWaiting;
 
       client.send(JSON.stringify({ event: "hangup" }));
       await new Promise((resolve) => setTimeout(resolve, 60));
@@ -512,7 +511,7 @@ describe("createSmartPbxMediaStreamServer", () => {
         truncate: true,
       }));
     } finally {
-      releaseMain();
+      releaseConsumer();
       client.close();
       await server.close();
     }

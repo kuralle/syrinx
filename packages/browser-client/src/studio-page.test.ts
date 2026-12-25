@@ -1,32 +1,70 @@
-// SPDX-License-Identifier: MIT
-
-// Guards the standalone studio page (packages/voice-client-browser/index.html), which is
-// served raw by the dev server as a fallback when apps/studio has not been built. Its assistant-audio decoder is PCM16-only (no Opus
-// decoder), so it must declare a pcm_s16le downlink capability on connect — otherwise the
-// server streams Opus envelopes it rejects with "PCM16 payload must contain an even number
-// of bytes" / "durationMs mismatch". Regression guard for that contract.
-
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { decodeSyrinxAudioEnvelope, encodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
 import { describe, expect, it } from "vitest";
+
+interface PageCodec {
+  registerTurnEpoch(turnEpoch: number, turnId: string): void;
+  encodeAudioEnvelope(
+    metadata: { sampleRateHz: number; sequence: number; turnEpoch: number },
+    audio: Uint8Array,
+  ): Uint8Array;
+  decodeAssistantAudio(data: ArrayBufferLike): { audio: ArrayBuffer; metadata: Record<string, unknown> | null };
+}
 
 const html = readFileSync(fileURLToPath(new URL("../index.html", import.meta.url)), "utf8");
 
+function sourceBetween(start: string, end: string): string {
+  const from = html.indexOf(start);
+  const to = html.indexOf(end, from);
+  if (from < 0 || to < 0) throw new Error(`index.html no longer contains ${start} ... ${end}`);
+  return html.slice(from, to);
+}
+
+function loadPageCodec(): PageCodec {
+  const source = [
+    sourceBetween("const ENVELOPE_MAGIC", "let audioSequence"),
+    sourceBetween("function registerTurnEpoch", "function announcedEpochFor"),
+    sourceBetween("function encodeAudioEnvelope", "async function handleAudio"),
+    sourceBetween("function decodeAssistantAudio", "async function ensureOutputContext"),
+    "return { registerTurnEpoch, encodeAudioEnvelope, decodeAssistantAudio };",
+  ].join("\n");
+  return new Function(source)() as PageCodec;
+}
+
 describe("studio index.html downlink codec negotiation", () => {
   it("declares pcm_s16le downlink capability on connect", () => {
-    // The page has no Opus decoder, so it must negotiate PCM downlink.
     expect(html).not.toMatch(/OpusDecoder|decodeOpus/);
     const open = html.slice(html.indexOf('addEventListener("open"'), html.indexOf('addEventListener("close"'));
     expect(open).toMatch(/"codec_capability"/);
     expect(open).toMatch(/downlinkEncoding:\s*"pcm_s16le"/);
   });
 
-  it("rejects a non-pcm_s16le downlink encoding loudly instead of failing as cryptic PCM", () => {
-    // If the server ever sends a non-PCM envelope (codec negotiation failure), the decoder
-    // must branch on metadata.encoding and surface a clear error — not the misleading
-    // "PCM16 payload must contain an even number of bytes" the byte invariants would throw.
-    const decode = html.slice(html.indexOf("function decodeAssistantAudio"), html.indexOf("function hasPrefix"));
-    expect(decode).toMatch(/metadata\.encoding\s*&&\s*metadata\.encoding\s*!==\s*"pcm_s16le"/);
+  it("exchanges syrinx.audio.v2 frames with core in both directions", () => {
+    const page = loadPageCodec();
+    page.registerTurnEpoch(3, "turn-a");
+    const pcm = new Uint8Array([1, 0, 2, 0]);
+
+    for (const sampleRateHz of [16_000, 22_050, 44_100]) {
+      const uplink = decodeSyrinxAudioEnvelope(page.encodeAudioEnvelope({ sampleRateHz, sequence: 7, turnEpoch: 3 }, pcm));
+      expect(uplink.header).toMatchObject({ sampleRateHz, sequence: 7, turnEpoch: 3, encoding: "pcm_s16le" });
+      expect(uplink.audio).toEqual(pcm);
+
+      const downlink = page.decodeAssistantAudio(
+        encodeSyrinxAudioEnvelope({ sampleRateHz, sequence: 8, turnEpoch: 3 }, pcm).buffer,
+      );
+      expect(downlink.metadata).toEqual({ sampleRateHz, sequence: 8, contextId: "turn-a", encoding: "pcm_s16le" });
+      expect(new Uint8Array(downlink.audio)).toEqual(pcm);
+    }
+  });
+
+  it("rejects an Opus downlink and an unannounced turn with a clear error", () => {
+    const page = loadPageCodec();
+    const opus = encodeSyrinxAudioEnvelope({ sampleRateHz: 48_000, encoding: "opus" }, new Uint8Array(3));
+    const unannounced = encodeSyrinxAudioEnvelope({ sampleRateHz: 16_000, turnEpoch: 9 }, new Uint8Array(2));
+
+    expect(() => page.decodeAssistantAudio(opus.buffer)).toThrow(/decodes pcm_s16le only; server sent opus/);
+    expect(() => page.decodeAssistantAudio(unannounced.buffer)).toThrow(/turnEpoch 9 was never announced/);
   });
 });
 

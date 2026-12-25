@@ -1,12 +1,8 @@
-// SPDX-License-Identifier: MIT
-//
-// The session skips per-frame work that nobody consumes. These tests pin what a
-// consumer must still receive.
-
 import { describe, expect, it, vi } from "vitest";
-import { VoiceAgentSession } from "./voice-agent-session.js";
+import { VoiceAgentSession, type VoiceAgentSessionConfig } from "./voice-agent-session.js";
 import {
   Route,
+  type AudioProcessor,
   type InteractionObservation,
   type InteractionPolicy,
   type RecordAssistantAudioPacket,
@@ -15,11 +11,15 @@ import {
   type VoicePacket,
 } from "./index.js";
 
-const PCM = new Uint8Array([0x34, 0x12, 0xcc, 0xff]); // samples 4660, -52
+const PCM = new Uint8Array([0x34, 0x12, 0xcc, 0xff]);
 
-function newSession(interactionPolicy?: InteractionPolicy): VoiceAgentSession {
+function newSession(
+  interactionPolicy?: InteractionPolicy,
+  config: Pick<VoiceAgentSessionConfig, "inboundProcessors" | "outboundProcessors"> = {},
+): VoiceAgentSession {
   return new VoiceAgentSession({
     plugins: {},
+    ...config,
     ...(interactionPolicy ? { interactionPolicy } : {}),
     ttsStallMs: 0,
     vaqiMissedResponseMs: 0,
@@ -48,6 +48,7 @@ describe("VoiceAgentSession media plane", () => {
   it("gives an injected policy the caller's audio and the assistant's audio", async () => {
     const seen: Array<{ kind: string; samples: number[]; sampleRateHz: number | undefined }> = [];
     const session = newSession({
+      observesAudioFrames: true,
       observe(obs: InteractionObservation) {
         if (obs.kind === "audio_frame" || obs.kind === "playout_tick") {
           seen.push({ kind: obs.kind, samples: [...(obs.audio ?? [])], sampleRateHz: obs.sampleRateHz });
@@ -70,6 +71,7 @@ describe("VoiceAgentSession media plane", () => {
 
   it("does not let a policy that changes its audio change what speech-to-text receives", async () => {
     const session = newSession({
+      observesAudioFrames: true,
       observe(obs: InteractionObservation) {
         if (obs.kind === "audio_frame" || obs.kind === "playout_tick") obs.audio?.fill(0);
         return [];
@@ -158,4 +160,154 @@ describe("VoiceAgentSession media plane", () => {
     await vi.waitFor(() => expect(errors).toHaveLength(1));
     await session.close();
   });
+
+  it("gives a policy that does not observe audio no audio frames and no assistant samples", async () => {
+    const seen: InteractionObservation[] = [];
+    const session = newSession({
+      observe(obs: InteractionObservation) {
+        if (obs.kind === "audio_frame" || obs.kind === "playout_tick") seen.push(obs);
+        return [];
+      },
+      reset() {},
+    });
+    await session.start();
+
+    pushDuplexFrame(session, PCM, PCM);
+
+    expect(seen).toEqual([{ kind: "playout_tick", contextId: "turn-1", timestampMs: 1020, ttsActive: true }]);
+    await session.close();
+  });
+
+  it("runs configured processors before every subscriber, for bus packets and direct pushes alike", async () => {
+    const session = newSession(undefined, {
+      inboundProcessors: [replaceSamples("inbound", 1)],
+      outboundProcessors: [replaceSamples("outbound", 2)],
+    });
+    const heard: Array<[string, number]> = [];
+    for (const kind of ["user.audio_received", "vad.audio", "stt.audio", "tts.audio"] as const) {
+      session.bus.on(kind, (pkt) => {
+        heard.push([kind, pkt.audio[0]!]);
+      });
+    }
+    await session.start();
+    const expected = [
+      ["vad.audio", 1],
+      ["stt.audio", 1],
+      ["user.audio_received", 1],
+      ["tts.audio", 2],
+    ];
+
+    pushDuplexFrame(session, PCM, PCM);
+    expect(heard).toEqual(expected);
+
+    heard.length = 0;
+    expect(session.media.pushInbound(PCM, 16_000, "turn-1", 1040)).toBe(2);
+    expect(session.media.pushOutbound(PCM, 24_000, "turn-1", 1060)).toBe(2);
+    expect(heard).toEqual(expected);
+    await session.close();
+  });
+
+  it("withholds a suppressed frame from every subscriber", async () => {
+    const drop: AudioProcessor = { name: "drop", process: () => null };
+    const session = newSession(undefined, { inboundProcessors: [drop], outboundProcessors: [drop] });
+    const heard: string[] = [];
+    for (const kind of ["user.audio_received", "vad.audio", "stt.audio", "tts.audio", "record.user_audio"]) {
+      session.bus.on(kind, () => {
+        heard.push(kind);
+      });
+    }
+    await session.start();
+
+    pushDuplexFrame(session, PCM, PCM);
+    session.media.pushInbound(PCM, 16_000, "turn-1");
+
+    expect(heard).toEqual([]);
+    expect(session.media.lastInboundSeq).toBe(0);
+    await session.close();
+  });
+
+  it("keeps the TTS provider on a packet whose audio a processor changed", async () => {
+    const session = newSession(undefined, { outboundProcessors: [replaceSamples("outbound", 2)] });
+    const providers: unknown[] = [];
+    session.bus.on("tts.audio", (pkt) => {
+      providers.push(pkt.provider);
+    });
+    await session.start();
+    const provider = { name: "cartesia", model: "sonic-3", region: "global", cancelled: false };
+
+    session.bus.push(Route.Media, {
+      kind: "tts.audio",
+      contextId: "turn-1",
+      timestampMs: 1000,
+      audio: PCM,
+      sampleRateHz: 24_000,
+      provider,
+    });
+
+    expect(providers).toEqual([provider]);
+    await session.close();
+  });
+
+  it("reports a throwing processor as a pipeline error and still delivers the next frame", async () => {
+    let shouldThrow = true;
+    const session = newSession(undefined, {
+      inboundProcessors: [
+        {
+          name: "flaky",
+          process(frame) {
+            if (shouldThrow) throw new Error("denoiser crashed");
+            return frame;
+          },
+        },
+      ],
+    });
+    const messages: string[] = [];
+    let toStt = 0;
+    session.bus.on("pipeline.error", (pkt) => {
+      messages.push(pkt.cause.message);
+    });
+    session.bus.on("stt.audio", () => {
+      toStt += 1;
+    });
+    await session.start();
+
+    pushDuplexFrame(session, PCM, PCM);
+    shouldThrow = false;
+    pushDuplexFrame(session, PCM, PCM);
+
+    expect(toStt).toBe(1);
+    await vi.waitFor(() => expect(messages).toEqual(["denoiser crashed"]));
+    await session.close();
+  });
+
+  it("resets outbound processors on interruption and closes them with the session", async () => {
+    const calls: string[] = [];
+    const session = newSession(undefined, {
+      outboundProcessors: [
+        { name: "tail", process: (frame) => frame, reset: () => calls.push("reset"), close: () => calls.push("close") },
+      ],
+    });
+    await session.start();
+
+    session.bus.push(Route.Critical, {
+      kind: "interrupt.detected",
+      contextId: "turn-1",
+      timestampMs: 1000,
+      source: "client",
+    });
+    await vi.waitFor(() => expect(calls).toEqual(["reset"]));
+    await session.close();
+
+    expect(calls).toEqual(["reset", "close"]);
+  });
 });
+
+function replaceSamples(name: string, value: number): AudioProcessor {
+  return {
+    name,
+    process(frame) {
+      frame.bytes = new Uint8Array([value, 0]);
+      return frame;
+    },
+  };
+}

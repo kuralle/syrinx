@@ -129,6 +129,7 @@ class EndpointingPlugin extends CapturingPlugin {
 }
 
 class CapturingInteractionPolicy implements InteractionPolicy {
+  readonly observesAudioFrames = true;
   readonly observations: InteractionObservation[] = [];
   readonly resetContextIds: string[] = [];
   initializeCount = 0;
@@ -257,6 +258,7 @@ async function enrollPrimarySpeaker(
     timestampMs: t0,
     confidence: 0.99,
   } satisfies VadSpeechStartedPacket);
+  await new Promise((resolve) => setTimeout(resolve, 0));
   for (let i = 0; i < 12; i += 1) {
     session.bus.push(Route.Media, {
       kind: "user.audio_received",
@@ -2940,6 +2942,7 @@ describe("VoiceAgentSession", () => {
       contextId: "turn-1",
       timestampMs: userStoppedMs,
     } satisfies VadSpeechEndedPacket);
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     const firstAudioMs = 1350;
     session.bus.push(Route.Media, {
@@ -3552,6 +3555,7 @@ describe("VoiceAgentSession", () => {
       timestampMs: t0,
       confidence: 0.99,
     } satisfies VadSpeechStartedPacket);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     for (let i = 0; i < 10; i += 1) {
       session.bus.push(Route.Media, {
         kind: "vad.audio",
@@ -3605,6 +3609,7 @@ describe("VoiceAgentSession", () => {
       timestampMs: t0,
       confidence: 0.99,
     } satisfies VadSpeechStartedPacket);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     for (let i = 0; i < 10; i += 1) {
       session.bus.push(Route.Media, {
         kind: "vad.audio",

@@ -15,6 +15,15 @@ export interface BrowserAudioFrameOptions {
   readonly sequence?: number;
 }
 
+export interface BrowserEnvelopeOptions {
+  readonly turnEpoch?: number;
+  readonly sequence?: number;
+}
+
+export interface BrowserAssistantAudioMetadata extends Required<SyrinxAudioEnvelopeHeader> {
+  readonly contextId?: string;
+}
+
 export interface EncodeBrowserAudioOptions extends BrowserAudioFrameOptions {
   readonly fromSampleRateHz: number;
   readonly toSampleRateHz: number;
@@ -30,7 +39,7 @@ export interface SyrinxAudioJsonFrame {
 
 export interface BrowserAssistantAudio {
   readonly data: ArrayBuffer;
-  readonly metadata?: SyrinxAudioEnvelopeHeader;
+  readonly metadata?: BrowserAssistantAudioMetadata;
 }
 
 export interface AudioJitterBufferOptions {
@@ -72,20 +81,13 @@ export function encodeBrowserAudioFrame(
 export function encodeBrowserAudioEnvelopeFrame(
   input: Float32Array,
   resampler: BrowserAudioResampler,
-  options: BrowserAudioFrameOptions = {},
+  options: BrowserEnvelopeOptions = {},
 ): Uint8Array {
   const pcm = resampler.process(input);
-  const audio = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-  return encodeSyrinxAudioEnvelope({
-    type: "audio",
-    contextId: options.contextId,
-    sampleRateHz: resampler.toSampleRateHz,
-    sequence: options.sequence,
-    encoding: "pcm_s16le",
-    channels: 1,
-    byteLength: audio.byteLength,
-    durationMs: Math.round((pcm.length / resampler.toSampleRateHz) * 1000),
-  }, audio);
+  return encodeSyrinxAudioEnvelope(
+    { sampleRateHz: resampler.toSampleRateHz, sequence: options.sequence, turnEpoch: options.turnEpoch },
+    new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength),
+  );
 }
 
 export function pcm16FrameSampleCount(sampleRateHz: number, frameDurationMs = 20): number {
@@ -99,6 +101,7 @@ export function pcm16FrameSampleCount(sampleRateHz: number, frameDurationMs = 20
 export function decodeBrowserAssistantAudio(
   input: ArrayBuffer | ArrayBufferView,
   opusCodec: BrowserOpusCodec | null = null,
+  contextIdForEpoch: (turnEpoch: number) => string | undefined = () => undefined,
 ): BrowserAssistantAudio {
   const bytes = ArrayBuffer.isView(input)
     ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
@@ -106,28 +109,17 @@ export function decodeBrowserAssistantAudio(
   if (!hasSyrinxAudioEnvelope(bytes)) {
     return { data: copyArrayBuffer(bytes) };
   }
-  const envelope = decodeSyrinxAudioEnvelope(bytes);
-  if (envelope.header.encoding === "opus") {
-    if (!opusCodec) {
-      return { data: new ArrayBuffer(0), metadata: envelope.header };
-    }
-    const wireRate = envelope.header.sampleRateHz;
-    const decoded = opusCodec.decodeOpusFrame(envelope.audio);
-    const pcm = pcm16SamplesToBytes(decoded);
-    return {
-      data: copyArrayBuffer(pcm),
-      metadata: {
-        ...envelope.header,
-        encoding: "pcm_s16le",
-        sampleRateHz: wireRate,
-        byteLength: pcm.byteLength,
-      },
-    };
+  const { header, audio } = decodeSyrinxAudioEnvelope(bytes);
+  const metadata = { ...header, contextId: contextIdForEpoch(header.turnEpoch) };
+  if (header.encoding === "opus") {
+    if (!opusCodec) return { data: new ArrayBuffer(0), metadata };
+    const pcm = pcm16SamplesToBytes(opusCodec.decodeOpusFrame(audio));
+    return { data: copyArrayBuffer(pcm), metadata: { ...metadata, encoding: "pcm_s16le" } };
   }
-  return {
-    data: copyArrayBuffer(envelope.audio),
-    metadata: envelope.header,
-  };
+  if (header.encoding !== "pcm_s16le") {
+    throw new Error(`Browser assistant audio must be pcm_s16le or opus, got ${header.encoding}`);
+  }
+  return { data: copyArrayBuffer(audio), metadata };
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

@@ -1,3 +1,4 @@
+import type { AudioEncoding } from "./media-plane.js";
 import type { WordTiming } from "./interaction-policy.js";
 import type { EndpointingOwner, SttReconfigurePartial } from "./plugin-contract.js";
 
@@ -72,7 +73,7 @@ export interface InitializationCompletedPacket extends VoicePacket {
 }
 
 export interface AudioFormat {
-  readonly encoding: "pcm_s16le" | "mulaw" | "opus";
+  readonly encoding: AudioEncoding;
   readonly sampleRateHz: number;
   readonly channels: 1;
   readonly frameDurationMs?: number;

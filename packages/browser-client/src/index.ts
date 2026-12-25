@@ -5,7 +5,9 @@ export {
   encodeBrowserAudioFrame,
   float32ToPcm16,
   pcm16FrameSampleCount,
+  type BrowserAssistantAudioMetadata,
   type BrowserAudioFrameOptions,
+  type BrowserEnvelopeOptions,
   type EncodeBrowserAudioOptions,
   type SyrinxAudioJsonFrame,
 } from "./audio.js";
@@ -27,12 +29,17 @@ import {
 import { BROWSER_OPUS_SAMPLE_RATE_HZ } from "./browser-opus.js";
 import { pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 import { initMediaKernel } from "@kuralle-syrinx/media-wasm/browser";
-import type { TurnEndOwner, TurnEndReason } from "@kuralle-syrinx/core";
+import {
+  SYRINX_AUDIO_ENVELOPE_NAME,
+  TurnEpochMap,
+  type TurnEndOwner,
+  type TurnEndReason,
+} from "@kuralle-syrinx/core";
 import {
   BrowserAudioResampler,
   decodeBrowserAssistantAudio,
   AudioJitterBuffer,
-  type BrowserAssistantAudio,
+  type BrowserAssistantAudioMetadata,
   type EncodeBrowserAudioOptions,
   type AudioJitterBufferOptions,
 } from "./audio.js";
@@ -58,6 +65,8 @@ export type SyrinxStudioMessage =
   | {
       readonly type: "ready";
       readonly sessionId?: string;
+      readonly turnId?: string;
+      readonly turnEpoch?: number;
       readonly resumed?: boolean;
       readonly resumeWindowMs?: number;
       readonly audio?: {
@@ -67,10 +76,11 @@ export type SyrinxStudioMessage =
         readonly supportedInputCodecs?: readonly string[];
         readonly channels: 1;
         readonly targetFrameDurationMs?: number;
-        readonly binaryEnvelope?: "syrinx.audio.v1";
+        readonly binaryEnvelope?: typeof SYRINX_AUDIO_ENVELOPE_NAME;
         readonly rawBinaryInput?: boolean;
       };
     }
+  | { readonly type: "turn_change"; readonly turnId: string; readonly turnEpoch: number }
   | { readonly type: "speech_started"; readonly turnId?: string }
   | { readonly type: "speech_ended"; readonly turnId?: string }
   | { readonly type: "stt_chunk"; readonly turnId?: string; readonly transcript: string }
@@ -131,7 +141,7 @@ export type SyrinxBrowserClientEvent =
   | { readonly type: "close"; readonly code: number; readonly reason: string }
   | { readonly type: "error"; readonly error: Event | Error }
   | { readonly type: "message"; readonly message: SyrinxStudioMessage }
-  | { readonly type: "audio"; readonly data: ArrayBuffer; readonly metadata?: BrowserAssistantAudio["metadata"] }
+  | { readonly type: "audio"; readonly data: ArrayBuffer; readonly metadata?: BrowserAssistantAudioMetadata }
   | { readonly type: "reconnecting"; readonly attempt: number; readonly delayMs: number }
   | { readonly type: "reconnected"; readonly attempt: number }
   | { readonly type: "resumed" };
@@ -174,6 +184,8 @@ export class SyrinxBrowserClient {
   private readonly transport: ClientTransport;
   private readonly handlers = new Set<SyrinxBrowserClientHandler>();
   private audioSequence = 0;
+  private readonly turnEpochs = new TurnEpochMap("client");
+  private currentContextId: string | undefined;
   private currentSessionId: string | null = null;
   private cleanClose = false;
   private reconnectAttempt = 0;
@@ -504,6 +516,11 @@ export class SyrinxBrowserClient {
       const message = parseStudioMessage(parsed);
       if (message.type === "ready") {
         if (message.sessionId !== undefined) this.currentSessionId = message.sessionId;
+        this.turnEpochs.clear();
+        this.currentContextId = message.turnId;
+        if (message.turnId !== undefined && message.turnEpoch !== undefined) {
+          this.turnEpochs.register(message.turnEpoch, message.turnId);
+        }
         if (message.audio?.outputSampleRateHz && message.audio.outputSampleRateHz !== this.outputSampleRateHz) {
           this.outputSampleRateHz = message.audio.outputSampleRateHz;
           if (this.options.audioContext) {
@@ -524,6 +541,10 @@ export class SyrinxBrowserClient {
           });
         }
       }
+      if (message.type === "turn_change") {
+        this.turnEpochs.register(message.turnEpoch, message.turnId);
+        this.currentContextId = message.turnId;
+      }
       if ((message.type === "audio_clear" || message.type === "agent_interrupted") && this.jitterBuffer) {
         this.jitterBuffer.clear(message.turnId);
       }
@@ -538,7 +559,7 @@ export class SyrinxBrowserClient {
 
   private handleBinaryMessage(data: ArrayBuffer): void {
     try {
-      const audio = decodeBrowserAssistantAudio(data, this.opusCodec);
+      const audio = decodeBrowserAssistantAudio(data, this.opusCodec, (epoch) => this.contextIdForEpoch(epoch));
       if (audio.data.byteLength === 0) return;
       let pcmData = audio.data;
       const wireRate = audio.metadata?.sampleRateHz;
@@ -555,6 +576,23 @@ export class SyrinxBrowserClient {
     } catch (err) {
       this.emit({ type: "error", error: err instanceof Error ? err : new Error(String(err)) });
     }
+  }
+
+  private contextIdForEpoch(turnEpoch: number): string | undefined {
+    if (turnEpoch === 0) return this.currentContextId;
+    const contextId = this.turnEpochs.contextIdFor(turnEpoch);
+    if (contextId === undefined) {
+      throw new Error(`Assistant audio turnEpoch ${String(turnEpoch)} was never announced with turn_change`);
+    }
+    return contextId;
+  }
+
+  private turnEpochFor(contextId: string | undefined): number {
+    if (!contextId) return 0;
+    if (!this.turnEpochs.has(contextId)) {
+      this.sendJson({ type: "turn_change", turnId: contextId, turnEpoch: this.turnEpochs.epochFor(contextId) });
+    }
+    return this.turnEpochs.epochFor(contextId);
   }
 
   private scheduleUplink(send: () => void): void {
@@ -603,6 +641,7 @@ export class SyrinxBrowserClient {
     sampleRateHz: number,
     options: { readonly contextId?: string; readonly sequence?: number },
   ): Uint8Array[] {
+    const turnEpoch = this.turnEpochFor(options.contextId);
     if (this.wireCodec === "opus" && this.opusCodec) {
       const frames: Uint8Array[] = [];
       let seq: number | undefined = options.sequence;
@@ -612,13 +651,13 @@ export class SyrinxBrowserClient {
         : resamplerFor(this.uplinkResamplers, sampleRateHz, this.opusCodec.sampleRateHz).processPcm16(samples);
       for (const opus of this.opusCodec.encodePcm16Frame(wireSamples, true)) {
         const sequence = this.nextAudioSequence(seq);
-        frames.push(encodeBrowserOpusEnvelope(opus, this.opusCodec.sampleRateHz, { ...options, sequence }));
+        frames.push(encodeBrowserOpusEnvelope(opus, this.opusCodec.sampleRateHz, { turnEpoch, sequence }));
         seq = sequence;
       }
       return frames;
     }
     const sequence = this.nextAudioSequence(options.sequence);
-    return [encodeBrowserPcmEnvelope(bytes, sampleRateHz, { ...options, sequence })];
+    return [encodeBrowserPcmEnvelope(bytes, sampleRateHz, { turnEpoch, sequence })];
   }
 
   private requireOpenTransport(): ClientTransport {
@@ -650,7 +689,7 @@ export class SyrinxBrowserClient {
     return this.audioSequence;
   }
 
-  private handleAudioData(data: ArrayBuffer, metadata?: BrowserAssistantAudio["metadata"]): void {
+  private handleAudioData(data: ArrayBuffer, metadata?: BrowserAssistantAudioMetadata): void {
     if (this.jitterBuffer) {
       this.jitterBuffer.enqueue(data, metadata?.contextId);
     }
@@ -687,9 +726,18 @@ function parseStudioMessage(value: unknown): SyrinxStudioMessage {
     return {
       type,
       sessionId: optionalString(value.sessionId, "ready.sessionId"),
+      turnId: optionalString(value.turnId, "ready.turnId"),
+      turnEpoch: optionalNumber(value.turnEpoch, "ready.turnEpoch"),
       resumed: optionalBoolean(value.resumed, "ready.resumed"),
       resumeWindowMs: optionalNumber(value.resumeWindowMs, "ready.resumeWindowMs"),
       audio: parseReadyAudio(value.audio),
+    };
+  }
+  if (type === "turn_change") {
+    return {
+      type,
+      turnId: requiredString(value.turnId, "turn_change.turnId"),
+      turnEpoch: requiredPositiveInteger(value.turnEpoch, "turn_change.turnEpoch"),
     };
   }
   if (type === "speech_started" || type === "speech_ended" || type === "agent_end" || type === "tts_end") {
@@ -835,7 +883,7 @@ function parseReadyAudio(value: unknown): SyrinxReadyAudio {
     channels: requiredLiteral(value.channels, 1, "ready.audio.channels"),
     binaryEnvelope: value.binaryEnvelope === undefined
       ? undefined
-      : requiredLiteral(value.binaryEnvelope, "syrinx.audio.v1", "ready.audio.binaryEnvelope"),
+      : requiredLiteral(value.binaryEnvelope, SYRINX_AUDIO_ENVELOPE_NAME, "ready.audio.binaryEnvelope"),
     rawBinaryInput: optionalBoolean(value.rawBinaryInput, "ready.audio.rawBinaryInput"),
   };
 }

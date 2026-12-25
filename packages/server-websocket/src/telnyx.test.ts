@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import WebSocket from "ws";
 import { Route, VoiceAgentSession, dtmfSend, callTransfer, type ConversationMetricPacket, type RecordAssistantAudioPacket, type TextToSpeechPlayoutProgressPacket, type UserAudioReceivedPacket } from "@kuralle-syrinx/core";
 import { createTelnyxMediaStreamServer, validateTelnyxStart } from "./telnyx.js";
 import {
@@ -595,13 +594,13 @@ describe("createTelnyxMediaStreamServer", () => {
     const session = new VoiceAgentSession({ plugins: {} });
     const metrics: ConversationMetricPacket[] = [];
     const recording: RecordAssistantAudioPacket[] = [];
-    let releaseMain: () => void = () => undefined;
-    let notifyMainBlocked: () => void = () => undefined;
-    const mainReleased = new Promise<void>((resolve) => {
-      releaseMain = resolve;
+    let releaseConsumer: () => void = () => undefined;
+    let notifyConsumerWaiting: () => void = () => undefined;
+    const consumerReleased = new Promise<void>((resolve) => {
+      releaseConsumer = resolve;
     });
-    const mainBlocked = new Promise<void>((resolve) => {
-      notifyMainBlocked = resolve;
+    const consumerWaiting = new Promise<void>((resolve) => {
+      notifyConsumerWaiting = resolve;
     });
     session.bus.on("metric.conversation", (pkt) => {
       metrics.push(pkt as ConversationMetricPacket);
@@ -610,9 +609,9 @@ describe("createTelnyxMediaStreamServer", () => {
       recording.push(pkt as RecordAssistantAudioPacket);
     });
     session.bus.on("user.audio_received", async () => {
-      notifyMainBlocked();
-      await mainReleased;
-    }, { serial: true });
+      notifyConsumerWaiting();
+      await consumerReleased;
+    }, { concurrent: true });
     const { server, port } = await startLoopbackTransportServer(createTelnyxMediaStreamServer, {
       outputSampleRateHz: 16000,
       outboundFrameDurationMs: 250,
@@ -647,7 +646,7 @@ describe("createTelnyxMediaStreamServer", () => {
           payload: Buffer.from(encodePcm16ToMuLaw(new Int16Array([0, 1000, -1000, 3000]))).toString("base64"),
         },
       }));
-      await mainBlocked;
+      await consumerWaiting;
 
       client.send(JSON.stringify({ event: "stop", stream_id: "telnyx-stream" }));
       await new Promise((resolve) => setTimeout(resolve, 60));
@@ -663,7 +662,7 @@ describe("createTelnyxMediaStreamServer", () => {
         truncate: true,
       }));
     } finally {
-      releaseMain();
+      releaseConsumer();
       client.close();
       await server.close();
     }

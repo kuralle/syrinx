@@ -1,7 +1,5 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { decodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
+import { decodeSyrinxAudioEnvelope, encodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
 import { SyrinxBrowserClient, type SyrinxBrowserClientEvent } from "./index.js";
 
 const originalWebSocket = globalThis.WebSocket;
@@ -75,6 +73,16 @@ function binaryEnvelopes(socket: FakeWebSocket): Uint8Array[] {
   return socket.sent.filter((entry): entry is Uint8Array => entry instanceof Uint8Array);
 }
 
+function announcedEpoch(socket: FakeWebSocket, turnId: string): number {
+  const epochs = socket.sent
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => JSON.parse(entry) as { type: string; turnId?: string; turnEpoch?: number })
+    .filter((message) => message.type === "turn_change" && message.turnId === turnId)
+    .map((message) => message.turnEpoch!);
+  expect(epochs).toHaveLength(1);
+  return epochs[0]!;
+}
+
 function collectEvents(client: SyrinxBrowserClient): SyrinxBrowserClientEvent[] {
   const events: SyrinxBrowserClientEvent[] = [];
   client.on((e) => events.push(e));
@@ -116,8 +124,8 @@ describe("SyrinxBrowserClient — audio sequence", () => {
     const floatEnvelope = decodeSyrinxAudioEnvelope(envelopes[1]!);
 
     expect(jsonAudio.sequence).toBe(1);
-    expect(pcmEnvelope.header).toMatchObject({ contextId: "turn-pcm", sequence: 2 });
-    expect(floatEnvelope.header).toMatchObject({ contextId: "turn-float", sequence: 3 });
+    expect(pcmEnvelope.header).toMatchObject({ turnEpoch: announcedEpoch(socket, "turn-pcm"), sequence: 2 });
+    expect(floatEnvelope.header).toMatchObject({ turnEpoch: announcedEpoch(socket, "turn-float"), sequence: 3 });
   });
 
   it("honors explicit audio sequence overrides and advances later automatic sequences past them", async () => {
@@ -137,8 +145,57 @@ describe("SyrinxBrowserClient — audio sequence", () => {
     const pcmEnvelope = decodeSyrinxAudioEnvelope(envelopes[0]!);
     const floatEnvelope = decodeSyrinxAudioEnvelope(envelopes[1]!);
 
-    expect(pcmEnvelope.header).toMatchObject({ contextId: "turn-pcm", sequence: 10 });
-    expect(floatEnvelope.header).toMatchObject({ contextId: "turn-float", sequence: 11 });
+    expect(pcmEnvelope.header).toMatchObject({ turnEpoch: announcedEpoch(socket, "turn-pcm"), sequence: 10 });
+    expect(floatEnvelope.header).toMatchObject({ turnEpoch: announcedEpoch(socket, "turn-float"), sequence: 11 });
+  });
+
+  it("announces a turn once, before its first binary frame, and again after a reconnect", async () => {
+    const client = makeClient();
+    client.connect();
+    const socket = sockets[0]!;
+    await dispatchPcmReady(socket);
+    socket.sent.length = 0;
+
+    client.sendAudioPcm(new Uint8Array([1, 0]), 16000, { contextId: "turn-a" });
+    client.sendAudioPcm(new Uint8Array([2, 0]), 16000, { contextId: "turn-a" });
+    client.sendAudioPcm(new Uint8Array([3, 0]), 16000);
+    expect(typeof socket.sent[0]).toBe("string");
+    const epoch = announcedEpoch(socket, "turn-a");
+    expect(binaryEnvelopes(socket).map((frame) => decodeSyrinxAudioEnvelope(frame).header.turnEpoch)).toEqual([epoch, epoch, 0]);
+
+    await dispatchPcmReady(socket);
+    socket.sent.length = 0;
+    client.sendAudioPcm(new Uint8Array([4, 0]), 16000, { contextId: "turn-a" });
+    expect(announcedEpoch(socket, "turn-a")).toBeGreaterThan(0);
+  });
+
+  it("names the turn of assistant audio from ready and turn_change, and rejects an unknown epoch", () => {
+    const client = makeClient();
+    const events = collectEvents(client);
+    client.connect();
+    const socket = sockets[0]!;
+    const receive = (turnEpoch: number) => {
+      const frame = encodeSyrinxAudioEnvelope({ sampleRateHz: 16000, turnEpoch }, new Uint8Array([1, 0]));
+      socket.dispatch("message", { data: frame.buffer });
+    };
+
+    socket.dispatch("message", { data: JSON.stringify({ type: "ready", turnId: "turn-first", turnEpoch: 1 }) });
+    receive(1);
+    receive(0);
+    socket.dispatch("message", { data: JSON.stringify({ type: "turn_change", turnId: "turn-next", turnEpoch: 3 }) });
+    receive(3);
+    receive(0);
+    receive(1);
+    receive(99);
+
+    expect(events.flatMap((event) => (event.type === "audio" ? [event.metadata?.contextId] : []))).toEqual([
+      "turn-first",
+      "turn-first",
+      "turn-next",
+      "turn-next",
+      "turn-first",
+    ]);
+    expect(events.at(-1)).toMatchObject({ type: "error", error: { message: expect.stringContaining("turnEpoch 99 was never announced") } });
   });
 
   it("rejects duplicate or regressing explicit audio sequence overrides before sending", async () => {
@@ -206,10 +263,6 @@ describe("SyrinxBrowserClient — audio sequence", () => {
   });
 
   it("ignores Cloudflare Agents SDK control frames (cf_agent_*) without a spurious error", () => {
-    // Regression: a cf-agents `withVoice` worker's Agent base broadcasts cf_agent_* control
-    // frames on the voice socket. The client used to throw on the unknown type → emit an
-    // `error` event → a false red "Error" badge in the studio. It must ignore them, and
-    // still parse real voice messages that follow.
     const client = makeClient();
     const errors: unknown[] = [];
     const messages: unknown[] = [];
@@ -345,7 +398,6 @@ describe("SyrinxBrowserClient — reconnect", () => {
     sockets[0]!.dispatch("open", {});
     sockets[0]!.dispatch("message", { data: JSON.stringify({ type: "ready", sessionId: "sess-xyz" }) });
 
-    // Unexpected close
     sockets[0]!.readyState = FakeWebSocket.CLOSED;
     sockets[0]!.dispatch("close", { code: 1006, reason: "" });
 
@@ -374,7 +426,6 @@ describe("SyrinxBrowserClient — reconnect", () => {
     expect(types).toContain("open");
     expect(types).toContain("reconnecting");
     expect(types).toContain("reconnected");
-    // reconnected comes after open, not instead of it
     expect(types.indexOf("open")).toBeLessThan(types.indexOf("reconnected"));
   });
 
@@ -393,7 +444,6 @@ describe("SyrinxBrowserClient — reconnect", () => {
     expect(reconnectingEvents[0]!.attempt).toBe(1);
 
     await vi.advanceTimersByTimeAsync(30);
-    // sockets[1] opens and immediately closes without dispatching open
     sockets[1]!.readyState = FakeWebSocket.CLOSED;
     sockets[1]!.dispatch("close", { code: 1006, reason: "" });
 
@@ -412,7 +462,6 @@ describe("SyrinxBrowserClient — reconnect", () => {
     sockets[0]!.readyState = FakeWebSocket.CLOSED;
     sockets[0]!.dispatch("close", { code: 1006, reason: "" });
 
-    // First delay: ~1000 ms (base, with up to 20% jitter = max 1200)
     expect(delays[0]).toBeGreaterThanOrEqual(1000);
     expect(delays[0]).toBeLessThanOrEqual(1200);
   });
@@ -493,19 +542,14 @@ describe("SyrinxBrowserClient — reconnect", () => {
     sockets[0]!.readyState = FakeWebSocket.CLOSED;
     sockets[0]!.dispatch("close", { code: 1006, reason: "" });
 
-    // Attempt 1 scheduled
     await vi.advanceTimersByTimeAsync(30);
-    // sockets[1] created — no open dispatch, close immediately
     sockets[1]!.readyState = FakeWebSocket.CLOSED;
     sockets[1]!.dispatch("close", { code: 1006, reason: "" });
 
-    // Attempt 2 scheduled
     await vi.advanceTimersByTimeAsync(60);
-    // sockets[2] created — close immediately
     sockets[2]!.readyState = FakeWebSocket.CLOSED;
     sockets[2]!.dispatch("close", { code: 1006, reason: "" });
 
-    // maxAttempts=2 exhausted — emits close, no sockets[3]
     const types = events.map((e) => e.type);
     expect(types.filter((t) => t === "reconnecting")).toHaveLength(2);
     expect(types.filter((t) => t === "close")).toHaveLength(1);
@@ -538,24 +582,18 @@ describe("SyrinxBrowserClient — reconnect", () => {
     sockets[0]!.dispatch("close", { code: 1006, reason: "" });
 
     await vi.advanceTimersByTimeAsync(30);
-    // sockets[1] reconnects successfully
     sockets[1]!.dispatch("open", {});
-    // then disconnects again
     sockets[1]!.readyState = FakeWebSocket.CLOSED;
     sockets[1]!.dispatch("close", { code: 1006, reason: "" });
 
-    // Second storm: attempt counter reset after reconnect succeeded, so we get another 2 attempts
     await vi.advanceTimersByTimeAsync(60);
 
     const reconnectingEvents = events.filter((e) => e.type === "reconnecting") as Array<{ type: "reconnecting"; attempt: number }>;
-    // After the successful reconnect, attempt resets: second disconnect starts at attempt 1 again
     expect(reconnectingEvents[0]!.attempt).toBe(1);
     expect(reconnectingEvents[1]!.attempt).toBe(1);
   });
 
   it("gives up after maxQuickFailures open-then-die flaps even when maxAttempts is high", async () => {
-    // A peer that accepts the socket then drops it immediately (half-broken mid-deploy,
-    // or a token accepted-then-rejected) must not loop forever: backoff can't fix it.
     const client = makeClient({
       reconnect: { maxAttempts: 100, baseDelayMs: 10, minStableMs: 5_000, maxQuickFailures: 3 },
       keepaliveIntervalMs: false,
@@ -564,14 +602,13 @@ describe("SyrinxBrowserClient — reconnect", () => {
     client.connect();
 
     for (let i = 0; i < 3; i += 1) {
-      sockets[i]!.dispatch("open", {}); // opens...
+      sockets[i]!.dispatch("open", {});
       sockets[i]!.readyState = FakeWebSocket.CLOSED;
-      sockets[i]!.dispatch("close", { code: 1006, reason: "" }); // ...then dies < minStableMs
+      sockets[i]!.dispatch("close", { code: 1006, reason: "" });
       await vi.advanceTimersByTimeAsync(50);
     }
 
     const types = events.map((e) => e.type);
-    // 3rd flap hits maxQuickFailures → give up despite maxAttempts=100; no 4th socket.
     expect(types.filter((t) => t === "close")).toHaveLength(1);
     expect(sockets).toHaveLength(3);
   });
@@ -816,7 +853,6 @@ describe("local barge-in (client_interrupt)", () => {
   it("sends client_interrupt once after sustained loud speech during assistant playout", async () => {
     const { client, socket } = await playingClient();
 
-    // 15 × 20ms loud chunks = 300ms sustained ≥ 280ms gate.
     for (let i = 0; i < 15; i += 1) {
       client.sendAudioPcm(pcm16Chunk(8000), 16000);
     }
@@ -824,7 +860,6 @@ describe("local barge-in (client_interrupt)", () => {
     expect(interrupts).toHaveLength(1);
     expect(interrupts[0]!.assistantContextId).toBe("assistant-turn");
 
-    // Further loud audio in the same playout must not re-send.
     for (let i = 0; i < 15; i += 1) {
       client.sendAudioPcm(pcm16Chunk(8000), 16000);
     }

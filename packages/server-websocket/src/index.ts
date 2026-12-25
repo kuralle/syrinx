@@ -1,23 +1,17 @@
-// SPDX-License-Identifier: MIT
-
 import type { IncomingMessage } from "node:http";
 import { createServer, type Server as HttpServer } from "node:http";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 import {
   Route,
   SYRINX_AUDIO_ENVELOPE_NAME,
+  TurnEpochMap,
   encodeSyrinxAudioEnvelope,
-  type InterruptTtsPacket,
-  type TextToSpeechAudioPacket,
-  type TextToSpeechEndPacket,
-  type UserAudioReceivedPacket,
   type UserTextReceivedPacket,
   type VoiceAgentSession,
   type VoiceAgentSessionEvents,
 } from "@kuralle-syrinx/core";
 import {
   pcm16BytesToSamples,
-  pcm16SamplesToBytes,
   resamplePcm16Streaming,
   type StreamingPcm16Resampler,
 } from "@kuralle-syrinx/core/audio";
@@ -48,6 +42,7 @@ import {
   positiveInteger,
   rawDataToText,
 } from "./transport-helpers.js";
+import { announceTurnEpoch, parseTurnChange, type TurnChangeMessage } from "./turn-epoch.js";
 import {
   decodeInboundBinaryAudio,
   rememberContextSampleRate,
@@ -95,7 +90,6 @@ export interface VoiceWebSocketServerOptions {
   readonly host?: string;
   readonly path?: string;
   readonly createSession: (request: IncomingMessage) => VoiceAgentSession | Promise<VoiceAgentSession>;
-  /** Explicit resolver for the session identity; when set, it takes precedence over the request query. */
   readonly sessionId?: (request: IncomingMessage) => string;
   readonly contextId?: () => string;
   readonly inputSampleRateHz?: number;
@@ -108,40 +102,14 @@ export interface VoiceWebSocketServerOptions {
   readonly resumeWindowMs?: number;
   readonly outboundFrameDurationMs?: number;
   readonly maxQueuedOutputAudioMs?: number;
-  /**
-   * Raw binary inbound PCM16 lacks turn, sample-rate, sequence, and duration
-   * metadata. Keep disabled for production clients; use JSON audio frames or
-   * the Syrinx binary envelope instead. Set true only for explicitly managed
-   * legacy/embedded clients that send PCM at `inputSampleRateHz`.
-   */
   readonly rawBinaryInput?: boolean;
-  /**
-   * Assistant audio binary frames are wrapped in the Syrinx binary audio
-   * envelope by default. Set false only for raw-PCM websocket clients.
-   * Inbound binary frames may use the envelope regardless.
-   */
   readonly binaryAudioEnvelope?: boolean;
-  /**
-   * When true (default), outbound browser assistant audio is Opus inside the Syrinx
-   * envelope. Set false only for tests or legacy clients that require PCM envelopes.
-   */
   readonly browserOpusDownlink?: boolean;
-  /**
-   * Ambient/thinking bed mixed (ducked) under assistant speech. No idle bed is
-   * sent between turns on the browser path — a web client can loop ambience
-   * locally; the server-side idle bed exists for telephony wires.
-   */
   readonly backgroundAudio?: BackgroundAudioConfig;
   readonly sessionStore?: SessionStore;
   readonly maxConcurrentSessions?: number;
   readonly maxConcurrentSessionsScope?: "path" | "server";
   readonly onTransportMetric?: (name: string) => void;
-  /**
-   * Authorize each inbound `/ws` upgrade (shared secret / bearer / signature).
-   * Return false or throw to reject with 4401. Unset = OPEN — voice endpoints are
-   * unauthenticated by default and each connection incurs provider cost and can
-   * attach to a live session; set this before exposing the endpoint publicly.
-   */
   readonly authorize?: (request: import("node:http").IncomingMessage) => boolean | Promise<boolean>;
 }
 
@@ -155,6 +123,7 @@ export interface VoiceWebSocketServer {
 }
 
 type ClientMessage =
+  | TurnChangeMessage
   | { readonly type: "text"; readonly text: string; readonly contextId?: string }
   | {
       readonly type: "client_interrupt";
@@ -185,6 +154,7 @@ interface BrowserConnectionState {
   opusCodec: BrowserOpusCodec | null;
   browserOpusDownlink: boolean;
   readonly streamingResamplers: Map<string, StreamingPcm16Resampler>;
+  readonly turnEpochs: TurnEpochMap;
 }
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -194,9 +164,6 @@ const DEFAULT_MAX_BUFFERED_AMOUNT_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_INBOUND_MESSAGE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_RESUME_WINDOW_MS = 15_000;
 const DEFAULT_OUTBOUND_FRAME_DURATION_MS = 20;
-// Bounds queue memory + sanity only — interrupt/clear keeps barge-in instant
-// regardless of queue depth, and TTS providers burst whole replies ahead of
-// realtime. A tiny cap silently drops the tail of every long reply.
 const DEFAULT_MAX_QUEUED_OUTPUT_AUDIO_MS = 60_000;
 
 export async function createVoiceWebSocketServer(
@@ -238,12 +205,10 @@ export async function createVoiceWebSocketServer(
       opusCodec: null,
       browserOpusDownlink: browserOpusDownlink,
       streamingResamplers: new Map(),
+      turnEpochs: new TurnEpochMap("server"),
     }),
 
     async acquireSession({ request, state, shouldAbort, onSessionCreated }) {
-      // An explicit resolver is authoritative. Hosts such as cf-agents resolve the
-      // id before creating the session so the reasoner, session store, and transport
-      // all use the same identity even when the request carries a different wire id.
       const requestedSessionId = sanitizeSessionId(
         options.sessionId?.(request) ?? sessionIdFromRequest(request) ?? defaultSessionId(),
       );
@@ -288,10 +253,10 @@ export async function createVoiceWebSocketServer(
         outboundFrameDurationMs,
         maxQueuedOutputAudioMs,
         state.opusCodec,
-        inputSampleRateHz,
         () => state.browserOpusDownlink,
         managed.turnMetricsTurns,
         state.streamingResamplers,
+        state.turnEpochs,
         options.backgroundAudio ? new BackgroundAudioMixer(options.backgroundAudio) : undefined,
       );
       gracefulCloseRegistry.set(socket, (deadlineMs) => {
@@ -334,7 +299,6 @@ export async function createVoiceWebSocketServer(
           stored.contextSampleRates,
           stored.inputSequence,
           state.opusCodec,
-          inputSampleRateHz,
           state,
           state.streamingResamplers,
         );
@@ -359,6 +323,7 @@ export async function createVoiceWebSocketServer(
         type: "ready",
         sessionId: managed.id,
         turnId: managed.currentContextId,
+        turnEpoch: state.turnEpochs.epochFor(managed.currentContextId),
         resumed,
         resumeWindowMs,
         maxSessionDurationMs: config.maxSessionDurationMs,
@@ -443,11 +408,7 @@ export async function createVoiceWebSocketServer(
         await managed.session.close().catch(() => undefined);
       }
       await sessionStore.clear();
-      // Force-terminate any remaining sockets before wsServer.close() so the
-      // close event fires promptly even if a graceful handshake stalled.
       for (const client of wsServer.clients) client.terminate();
-      // Yield one macrotask tick so pending net.Socket close events (from terminate()
-      // or WS close handshake) are processed before wsServer.close() checks clients.
       await new Promise<void>((res) => setTimeout(res, 0));
       await new Promise<void>((resolveClose) => { wsServer.close(() => resolveClose()); });
       routedWebSocket.detach();
@@ -468,10 +429,10 @@ function wireBrowserSessionEvents(
   outboundFrameDurationMs: number,
   maxQueuedOutputAudioMs: number,
   opusCodec: BrowserOpusCodec | null,
-  engineInputSampleRateHz: number,
   getBrowserOpusDownlink: () => boolean,
   turnMetricsTurns: Map<string, TurnTimestampState>,
   streamingResamplers: Map<string, StreamingPcm16Resampler>,
+  turnEpochs: TurnEpochMap,
   backgroundAudio?: BackgroundAudioMixer,
 ): TelephonyOutboundHandle {
   const ttsSequences = new Map<string, number>();
@@ -528,7 +489,6 @@ function wireBrowserSessionEvents(
   onSession("agent_tool_result", (event) => {
     sendJson(socket, { type: "agent_tool_result", turnId: event.turnId, id: event.id, result: event.result }, maxBufferedAmountBytes);
   });
-  // G3: typed preamble/filler lifecycle — same wire shape as the edge transport.
   onSession("tool_call_cue", (event) => {
     sendJson(socket, {
       type: `tool_call_${event.phase}`,
@@ -566,10 +526,51 @@ function wireBrowserSessionEvents(
     }, maxBufferedAmountBytes);
   });
 
+  const sendAudioFrame = (
+    contextId: string,
+    sequence: number,
+    wireAudio: Uint8Array,
+    encoding: "pcm_s16le" | "opus",
+    sampleRateHz: number,
+    durationMs: number,
+  ): boolean => {
+    if (socket.readyState !== WebSocket.OPEN) return false;
+    const sendMessage = (message: unknown): boolean => sendJsonWithResult(socket, message, maxBufferedAmountBytes);
+    if (binaryAudioEnvelope && !announceTurnEpoch(turnEpochs, contextId, sendMessage)) return false;
+    const described = sendMessage({
+      type: "tts_chunk",
+      turnId: contextId,
+      sequence,
+      sampleRateHz,
+      encoding,
+      channels: 1,
+      byteLength: wireAudio.byteLength,
+      durationMs,
+    });
+    if (!described) return false;
+    const payload = binaryAudioEnvelope
+      ? encodeSyrinxAudioEnvelope(
+          { sequence, turnEpoch: turnEpochs.epochFor(contextId), sampleRateHz, encoding, durationMs },
+          wireAudio,
+        )
+      : wireAudio.slice();
+    return sendSocketDataWithResult(
+      socket,
+      Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength),
+      maxBufferedAmountBytes,
+    );
+  };
+
+  const nextTtsSequence = (contextId: string): number => {
+    const sequence = (ttsSequences.get(contextId) ?? 0) + 1;
+    ttsSequences.set(contextId, sequence);
+    return sequence;
+  };
+
   const callbacks: TelephonyOutboundCallbacks = {
     carrierLabel: "browser",
     getContextId: () => currentContextId,
-    isActive: () => true, // Always active for metrics and processing, socket state is checked in encodeFrames
+    isActive: () => true,
     
     encodeFrames: (audio, sourceSampleRateHz, contextId) => {
       const resampled = resampleAudioBytes(audio, sourceSampleRateHz, outputSampleRateHz, streamingResamplers);
@@ -581,42 +582,12 @@ function wireBrowserSessionEvents(
         wireAudio: Uint8Array,
         wireEncoding: "pcm_s16le" | "opus",
         durationMs: number,
-        // The sample rate of THIS frame's payload. Opus frames are encoded at the
-        // codec rate (48 kHz), not outputSampleRateHz — mislabeling them 16 kHz made
-        // the client skip its 48→16 kHz downsample and play assistant audio ~3× slow.
         wireSampleRateHz: number,
       ): void => {
-        const sequence = (ttsSequences.get(contextId) ?? 0) + 1;
-        ttsSequences.set(contextId, sequence);
+        const sequence = nextTtsSequence(contextId);
         frames.push({
           contextId,
-          send: () => {
-            if (socket.readyState !== WebSocket.OPEN) return false;
-            const jsonSuccess = sendJsonWithResult(socket, {
-              type: "tts_chunk",
-              turnId: contextId,
-              sequence,
-              sampleRateHz: wireSampleRateHz,
-              encoding: wireEncoding,
-              channels: 1,
-              byteLength: wireAudio.byteLength,
-              durationMs,
-            }, maxBufferedAmountBytes);
-            if (!jsonSuccess) return false;
-            const binaryData = binaryAudioEnvelope
-              ? Buffer.from(encodeSyrinxAudioEnvelope({
-                  type: "audio",
-                  contextId,
-                  sequence,
-                  sampleRateHz: wireSampleRateHz,
-                  encoding: wireEncoding,
-                  channels: 1,
-                  byteLength: wireAudio.byteLength,
-                  durationMs,
-                }, wireAudio))
-              : Buffer.from(wireAudio);
-            return sendSocketDataWithResult(socket, binaryData, maxBufferedAmountBytes);
-          },
+          send: () => sendAudioFrame(contextId, sequence, wireAudio, wireEncoding, wireSampleRateHz, durationMs),
         });
       };
 
@@ -660,33 +631,15 @@ function wireBrowserSessionEvents(
       if (binaryAudioEnvelope && opusCodec && getBrowserOpusDownlink()) {
         const pendingFrames = opusCodec.encodePcm16Frame(new Int16Array(0), true).map((opus) => ({
           contextId,
-          send: () => {
-            if (socket.readyState !== WebSocket.OPEN) return false;
-            const sequence = (ttsSequences.get(contextId) ?? 0) + 1;
-            ttsSequences.set(contextId, sequence);
-            const jsonSuccess = sendJsonWithResult(socket, {
-              type: "tts_chunk",
-              turnId: contextId,
-              sequence,
-              sampleRateHz: opusCodec.sampleRateHz,
-              encoding: "opus",
-              channels: 1,
-              byteLength: opus.byteLength,
-              durationMs: BROWSER_OPUS_FRAME_DURATION_MS,
-            }, maxBufferedAmountBytes);
-            if (!jsonSuccess) return false;
-            const binaryData = Buffer.from(encodeSyrinxAudioEnvelope({
-              type: "audio",
+          send: () =>
+            sendAudioFrame(
               contextId,
-              sequence,
-              sampleRateHz: opusCodec.sampleRateHz,
-              encoding: "opus",
-              channels: 1,
-              byteLength: opus.byteLength,
-              durationMs: BROWSER_OPUS_FRAME_DURATION_MS,
-            }, opus));
-            return sendSocketDataWithResult(socket, binaryData, maxBufferedAmountBytes);
-          },
+              nextTtsSequence(contextId),
+              opus,
+              "opus",
+              opusCodec.sampleRateHz,
+              BROWSER_OPUS_FRAME_DURATION_MS,
+            ),
         }));
         playout.enqueue(pendingFrames);
       }
@@ -746,7 +699,6 @@ function handleClientMessage(
   contextSampleRates: Map<string, number>,
   inputSequence: AudioSequenceState,
   opusCodec: BrowserOpusCodec | null,
-  engineInputSampleRateHz: number,
   state: BrowserConnectionState,
   streamingResamplers: Map<string, StreamingPcm16Resampler>,
 ): string {
@@ -755,7 +707,8 @@ function handleClientMessage(
       rawDataToBytes(data),
       inputSampleRateHz,
       rawBinaryInput,
-      engineInputSampleRateHz,
+      state.turnEpochs,
+      inputSampleRateHz,
       streamingResamplers,
       createOpusIngressDecoder(opusCodec),
     );
@@ -766,18 +719,16 @@ function handleClientMessage(
     rememberContextSampleRate(contextSampleRates, nextContextId, binaryAudio.sampleRateHz);
     rememberInputSequence(session, inputSequence, nextContextId, binaryAudio.sequence);
     const audio = resampleAudioBytes(binaryAudio.audio, binaryAudio.sampleRateHz, inputSampleRateHz, streamingResamplers);
-    session.bus.push(Route.Media, {
-      kind: "user.audio_received",
-      contextId: nextContextId,
-      timestampMs: Date.now(),
-      audio,
-      sampleRateHz: inputSampleRateHz,
-    } satisfies UserAudioReceivedPacket);
+    session.media.pushInbound(audio, inputSampleRateHz, nextContextId, Date.now(), "pcm_s16le", binaryAudio.turnEpoch);
     return nextContextId;
   }
 
   const message = parseClientMessage(parseJsonRecord(rawDataToText(data), "Websocket JSON message"));
   if (message.type === "ping") return currentContextId;
+  if (message.type === "turn_change") {
+    state.turnEpochs.register(message.turnEpoch, message.turnId);
+    return currentContextId;
+  }
   if (message.type === "codec_capability") {
     state.browserOpusDownlink = message.downlinkEncoding === "opus";
     return currentContextId;
@@ -790,9 +741,6 @@ function handleClientMessage(
     return currentContextId;
   }
   if (message.type === "playout_progress") {
-    // The browser reports how much assistant audio it has actually played out. This
-    // is a more accurate "heard" clock than the server pacer (which leads the ear by
-    // the client jitter buffer), so barge-in truncates history to what was heard (B2).
     const progressContextId = message.contextId ?? currentContextId;
     if (progressContextId) {
       session.bus.push(Route.Main, {
@@ -826,13 +774,13 @@ function handleClientMessage(
     const sourceSampleRateHz = requiredJsonAudioSampleRate(message.sampleRateHz);
     rememberContextSampleRate(contextSampleRates, nextContextId, sourceSampleRateHz);
     rememberInputSequence(session, inputSequence, nextContextId, optionalSequence(message.sequence));
-    session.bus.push(Route.Media, {
-      kind: "user.audio_received",
-      contextId: nextContextId,
-      timestampMs: Date.now(),
-      audio: resampleAudioBytes(decodeStrictBase64(message.audio, "audio"), sourceSampleRateHz, inputSampleRateHz, streamingResamplers),
-      sampleRateHz: inputSampleRateHz,
-    } satisfies UserAudioReceivedPacket);
+    const audio = resampleAudioBytes(
+      decodeStrictBase64(message.audio, "audio"),
+      sourceSampleRateHz,
+      inputSampleRateHz,
+      streamingResamplers,
+    );
+    session.media.pushInbound(audio, inputSampleRateHz, nextContextId);
     return nextContextId;
   }
   throw new Error("Unsupported client message type");
@@ -842,6 +790,7 @@ function parseClientMessage(value: unknown): ClientMessage {
   if (!isRecord(value)) throw new Error("Websocket JSON message must be an object");
   const type = value.type;
   if (type === "ping") return { type };
+  if (type === "turn_change") return parseTurnChange(value);
   if (type === "text") {
     return {
       type,
@@ -952,13 +901,6 @@ function pcm16DurationMs(audio: Uint8Array, sampleRateHz: number): number {
   return Math.round((audio.byteLength / 2 / sampleRateHz) * 1000);
 }
 
-function requireTtsAudioSampleRate(value: unknown): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-    throw new Error("tts.audio sampleRateHz must be a positive integer");
-  }
-  return value;
-}
-
 function optionalSequence(value: unknown): number | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
@@ -1018,9 +960,6 @@ function outboundMessageByteLength(data: string | Buffer): number {
 }
 
 function defaultContextId(): string {
-  // crypto-random, not Math.random: ids are guessable resource handles. V8's PRNG
-  // is state-recoverable from a few observed outputs, which would let a client
-  // predict other sessions' turn/session ids and attach to a live conversation.
   return `turn-${globalThis.crypto.randomUUID()}`;
 }
 

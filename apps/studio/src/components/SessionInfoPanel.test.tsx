@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { buildSessionRecord, emptySessionRecord } from "@kuralle-syrinx/browser-client/record";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -9,7 +7,6 @@ import { SessionInfoPanel } from "./SessionInfoPanel";
 const recordFrom = (ready: unknown, wsUrl: string) =>
   buildSessionRecord([{ message: ready as never, atMs: 0 }], { wsUrl });
 
-/** server-websocket/src/edge.ts:337 — the Workers/Durable Object host's own shape. */
 const WORKERS_READY = {
   type: "ready",
   sessionId: "cf-session-1",
@@ -21,7 +18,7 @@ const WORKERS_READY = {
     encoding: "pcm_s16le",
     supportedInputCodecs: ["pcm_s16le"],
     channels: 1,
-    binaryEnvelope: "syrinx.audio.v1",
+    binaryEnvelope: "syrinx.audio.v2",
     rawBinaryInput: true,
   },
 } as const;
@@ -40,13 +37,12 @@ describe("SessionInfoPanel", () => {
     expect(screen.getByTestId("session-info-inputSampleRateHz")).toHaveTextContent("16000 Hz");
     expect(screen.getByTestId("session-info-outputSampleRateHz")).toHaveTextContent("24000 Hz");
     expect(screen.getByTestId("session-info-encoding")).toHaveTextContent("pcm_s16le");
-    expect(screen.getByTestId("session-info-binaryEnvelope")).toHaveTextContent("syrinx.audio.v1");
+    expect(screen.getByTestId("session-info-binaryEnvelope")).toHaveTextContent("syrinx.audio.v2");
     expect(screen.getByTestId("session-info-rawBinaryInput")).toHaveTextContent("yes");
     expect(screen.getByTestId("session-info-resumeWindowMs")).toHaveTextContent("30.00s");
   });
 
   it("marks a field the server never sent as not stated, not as a value", () => {
-    // Absent is absent — a `0 Hz` or a dash here would read as a measurement.
     render(
       <SessionInfoPanel
         record={recordFrom(

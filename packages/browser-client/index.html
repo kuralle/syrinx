@@ -457,6 +457,13 @@
       let recording = false;
       let activeTurn = null;
       let currentAssistantTurnId = null;
+      const ENVELOPE_MAGIC = [0x53, 0x58, 0x41, 0x32];
+      const ENCODINGS = ["pcm_s16le", "opus", "mulaw", "alaw", "g722"];
+      const SAMPLE_RATES = [8000, 16000, 24000, 48000];
+      const turnIdByEpoch = new Map();
+      const epochByTurnId = new Map();
+      let nextClientEpoch = 2;
+      let currentTurnId;
       let audioSequence = 0;
       let pcmQueue = new Int16Array(0);
       let preSpeechQueue = new Int16Array(0);
@@ -626,12 +633,22 @@
       function handleJson(message) {
         if (message.type === "ready") {
           addEvent(`session ready ${message.sessionId || ""}`.trim());
+          turnIdByEpoch.clear();
+          epochByTurnId.clear();
+          nextClientEpoch = 2;
+          currentTurnId = message.turnId;
+          if (message.turnId && message.turnEpoch) registerTurnEpoch(message.turnEpoch, message.turnId);
           if (message.audio?.inputSampleRateHz) inputRate.value = String(message.audio.inputSampleRateHz);
           if (message.audio?.outputSampleRateHz) outputRate.value = String(message.audio.outputSampleRateHz);
           return;
         }
         if (message.type === "error") {
           addEvent(`${message.component || "error"}: ${message.message}`, "error");
+          return;
+        }
+        if (message.type === "turn_change") {
+          registerTurnEpoch(message.turnEpoch, message.turnId);
+          currentTurnId = message.turnId;
           return;
         }
         const turnId = message.turnId || activeTurn?.id || "unknown-turn";
@@ -847,25 +864,47 @@
           window.__syrinxReviewState.contextIds.push(turnId);
         }
         socket.send(encodeAudioEnvelope({
-          type: "audio",
-          contextId: turnId,
+          turnEpoch: announcedEpochFor(turnId),
           sampleRateHz: readSampleRate(inputRate.value, 16000),
           sequence: ++audioSequence,
-          encoding: "pcm_s16le",
-          channels: 1,
-          byteLength,
-          durationMs: Math.round((frame.length / readSampleRate(inputRate.value, 16000)) * 1000),
         }, new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength)));
       }
 
+      function registerTurnEpoch(turnEpoch, turnId) {
+        turnIdByEpoch.set(turnEpoch, turnId);
+        epochByTurnId.set(turnId, turnEpoch);
+        if (turnIdByEpoch.size <= 256) return;
+        const [oldestEpoch, oldestTurnId] = turnIdByEpoch.entries().next().value;
+        turnIdByEpoch.delete(oldestEpoch);
+        if (epochByTurnId.get(oldestTurnId) === oldestEpoch) epochByTurnId.delete(oldestTurnId);
+      }
+
+      function announcedEpochFor(turnId) {
+        const known = epochByTurnId.get(turnId);
+        if (known !== undefined) return known;
+        const turnEpoch = nextClientEpoch;
+        nextClientEpoch += 2;
+        registerTurnEpoch(turnEpoch, turnId);
+        socket.send(JSON.stringify({ type: "turn_change", turnId, turnEpoch }));
+        return turnEpoch;
+      }
+
       function encodeAudioEnvelope(metadata, audioBytes) {
-        const magic = new Uint8Array([83, 89, 82, 88, 65, 49, 10]);
-        const header = new TextEncoder().encode(JSON.stringify(metadata));
-        const output = new Uint8Array(magic.byteLength + 4 + header.byteLength + audioBytes.byteLength);
-        output.set(magic, 0);
-        new DataView(output.buffer).setUint32(magic.byteLength, header.byteLength, true);
-        output.set(header, magic.byteLength + 4);
-        output.set(audioBytes, magic.byteLength + 4 + header.byteLength);
+        const output = new Uint8Array(16 + audioBytes.byteLength);
+        const view = new DataView(output.buffer);
+        const rateCode = SAMPLE_RATES.indexOf(metadata.sampleRateHz);
+        output.set(ENVELOPE_MAGIC, 0);
+        view.setUint8(5, rateCode < 0 ? 255 : rateCode);
+        view.setUint16(
+          6,
+          rateCode < 0
+            ? Math.round(metadata.sampleRateHz / 100)
+            : Math.round((audioBytes.byteLength * 500) / metadata.sampleRateHz),
+          true,
+        );
+        view.setUint32(8, metadata.sequence, true);
+        view.setUint32(12, metadata.turnEpoch, true);
+        output.set(audioBytes, 16);
         return output;
       }
 
@@ -895,42 +934,34 @@
 
       function decodeAssistantAudio(arrayBuffer) {
         const bytes = new Uint8Array(arrayBuffer);
-        const magic = [83, 89, 82, 88, 65, 49, 10];
-        if (!hasPrefix(bytes, magic)) return { audio: arrayBuffer, metadata: null };
-        if (bytes.byteLength < magic.length + 4) throw new Error("truncated Syrinx audio envelope");
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        const headerLength = view.getUint32(magic.length, true);
-        const headerStart = magic.length + 4;
-        const headerEnd = headerStart + headerLength;
-        if (headerLength <= 0 || headerEnd > bytes.byteLength) throw new Error("invalid Syrinx audio envelope");
-        const metadata = JSON.parse(new TextDecoder().decode(bytes.subarray(headerStart, headerEnd)));
-        const audioBytes = bytes.subarray(headerEnd);
-        if (metadata.type !== "audio") throw new Error("Syrinx audio envelope type must be audio");
-        if (!Number.isInteger(metadata.sampleRateHz) || metadata.sampleRateHz <= 0) {
-          throw new Error("Syrinx audio envelope sampleRateHz must be a positive integer");
-        }
-        // This page decodes pcm_s16le only (no Opus decoder). Reject other encodings with a
-        // clear message instead of letting the PCM16 invariants below fail cryptically — the
-        // pcm_s16le codec_capability we send on connect should prevent this from happening.
-        if (metadata.encoding && metadata.encoding !== "pcm_s16le") {
+        if (!hasPrefix(bytes, ENVELOPE_MAGIC)) return { audio: arrayBuffer, metadata: null };
+        if (bytes.byteLength < 16) throw new Error("truncated Syrinx audio envelope");
+        const view = new DataView(arrayBuffer);
+        const flags = view.getUint8(4);
+        const rateCode = view.getUint8(5);
+        const rateOrDuration = view.getUint16(6, true);
+        const sampleRateHz = rateCode === 255
+          ? { 110: 11025, 221: 22050 }[rateOrDuration] || rateOrDuration * 100
+          : SAMPLE_RATES[rateCode];
+        const turnEpoch = view.getUint32(12, true);
+        const metadata = {
+          encoding: ENCODINGS[(flags >> 1) & 7],
+          sampleRateHz,
+          sequence: view.getUint32(8, true),
+          contextId: turnEpoch === 0 ? currentTurnId : turnIdByEpoch.get(turnEpoch),
+        };
+        if ((flags & 0b11100001) !== 0) throw new Error("Syrinx audio envelope flags are not supported");
+        if (!sampleRateHz) throw new Error("Syrinx audio envelope sampleRateHz is not supported");
+        if (metadata.encoding !== "pcm_s16le") {
           throw new Error(`Syrinx studio decodes pcm_s16le only; server sent ${metadata.encoding} downlink (codec negotiation failed)`);
         }
-        if (audioBytes.byteLength % 2 !== 0) {
+        if (turnEpoch !== 0 && !metadata.contextId) {
+          throw new Error(`Syrinx audio envelope turnEpoch ${turnEpoch} was never announced`);
+        }
+        if (bytes.byteLength % 2 !== 0) {
           throw new Error("Syrinx audio envelope PCM16 payload must contain an even number of bytes");
         }
-        if (typeof metadata.byteLength === "number" && metadata.byteLength !== audioBytes.byteLength) {
-          throw new Error("Syrinx audio envelope byteLength mismatch");
-        }
-        if (typeof metadata.durationMs === "number") {
-          const expectedDurationMs = Math.round((audioBytes.byteLength / 2 / metadata.sampleRateHz) * 1000);
-          if (Math.abs(metadata.durationMs - expectedDurationMs) > 1) {
-            throw new Error("Syrinx audio envelope durationMs mismatch");
-          }
-        }
-        return {
-          audio: audioBytes.buffer.slice(audioBytes.byteOffset, audioBytes.byteOffset + audioBytes.byteLength),
-          metadata,
-        };
+        return { audio: arrayBuffer.slice(16), metadata };
       }
 
       function hasPrefix(bytes, prefix) {

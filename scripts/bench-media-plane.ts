@@ -5,8 +5,12 @@ import {
   VoiceAgentSession,
   Route,
   PrimarySpeakerGate,
+  SYRINX_AUDIO_ENVELOPE_HEADER_BYTES,
+  TurnEpochMap,
+  createSyrinxAudioEnvelopeView,
   encodeSyrinxAudioEnvelope,
-  decodeSyrinxAudioEnvelope,
+  encodeSyrinxAudioEnvelopeInto,
+  decodeSyrinxAudioEnvelopeInto,
   type PipelineBus,
   type VoicePlugin,
   type SpeechToTextAudioPacket,
@@ -66,10 +70,17 @@ const OUTBOUND_24K_PCM = makeSinePcm16(24_000, 20, 440);
 const INBOUND_8K_MULAW = makeMuLawFixture(8_000, 20, 310);
 const INBOUND_8K_MULAW_B64 = Buffer.from(INBOUND_8K_MULAW).toString("base64");
 
-const PRE_ENCODED_INBOUND_V1 = encodeSyrinxAudioEnvelope(
-  { type: "audio", contextId: "turn-bench-1", sampleRateHz: 16_000, sequence: 1, encoding: "pcm_s16le", channels: 1 },
+const BENCH_TURN_ID = "turn-bench-1";
+const BENCH_TURN_EPOCH = 1;
+const PRE_ENCODED_INBOUND_V2 = encodeSyrinxAudioEnvelope(
+  { sampleRateHz: 16_000, sequence: 1, turnEpoch: BENCH_TURN_EPOCH },
   INBOUND_16K_PCM,
 );
+const PRE_ENCODED_INBOUND_VIEW = viewOf(PRE_ENCODED_INBOUND_V2);
+
+function viewOf(bytes: Uint8Array): DataView {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
 
 interface ProbeResult {
   name: string;
@@ -84,6 +95,11 @@ async function runE2EDuplexSession(frames: number): Promise<ProbeResult> {
   let ttsReceived = 0;
   let errors = 0;
   let checksum = 0x811c9dc5;
+  const turnEpochs = new TurnEpochMap();
+  turnEpochs.register(BENCH_TURN_EPOCH, BENCH_TURN_ID);
+  const inbound = createSyrinxAudioEnvelopeView();
+  const wireBuffer = new Uint8Array(SYRINX_AUDIO_ENVELOPE_HEADER_BYTES + OUTBOUND_24K_PCM.byteLength);
+  const wireView = viewOf(wireBuffer);
 
   const mockStt: VoicePlugin = {
     name: "stt",
@@ -101,15 +117,10 @@ async function runE2EDuplexSession(frames: number): Promise<ProbeResult> {
     async initialize(bus: PipelineBus) {
       bus.on<TextToSpeechAudioPacket>("tts.audio", (pkt) => {
         ttsReceived += 1;
-        const wire = encodeSyrinxAudioEnvelope(
-          {
-            type: "audio",
-            contextId: pkt.contextId,
-            sampleRateHz: pkt.sampleRateHz,
-            sequence: ttsReceived,
-            encoding: "pcm_s16le",
-            channels: 1,
-          },
+        const wire = encodeSyrinxAudioEnvelopeInto(
+          wireBuffer,
+          wireView,
+          { sampleRateHz: pkt.sampleRateHz, sequence: ttsReceived, turnEpoch: turnEpochs.epochFor(pkt.contextId) },
           pkt.audio,
         );
         checksum = fnv1aUpdate(checksum, wire);
@@ -141,17 +152,20 @@ async function runE2EDuplexSession(frames: number): Promise<ProbeResult> {
     const end = Math.min(frames, start + batchSize);
     for (let i = start; i < end; i += 1) {
       seq += 1;
-      const decoded = decodeSyrinxAudioEnvelope(PRE_ENCODED_INBOUND_V1);
-      session.bus.push(Route.Media, {
-        kind: "user.audio_received",
-        contextId: "turn-bench-1",
-        timestampMs: 1000 + seq * 20,
-        audio: decoded.audio,
-        sampleRateHz: decoded.header.sampleRateHz,
-      });
+      decodeSyrinxAudioEnvelopeInto(PRE_ENCODED_INBOUND_V2, PRE_ENCODED_INBOUND_VIEW, inbound);
+      const contextId = turnEpochs.contextIdFor(inbound.turnEpoch);
+      if (contextId === undefined) throw new Error("benchmark turn epoch is not registered");
+      session.media.pushInbound(
+        inbound.audio,
+        inbound.sampleRateHz,
+        contextId,
+        1000 + seq * 20,
+        inbound.encoding,
+        inbound.turnEpoch,
+      );
       session.bus.push(Route.Media, {
         kind: "tts.audio",
-        contextId: "turn-bench-1",
+        contextId: BENCH_TURN_ID,
         timestampMs: 1000 + seq * 20,
         audio: OUTBOUND_24K_PCM,
         sampleRateHz: 24_000,
@@ -219,17 +233,24 @@ async function runMuLawMicro(frames: number): Promise<ProbeResult> {
 
 async function runEnvelopeMicro(frames: number): Promise<ProbeResult> {
   let checksum = 0x811c9dc5;
+  let errors = 0;
+  const wireBuffer = new Uint8Array(SYRINX_AUDIO_ENVELOPE_HEADER_BYTES + OUTBOUND_24K_PCM.byteLength);
+  const wireView = viewOf(wireBuffer);
+  const decoded = createSyrinxAudioEnvelopeView();
   const t0 = performance.now();
   for (let i = 0; i < frames; i += 1) {
-    const enc = encodeSyrinxAudioEnvelope(
-      { type: "audio", contextId: "turn-bench-1", sampleRateHz: 24_000, sequence: i, encoding: "pcm_s16le", channels: 1 },
+    encodeSyrinxAudioEnvelopeInto(
+      wireBuffer,
+      wireView,
+      { sampleRateHz: 24_000, sequence: i, turnEpoch: BENCH_TURN_EPOCH },
       OUTBOUND_24K_PCM,
     );
-    const dec = decodeSyrinxAudioEnvelope(enc);
-    checksum = fnv1aUpdate(checksum, dec.audio);
+    decodeSyrinxAudioEnvelopeInto(wireBuffer, wireView, decoded);
+    if (decoded.sequence !== i) errors += 1;
+    checksum = fnv1aUpdate(checksum, decoded.audio);
   }
   const durationMs = performance.now() - t0;
-  return { name: "micro_envelope_v1", durationMs, frames, checksum: checksum >>> 0, errors: 0 };
+  return { name: "micro_envelope_v2", durationMs, frames, checksum: checksum >>> 0, errors };
 }
 
 async function runPcmMicro(frames: number): Promise<ProbeResult> {
@@ -261,7 +282,7 @@ const PROBES: Array<{ name: string; fn: (frames: number) => Promise<ProbeResult>
   { name: "telephony_duplex", fn: runTelephonyDuplex },
   { name: "micro_resampler_24k_8k", fn: runResamplerMicro },
   { name: "micro_mulaw_roundtrip", fn: runMuLawMicro },
-  { name: "micro_envelope_v1", fn: runEnvelopeMicro },
+  { name: "micro_envelope_v2", fn: runEnvelopeMicro },
   { name: "micro_pcm_convert", fn: runPcmMicro },
   { name: "micro_speaker_gate", fn: runSpeakerGateMicro },
 ];

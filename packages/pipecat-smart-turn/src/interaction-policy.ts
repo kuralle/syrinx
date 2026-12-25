@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import {
   confidenceToWaitMs,
   type InteractionDecision,
@@ -46,6 +44,7 @@ export interface SmartTurnInteractionPolicyConfig {
 }
 
 export class SmartTurnInteractionPolicy implements LifecycleInteractionPolicy {
+  readonly observesAudioFrames = true;
   private readonly states = new Map<string, SmartTurnState>();
   private probabilityThreshold = 0.5;
   private semanticEndpointingEnabled = true;

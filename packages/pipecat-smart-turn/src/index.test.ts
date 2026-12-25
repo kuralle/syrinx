@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PipelineBusImpl,
@@ -16,7 +14,6 @@ class PredictableSmartTurn implements SmartTurnPredictor {
   constructor(private readonly predictions: number[] = [1]) {}
 
   async initialize(): Promise<void> {
-    // no-op
   }
 
   async predict(audio: Float32Array): Promise<number> {
@@ -25,7 +22,6 @@ class PredictableSmartTurn implements SmartTurnPredictor {
   }
 
   async close(): Promise<void> {
-    // no-op
   }
 }
 
@@ -146,6 +142,7 @@ describe("PipecatEOSPlugin", () => {
       timestampMs: Date.now(),
       confidence: 0.9,
     });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     bus.push(Route.Media, {
       kind: "vad.audio",
       contextId,
@@ -164,6 +161,7 @@ describe("PipecatEOSPlugin", () => {
     expect(completions).toEqual([]);
 
     bus.push(Route.Main, { kind: "vad.speech_started", contextId, timestampMs: Date.now(), confidence: 0.9 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     bus.push(Route.Media, {
       kind: "vad.audio",
       contextId,
@@ -182,9 +180,6 @@ describe("PipecatEOSPlugin", () => {
   });
 
   it("releases the lock and processes turn 2 even when the client never sends playout-complete", async () => {
-    // Regression: the browser studio client does not emit `tts.playout_progress {complete}`,
-    // so without the estimated-playout fallback the first turn's context stays locked forever
-    // and turn 2 stalls (found live in the studio playground).
     const bus = new PipelineBusImpl();
     const started = startBus(bus);
     const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9, 0.9]));
@@ -194,23 +189,19 @@ describe("PipecatEOSPlugin", () => {
     });
 
     await plugin.initialize(bus, { finalize_delay_ms: 5, max_delay_ms: 50 });
-    const ctx = "browser-session"; // SAME context across turns, as in a real DO session
+    const ctx = "browser-session";
 
-    // --- Turn 1 → finalize + lock ---
     bus.push(Route.Main, { kind: "vad.speech_started", contextId: ctx, timestampMs: Date.now(), confidence: 0.9 });
     bus.push(Route.Main, { kind: "stt.result", contextId: ctx, timestampMs: Date.now(), text: "hello", confidence: 0.95, language: "en-US" });
     bus.push(Route.Main, { kind: "vad.speech_ended", contextId: ctx, timestampMs: Date.now() });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(completions).toHaveLength(1);
 
-    // Assistant responds (audio) then ends — but NO tts.playout_progress{complete} ever arrives.
     bus.push(Route.Media, { kind: "tts.audio", contextId: ctx, timestampMs: Date.now(), audio: pcm16SamplesToBytes(new Int16Array(320)), sampleRateHz: 16000 });
     bus.push(Route.Main, { kind: "tts.end", contextId: ctx, timestampMs: Date.now() });
 
-    // Wait past the estimated-playout + grace fallback release.
     await new Promise((resolve) => setTimeout(resolve, 700));
 
-    // --- Turn 2 on the SAME context — must now be processed (was stalled before the fix) ---
     bus.push(Route.Main, { kind: "vad.speech_started", contextId: ctx, timestampMs: Date.now(), confidence: 0.9 });
     bus.push(Route.Main, { kind: "stt.result", contextId: ctx, timestampMs: Date.now(), text: "goodbye", confidence: 0.95, language: "en-US" });
     bus.push(Route.Main, { kind: "vad.speech_ended", contextId: ctx, timestampMs: Date.now() });
@@ -829,14 +820,12 @@ describe("PipecatEOSPlugin — STT-quiet fallback (wedged VAD)", () => {
 
     await plugin.initialize(bus, { finalize_delay_ms: 5, stt_quiet_fallback_ms: 40, max_delay_ms: 0 });
 
-    // Speech starts and NEVER ends (saturated VAD on a long telephony segment).
     bus.push(Route.Main, {
       kind: "vad.speech_started",
       contextId: "turn-quiet",
       timestampMs: Date.now(),
       confidence: 0.95,
     });
-    // Provider STT delivers the user's whole question, then goes quiet.
     bus.push(Route.Main, {
       kind: "stt.result",
       contextId: "turn-quiet",
@@ -845,7 +834,7 @@ describe("PipecatEOSPlugin — STT-quiet fallback (wedged VAD)", () => {
       confidence: 0.99,
     });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(turns).toHaveLength(0); // not yet — quiet window still open
+    expect(turns).toHaveLength(0);
 
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(turns).toEqual([
@@ -884,7 +873,6 @@ describe("PipecatEOSPlugin — STT-quiet fallback (wedged VAD)", () => {
       text: "first part",
       confidence: 0.99,
     });
-    // Keep the transcript active: interims every ~30ms push the quiet deadline back.
     for (let i = 0; i < 4; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 30));
       bus.push(Route.Main, {
@@ -908,7 +896,6 @@ describe("PipecatEOSPlugin — absolute turn duration cap", () => {
   });
 
   it("force-finalizes under continuous input with no speech_ended or STT quiet", async () => {
-    // Fail-without-fix: temporarily set max_turn_duration_ms: 0 (or maxTurnDurationMs=0) and this hangs open.
     const bus = new PipelineBusImpl();
     const started = startBus(bus);
     const plugin = new PipecatEOSPlugin(new PredictableSmartTurn([0.9]));
@@ -939,8 +926,6 @@ describe("PipecatEOSPlugin — absolute turn duration cap", () => {
       language: "en-US",
     });
 
-    // Continuous noise: never speech_ended; keep STT + audio alive so quiet/max paths cannot fire.
-    // Repeated speech_started would starve a resettable timer; the absolute cap must still fire.
     for (let i = 0; i < 4; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 25));
       bus.push(Route.Main, {

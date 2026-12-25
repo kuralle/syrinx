@@ -1,4 +1,6 @@
 import { PipelineBusImpl, Route, type PipelineBus } from "./pipeline-bus.js";
+import { assertAudioPayload } from "./audio-envelope.js";
+import { MediaPlane, type AudioFrameView, type AudioProcessor } from "./media-plane.js";
 import { runInitChain, runFinalizeChain, type InitStep } from "./init-chain.js";
 import type { VoicePlugin, PluginConfig, EndpointingOwner } from "./plugin-contract.js";
 import { IdleTimeoutManager, type IdleTimeoutConfig } from "./idle-timeout.js";
@@ -6,6 +8,7 @@ import { ModeSwitcher } from "./mode-switcher.js";
 import { createConversationEventStream, type ConversationEvent } from "./conversation-event.js";
 import { isRecoverable } from "./error-handler.js";
 import type {
+  VoicePacket,
   VoiceErrorPacket,
   UserAudioReceivedPacket,
   UserTextReceivedPacket,
@@ -66,7 +69,6 @@ import {
   createLoudnessState,
   normalizeLoudness,
   type LoudnessConfig,
-  type LoudnessState,
 } from "./audio/loudness.js";
 import { DeferInteractionPolicy } from "./policies/defer.js";
 import { RuleBasedInteractionPolicy } from "./policies/rule-based.js";
@@ -103,6 +105,8 @@ export interface VoiceAgentSessionConfig {
   vaqiMissedResponseMs?: number;
   ttsStallMs?: number;
   outboundLoudness?: LoudnessConfig;
+  inboundProcessors?: readonly AudioProcessor[];
+  outboundProcessors?: readonly AudioProcessor[];
   inputCadenceTimeoutMs?: number;
   errorFallbackText?: string;
   delayCueAfterMs?: number;
@@ -217,11 +221,29 @@ interface TurnTiming {
   backchannelUsed?: boolean;
 }
 
+interface MediaAdmission {
+  audio: Uint8Array | null;
+  sampleRateHz: number;
+}
+
+const DEFAULT_INBOUND_SAMPLE_RATE_HZ = 16_000;
+
 const FALLBACK_CONTEXT_SUFFIX = ":error-fallback";
 
 function lazyPcm16Samples(bytes: Uint8Array): () => Int16Array {
-  let samples = bytes.byteLength % 2 === 0 ? undefined : pcm16BytesToSamples(bytes);
+  let samples: Int16Array | undefined;
   return () => (samples ??= pcm16BytesToSamples(bytes));
+}
+
+function admittedPacket<T extends UserAudioReceivedPacket | TextToSpeechAudioPacket>(
+  pkt: T,
+  admission: MediaAdmission,
+  pushedSampleRateHz: number,
+): T | null {
+  const { audio, sampleRateHz } = admission;
+  if (audio === null) return null;
+  if (audio === pkt.audio && sampleRateHz === pushedSampleRateHz) return pkt;
+  return { ...pkt, audio, sampleRateHz };
 }
 
 function toolCueTimerKey(contextId: string, toolId: string): string {
@@ -253,6 +275,7 @@ function isConversationControlName(name: string): boolean {
 
 export class VoiceAgentSession {
   readonly bus: PipelineBus;
+  readonly media = new MediaPlane();
   readonly debugEvents: ReadableStream<ConversationEvent>;
   private readonly config: VoiceAgentSessionConfig;
   private readonly sttForceFinalizeTimeoutMs: number;
@@ -284,8 +307,10 @@ export class VoiceAgentSession {
   private firstLlmDeltaReceived = new Set<string>();
   private readonly vaqiMissedResponseMs: number;
   private readonly ttsStallMs: number;
-  private readonly outboundLoudnessConfig: LoudnessConfig | null;
-  private readonly outboundLoudnessState: LoudnessState | null;
+  private readonly policyObservesAudio: boolean;
+  private inboundAdmission: MediaAdmission | null = null;
+  private outboundAdmission: MediaAdmission | null = null;
+  private readonly admittedPackets = new WeakSet<VoicePacket>();
   private readonly inputCadenceTimeoutMs: number;
   private readonly watchdogs!: VoiceSessionWatchdogs;
   private readonly observabilityObserver: ObservabilityObserver;
@@ -334,8 +359,6 @@ export class VoiceAgentSession {
     this.fullDuplex = config.fullDuplex === true;
     this.emitsBackchannel = config.emitsBackchannel === true;
     this.config = config;
-    this.outboundLoudnessConfig = config.outboundLoudness ?? null;
-    this.outboundLoudnessState = this.outboundLoudnessConfig ? createLoudnessState() : null;
     this.scheduler = config.scheduler ?? new TimerScheduler();
     this.ttsPlayout = new TtsPlayoutClock(this.scheduler);
     this.sttForceFinalizeTimeoutMs = config.sttForceFinalizeTimeoutMs ?? 7000;
@@ -373,6 +396,7 @@ export class VoiceAgentSession {
         }
         config.busConfig?.onQueueDelay?.(kind, delayMs);
       },
+      interceptMedia: (packet) => this.admitMediaPacket(packet),
       onPacket: (route, packet) => {
         if (!this.debugEvents.locked) return;
         this.debugPush({
@@ -400,7 +424,7 @@ export class VoiceAgentSession {
     });
     this.bus = bus;
     this.hasMediaConsumer = (kind) =>
-      bus.allPackets.locked || this.debugEvents.locked || bus.hasSubscribers(kind);
+      bus.hasSubscribers(kind) || bus.allPackets.locked || this.debugEvents.locked;
 
     this.segmentation = new TurnSegmentation((a) => {
       const detail =
@@ -430,6 +454,7 @@ export class VoiceAgentSession {
       ? new DeferInteractionPolicy()
       : (this.injectedInteractionPolicy ?? this.ruleBasedPolicy);
     this.activeInteractionPolicy = coordinatorPolicy;
+    this.policyObservesAudio = coordinatorPolicy.observesAudioFrames === true;
     coordinatorPolicy.setAcousticSignalSink?.((signal) => {
       this.emitAcousticSignal(signal.contextId, signal.timestampMs, signal.signal, signal.payload);
     });
@@ -467,6 +492,8 @@ export class VoiceAgentSession {
       },
       scheduler: this.scheduler,
     });
+
+    this.wireMediaPlane();
 
     const obs = config.observability;
     this.metricsExporter = config.metricsExporter ?? noopMetricsExporter;
@@ -602,6 +629,7 @@ export class VoiceAgentSession {
 
     this.bus.stop();
     await this.busStartPromise;
+    this.closeMediaPlane();
 
     this.emitDebug("session", "disconnected", { reason: "close" });
 
@@ -685,8 +713,125 @@ export class VoiceAgentSession {
     }
   }
 
+  private wireMediaPlane(): void {
+    for (const proc of this.config.inboundProcessors ?? []) this.media.addInboundProcessor(proc);
+    for (const proc of this.config.outboundProcessors ?? []) this.media.addOutboundProcessor(proc);
+    if (this.config.outboundLoudness) {
+      this.media.addOutboundProcessor(this.createLoudnessProcessor(this.config.outboundLoudness));
+    }
+    this.media.onInbound((frame) => this.handleInboundFrame(frame));
+    this.media.onOutbound((frame) => this.handleOutboundFrame(frame));
+  }
+
+  private admitMediaPacket(pkt: VoicePacket): VoicePacket | null {
+    if (pkt.kind === "user.audio_received") {
+      return this.admittedPackets.delete(pkt) ? pkt : this.admitUserAudio(pkt as UserAudioReceivedPacket);
+    }
+    if (pkt.kind === "tts.audio") {
+      return this.admittedPackets.delete(pkt) ? pkt : this.admitTtsAudio(pkt as TextToSpeechAudioPacket);
+    }
+    return pkt;
+  }
+
+  private admitUserAudio(pkt: UserAudioReceivedPacket): UserAudioReceivedPacket | null {
+    const sampleRateHz = pkt.sampleRateHz ?? DEFAULT_INBOUND_SAMPLE_RATE_HZ;
+    const admission: MediaAdmission = { audio: null, sampleRateHz };
+    this.inboundAdmission = admission;
+    try {
+      this.media.pushInbound(pkt.audio, sampleRateHz, pkt.contextId, pkt.timestampMs);
+    } finally {
+      this.inboundAdmission = null;
+    }
+    return admittedPacket(pkt, admission, sampleRateHz);
+  }
+
+  private admitTtsAudio(pkt: TextToSpeechAudioPacket): TextToSpeechAudioPacket | null {
+    const sampleRateHz = requireTtsAudioSampleRate(pkt.sampleRateHz);
+    const admission: MediaAdmission = { audio: null, sampleRateHz };
+    this.outboundAdmission = admission;
+    try {
+      this.media.pushOutbound(pkt.audio, sampleRateHz, pkt.contextId, pkt.timestampMs);
+    } finally {
+      this.outboundAdmission = null;
+    }
+    return admittedPacket(pkt, admission, sampleRateHz);
+  }
+
+  private handleInboundFrame(frame: Readonly<AudioFrameView>): void {
+    const admission = this.inboundAdmission;
+    this.inboundAdmission = null;
+    if (frame.encoding !== "pcm_s16le") {
+      throw new Error(`Session input audio must be pcm_s16le, got ${frame.encoding}`);
+    }
+    this.handleUserAudio(frame);
+    if (admission) {
+      admission.audio = frame.bytes;
+      admission.sampleRateHz = frame.sampleRateHz;
+      return;
+    }
+    if (!this.hasMediaConsumer("user.audio_received")) return;
+    this.forwardAdmitted({
+      kind: "user.audio_received",
+      contextId: frame.contextId,
+      timestampMs: frame.timestampMs,
+      audio: frame.bytes,
+      sampleRateHz: frame.sampleRateHz,
+    } satisfies UserAudioReceivedPacket);
+  }
+
+  private handleOutboundFrame(frame: Readonly<AudioFrameView>): void {
+    const admission = this.outboundAdmission;
+    this.outboundAdmission = null;
+    if (frame.encoding !== "pcm_s16le") {
+      throw new Error(`Session assistant audio must be pcm_s16le, got ${frame.encoding}`);
+    }
+    this.handleTtsAudio(frame);
+    if (admission) {
+      admission.audio = frame.bytes;
+      admission.sampleRateHz = frame.sampleRateHz;
+      return;
+    }
+    if (!this.hasMediaConsumer("tts.audio")) return;
+    this.forwardAdmitted({
+      kind: "tts.audio",
+      contextId: frame.contextId,
+      timestampMs: frame.timestampMs,
+      audio: frame.bytes,
+      sampleRateHz: frame.sampleRateHz,
+    } satisfies TextToSpeechAudioPacket);
+  }
+
+  private forwardAdmitted(pkt: UserAudioReceivedPacket | TextToSpeechAudioPacket): void {
+    this.admittedPackets.add(pkt);
+    this.bus.push(Route.Media, pkt);
+  }
+
+  private createLoudnessProcessor(config: LoudnessConfig): AudioProcessor {
+    const state = createLoudnessState();
+    return {
+      name: "loudness",
+      process: (frame) => {
+        if (frame.bytes.byteLength % 2 !== 0 || this.interruptedGenerationContextIds.has(frame.contextId)) return frame;
+        frame.bytes = pcm16SamplesToBytes(normalizeLoudness(pcm16BytesToSamples(frame.bytes), state, config));
+        return frame;
+      },
+    };
+  }
+
+  private closeMediaPlane(): void {
+    try {
+      this.media.close();
+    } catch (err) {
+      this.emit("error", {
+        tsMs: Date.now(),
+        stage: "media",
+        category: ErrorCategory.InternalFault,
+        message: err instanceof AggregateError ? err.errors.map(String).join("; ") : String(err),
+      });
+    }
+  }
+
   private wireBusHandlers(): void {
-    this.bus.on("user.audio_received", this.handleUserAudio.bind(this));
     this.bus.on("user.text_received", this.handleUserText.bind(this));
 
     this.bus.on("stt.audio", this.handleSttAudio.bind(this));
@@ -723,12 +868,12 @@ export class VoiceAgentSession {
     this.bus.on("delegate.query", this.handleDelegateQuery.bind(this));
     this.bus.on("delegate.result", this.handleDelegateResult.bind(this));
 
-    this.bus.on("tts.audio", this.handleTtsAudio.bind(this));
     this.bus.on("tts.end", this.handleTtsEnd.bind(this));
     this.bus.on("tts.playout_progress", this.handleTtsPlayoutProgress.bind(this));
     this.bus.on("tts.word_timestamps", this.handleTtsWordTimestamps.bind(this));
 
     this.bus.on("interrupt.detected", this.handleInterruptDetected.bind(this));
+    this.bus.on("interrupt.detected", () => this.media.resetOutbound());
 
     this.bus.on("stt.error", this.handleComponentError.bind(this));
     this.bus.on("tts.error", this.handleComponentError.bind(this));
@@ -758,47 +903,48 @@ export class VoiceAgentSession {
     this.observabilityObserver.wire();
   }
 
-  private handleUserAudio(pkt: UserAudioReceivedPacket): void {
-    if (this.shouldEnrollPrimarySpeaker(pkt.contextId)) {
-      this.primarySpeakerGate.enrollUserTurnChunk(pkt.audio);
+  private handleUserAudio(frame: Readonly<AudioFrameView>): void {
+    if (this.shouldEnrollPrimarySpeaker(frame.contextId)) {
+      this.primarySpeakerGate.enrollUserTurnChunk(frame.bytes);
     }
     if (this.hasMediaConsumer("record.user_audio")) {
-      this.bus.push(Route.Media, make.recordUserAudio(pkt.contextId, pkt.timestampMs, pkt.audio));
+      this.bus.push(Route.Media, make.recordUserAudio(frame.contextId, frame.timestampMs, frame.bytes));
     }
     this.bus.push(
       Route.Media,
-      make.vadAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
-      make.sttAudio(pkt.contextId, pkt.timestampMs, pkt.audio),
+      make.vadAudio(frame.contextId, frame.timestampMs, frame.bytes),
+      make.sttAudio(frame.contextId, frame.timestampMs, frame.bytes),
     );
     if (this.endpointingOwner !== "provider_stt" && this.hasMediaConsumer("eos.audio")) {
-      this.bus.push(Route.Media, make.eosAudio(pkt.contextId, pkt.timestampMs, pkt.audio));
+      this.bus.push(Route.Media, make.eosAudio(frame.contextId, frame.timestampMs, frame.bytes));
     }
 
     if (this.debugEvents.locked) {
       this.debugPush({
         component: "input",
         type: "audio_received",
-        data: { context_id: pkt.contextId, bytes: String(pkt.audio.length) },
-        timestampMs: pkt.timestampMs,
+        data: { context_id: frame.contextId, bytes: String(frame.bytes.length) },
+        timestampMs: frame.timestampMs,
       });
     }
 
-    this.observeAudioFrame(pkt);
+    this.observeAudioFrame(frame);
 
-    this.watchdogs.scheduleInputCadenceWatchdog(pkt.contextId);
+    this.watchdogs.scheduleInputCadenceWatchdog(frame.contextId);
   }
 
-  private observeAudioFrame(pkt: UserAudioReceivedPacket): void {
-    if (pkt.audio.byteLength < 2 || pkt.audio.byteLength % 2 !== 0) return;
-    const samples = lazyPcm16Samples(pkt.audio);
+  private observeAudioFrame(frame: Readonly<AudioFrameView>): void {
+    if (!this.policyObservesAudio) return;
+    if (frame.bytes.byteLength < 2 || frame.bytes.byteLength % 2 !== 0) return;
+    const samples = lazyPcm16Samples(frame.bytes);
     this.interaction.observe({
       kind: "audio_frame",
-      contextId: pkt.contextId,
-      timestampMs: pkt.timestampMs,
+      contextId: frame.contextId,
+      timestampMs: frame.timestampMs,
       get audio() {
         return samples();
       },
-      sampleRateHz: pkt.sampleRateHz ?? 16_000,
+      sampleRateHz: frame.sampleRateHz,
     });
   }
 
@@ -1576,60 +1722,49 @@ export class VoiceAgentSession {
     this.emit("usage", { tsMs: Date.now(), stages: [...this.usageByStage.values()] });
   }
 
-  private handleTtsAudio(pkt: TextToSpeechAudioPacket): void {
-    if (this.interruptedGenerationContextIds.has(pkt.contextId)) {
+  private handleTtsAudio(frame: Readonly<AudioFrameView>): void {
+    if (this.interruptedGenerationContextIds.has(frame.contextId)) {
       this.bus.push(
         Route.Background,
-        make.metric(pkt.contextId, "tts.audio_ignored_after_interrupt", String(pkt.audio.byteLength)),
+        make.metric(frame.contextId, "tts.audio_ignored_after_interrupt", String(frame.bytes.byteLength)),
       );
       return;
     }
 
-    if (!this.firstTtsAudioFired.has(pkt.contextId)) {
-      this.firstTtsAudioFired.add(pkt.contextId);
-      this.watchdogs.clearVaqiIfContext(pkt.contextId);
-      const userStoppedMs = this.turnUserStoppedAtMs.get(pkt.contextId);
+    assertAudioPayload(frame, frame.bytes);
+    if (!this.firstTtsAudioFired.has(frame.contextId)) {
+      this.firstTtsAudioFired.add(frame.contextId);
+      this.watchdogs.clearVaqiIfContext(frame.contextId);
+      const userStoppedMs = this.turnUserStoppedAtMs.get(frame.contextId);
       if (userStoppedMs !== undefined) {
         this.bus.push(
           Route.Background,
-          make.metric(pkt.contextId, "vaqi.latency_ms", String(pkt.timestampMs - userStoppedMs)),
+          make.metric(frame.contextId, "vaqi.latency_ms", String(frame.timestampMs - userStoppedMs)),
         );
-        this.turnUserStoppedAtMs.delete(pkt.contextId);
+        this.turnUserStoppedAtMs.delete(frame.contextId);
       }
-      if (this.generatingContextIds.has(pkt.contextId)) {
-        this.pendingTurnLatency.set(pkt.contextId, pkt.timestampMs);
+      if (this.generatingContextIds.has(frame.contextId)) {
+        this.pendingTurnLatency.set(frame.contextId, frame.timestampMs);
       } else {
-        const timing = this.timingFor(pkt.contextId);
+        const timing = this.timingFor(frame.contextId);
         if (timing.speechEndedMs !== undefined || timing.eosMs !== undefined) {
-          this.emitTurnLatency(pkt.contextId, pkt.timestampMs);
+          this.emitTurnLatency(frame.contextId, frame.timestampMs);
         } else {
-          this.pendingTurnLatency.set(pkt.contextId, pkt.timestampMs);
+          this.pendingTurnLatency.set(frame.contextId, frame.timestampMs);
         }
       }
     }
 
-    const audio = this.normalizeOutboundAudio(pkt.audio);
-    if (audio !== pkt.audio) Object.assign(pkt, { audio });
+    const { bytes: audio, sampleRateHz } = frame;
     this.primarySpeakerGate.observeAssistantPlayout(audio);
-    this.watchdogs.armTtsStallTimer(pkt.contextId);
+    this.watchdogs.armTtsStallTimer(frame.contextId);
 
-    const sampleRateHz = requireTtsAudioSampleRate(pkt.sampleRateHz);
     const audioDurationMs = estimatePcm16Duration(audio, sampleRateHz);
     const now = Date.now();
-    this.ttsPlayout.noteAudio(pkt.contextId, audioDurationMs, now);
-    const samples = lazyPcm16Samples(audio);
-    this.interaction.observe({
-      kind: "playout_tick",
-      contextId: pkt.contextId,
-      timestampMs: pkt.timestampMs,
-      ttsActive: true,
-      get audio() {
-        return samples();
-      },
-      sampleRateHz,
-    });
+    this.ttsPlayout.noteAudio(frame.contextId, audioDurationMs, now);
+    this.observeAssistantAudio(frame);
 
-    const playoutEndMs = this.ttsPlayout.playoutEnd(pkt.contextId);
+    const playoutEndMs = this.ttsPlayout.playoutEnd(frame.contextId);
     this.idleTimeout.extend(playoutEndMs !== undefined ? Math.max(0, playoutEndMs - now) : audioDurationMs);
 
     if (this.debugEvents.locked) {
@@ -1637,30 +1772,35 @@ export class VoiceAgentSession {
         component: "tts",
         type: "audio",
         data: {
-          context_id: pkt.contextId,
+          context_id: frame.contextId,
           bytes: String(audio.length),
         },
-        timestampMs: pkt.timestampMs,
+        timestampMs: frame.timestampMs,
       });
     }
 
     if (this.hasMediaConsumer("record.assistant_audio")) {
-      this.bus.push(Route.Media, make.recordAssistantAudio(pkt.contextId, Date.now(), audio, sampleRateHz));
+      this.bus.push(Route.Media, make.recordAssistantAudio(frame.contextId, Date.now(), audio, sampleRateHz));
     }
   }
 
-  private normalizeOutboundAudio(audio: Uint8Array): Uint8Array {
-    if (
-      !this.outboundLoudnessConfig ||
-      !this.outboundLoudnessState ||
-      audio.byteLength % 2 !== 0
-    ) {
-      return audio;
+  private observeAssistantAudio(frame: Readonly<AudioFrameView>): void {
+    const { contextId, timestampMs, sampleRateHz } = frame;
+    if (!this.policyObservesAudio) {
+      this.interaction.observe({ kind: "playout_tick", contextId, timestampMs, ttsActive: true });
+      return;
     }
-    const samples = pcm16BytesToSamples(audio);
-    return pcm16SamplesToBytes(
-      normalizeLoudness(samples, this.outboundLoudnessState, this.outboundLoudnessConfig),
-    );
+    const samples = lazyPcm16Samples(frame.bytes);
+    this.interaction.observe({
+      kind: "playout_tick",
+      contextId,
+      timestampMs,
+      ttsActive: true,
+      get audio() {
+        return samples();
+      },
+      sampleRateHz,
+    });
   }
 
   private handleTtsEnd(pkt: TextToSpeechEndPacket): void {

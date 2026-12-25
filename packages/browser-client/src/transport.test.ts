@@ -1,9 +1,7 @@
-// SPDX-License-Identifier: MIT
-
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Decoder as OpusDecoder, Encoder as OpusEncoder } from "@evan/opus";
+import { describe, expect, it, vi } from "vitest";
+import { Decoder as OpusDecoder } from "@evan/opus";
 import { decodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
-import { pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
+import { pcm16BytesToSamples } from "@kuralle-syrinx/core/audio";
 import { SyrinxBrowserClient } from "./index.js";
 import type { ClientTransport, ClientTransportHandlers } from "./transport.js";
 import * as browserOpus from "./browser-opus.js";
@@ -129,7 +127,7 @@ describe("browser opus negotiation", () => {
         encoding: "opus",
         supportedInputCodecs: ["pcm_s16le", "opus"],
         channels: 1,
-        binaryEnvelope: "syrinx.audio.v1",
+        binaryEnvelope: "syrinx.audio.v2",
       },
     }));
 
@@ -147,7 +145,12 @@ describe("browser opus negotiation", () => {
     for (const frame of uplink) {
       expect(decodeSyrinxAudioEnvelope(frame).header.encoding).toBe("opus");
     }
-    expect(decodeSyrinxAudioEnvelope(uplink[0]!).header.contextId).toBe("turn-early");
+    const announced = transport.sent
+      .filter((entry): entry is string => typeof entry === "string")
+      .map((entry) => JSON.parse(entry) as { type: string; turnId?: string; turnEpoch?: number })
+      .find((message) => message.type === "turn_change");
+    expect(announced?.turnId).toBe("turn-early");
+    expect(decodeSyrinxAudioEnvelope(uplink[0]!).header.turnEpoch).toBe(announced?.turnEpoch);
   });
 
   it("encodes uplink envelopes as opus after ready negotiation", async () => {
@@ -168,7 +171,7 @@ describe("browser opus negotiation", () => {
         encoding: "opus",
         supportedInputCodecs: ["pcm_s16le", "opus"],
         channels: 1,
-        binaryEnvelope: "syrinx.audio.v1",
+        binaryEnvelope: "syrinx.audio.v2",
       },
     }));
 
@@ -218,7 +221,7 @@ describe("browser downlink codec capability", () => {
         encoding: "opus",
         supportedInputCodecs: ["pcm_s16le", "opus"],
         channels: 1,
-        binaryEnvelope: "syrinx.audio.v1",
+        binaryEnvelope: "syrinx.audio.v2",
       },
     }));
 
