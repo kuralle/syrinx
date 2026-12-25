@@ -18,7 +18,7 @@ npm install @kuralle-syrinx/mastra @kuralle-syrinx/aisdk @kuralle-syrinx/core \
 ```ts
 import { Agent } from '@mastra/core/agent';
 import { ReasoningBridge } from '@kuralle-syrinx/aisdk';
-import { fromMastraAgent, type MastraAgentLike } from '@kuralle-syrinx/mastra';
+import { fromMastraAgent } from '@kuralle-syrinx/mastra';
 import { createOpenAI } from '@ai-sdk/openai';
 
 const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -31,12 +31,10 @@ const agent = new Agent({
 });
 
 export const createBridge = (): ReasoningBridge =>
-  new ReasoningBridge(fromMastraAgent(agent as unknown as MastraAgentLike));
+  new ReasoningBridge(fromMastraAgent(agent));
 ```
 
 Register the bridge in the `bridge` slot of a `VoiceAgentSession`.
-
-The cast is needed because Mastra's `Agent` type is stricter than the small interface that the adapter uses. It has no effect at run time.
 
 ## Things to know
 

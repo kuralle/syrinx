@@ -122,7 +122,21 @@ DTMF and transfer use the carrier's REST API, so they need credentials:
 | Twilio | `restCredentials: { accountSid, authToken }` |
 | Telnyx | `callControlCredentials: { apiKey }` |
 
-Only the Node.js servers accept these options. `withVoice` on Workers does not expose them. There, listen for the packets and call the carrier's API yourself.
+On Node.js, pass the option to the carrier's server. On Workers, return it from the `twilio` or `telnyx` option of `withVoice`, so that the values come from your secrets:
+
+```ts
+export class PhoneAgent extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
+  transport: 'twilio',
+  twilio: (env) => ({
+    restCredentials: { accountSid: env.TWILIO_ACCOUNT_SID, authToken: env.TWILIO_AUTH_TOKEN },
+  }),
+  stt,
+  tts,
+  reasoner,
+}) {}
+```
+
+For Telnyx, set `transport: 'telnyx'` and return `callControlCredentials` from `telnyx`. Both functions also accept `warmTransferSummarizer`. `twilio` accepts `transferRedirectUrl`, and `telnyx` accepts `callControlWebhookUrl`.
 
 ## Check that a command was sent
 

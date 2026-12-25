@@ -1,5 +1,6 @@
 import {
   Route,
+  isCompleteVoiceText,
   optionalStringConfig,
   readNonNegativeInteger,
   readPositiveInteger,
@@ -24,23 +25,41 @@ import type { SocketData, SocketFactory } from "@kuralle-syrinx/ws";
 import { deepgramAudioFormat } from "./audio-format.js";
 
 const KEEP_ALIVE_INTERVAL_MS = 10_000;
+const FLUSH_LIMIT_WINDOW_MS = 60_000;
+const MAX_FLUSHES_PER_WINDOW = 20;
+const FLUSHES_RESERVED_FOR_TURN_ENDS = 5;
+const MAX_SENTENCE_FLUSHES_PER_WINDOW = MAX_FLUSHES_PER_WINDOW - FLUSHES_RESERVED_FOR_TURN_ENDS;
+const FLUSH_FRAME = JSON.stringify({ type: "Flush" });
+
+interface PendingFlush {
+  readonly key: AttributionKey;
+  readonly final: boolean;
+}
 
 class DeepgramWireProtocol implements WireProtocol {
   private readonly charactersByKey = new Map<AttributionKey, number>();
   private speaking: AttributionKey | null = null;
-  private flushing: AttributionKey[] = [];
+  private pendingFlushes: PendingFlush[] = [];
+  private readonly spokenSinceFlush = new Set<AttributionKey>();
+  private flushSentAtMs: number[] = [];
   private clearing: AttributionKey[][] = [];
   private spokenSinceClear = false;
 
-  constructor(private readonly model: string) {}
+  constructor(
+    private readonly model: string,
+    private readonly flushOnSentence: boolean,
+  ) {}
 
   attributionFor(contextId: string): { key: AttributionKey; contextId: string } {
     return { key: attributionKey(contextId), contextId };
   }
 
   connected(): void {
-    this.flushing = [];
+    this.pendingFlushes = [];
+    this.spokenSinceFlush.clear();
+    this.flushSentAtMs = [];
     this.clearing = [];
+    this.spokenSinceClear = false;
     for (const key of [...this.charactersByKey.keys()]) {
       if (key !== this.speaking) this.charactersByKey.delete(key);
     }
@@ -50,18 +69,31 @@ class DeepgramWireProtocol implements WireProtocol {
     this.speaking = key;
     this.spokenSinceClear = true;
     this.charactersByKey.set(key, (this.charactersByKey.get(key) ?? 0) + text.length);
-    return [JSON.stringify({ type: "Speak", text })];
+    const speak = JSON.stringify({ type: "Speak", text });
+    if (this.flushOnSentence && isCompleteVoiceText(text) && this.canFlushSentence()) {
+      return [speak, this.flush(key, false)];
+    }
+    this.spokenSinceFlush.add(key);
+    return [speak];
   }
 
   encodeFinish(_contextId: string, activeKeys: readonly AttributionKey[]): SocketData[] {
     const [key] = activeKeys;
     if (key === undefined) return [];
-    this.flushing.push(key);
-    return [JSON.stringify({ type: "Flush" })];
+    if (this.spokenSinceFlush.has(key)) return [this.flush(key, true)];
+    const last = this.pendingFlushes.map((pending) => pending.key).lastIndexOf(key);
+    if (last >= 0) this.pendingFlushes[last] = { key, final: true };
+    return [];
+  }
+
+  finishRequested(key: AttributionKey): WireEvent[] {
+    if (!this.charactersByKey.has(key) || this.isAwaitingAudio(key)) return [];
+    return this.endContext(key);
   }
 
   encodeCancel(key: AttributionKey): SocketData[] {
     this.charactersByKey.delete(key);
+    this.spokenSinceFlush.delete(key);
     if (this.speaking === key) this.speaking = null;
     if (!this.spokenSinceClear) {
       this.clearing.at(-1)?.push(key);
@@ -84,7 +116,7 @@ class DeepgramWireProtocol implements WireProtocol {
 
   decode(data: SocketData, isBinary: boolean): WireEvent[] {
     if (typeof data !== "string") {
-      const key = this.flushing[0] ?? this.speaking;
+      const key = this.pendingFlushes[0]?.key ?? this.speaking;
       return isBinary && key !== null && this.clearing.length === 0 ? [{ type: "audio", key, pcm: data }] : [];
     }
     let msg: Record<string, unknown>;
@@ -95,20 +127,17 @@ class DeepgramWireProtocol implements WireProtocol {
     }
     switch (msg["type"]) {
       case "Flushed": {
-        const key = this.flushing[0];
-        if (key === undefined) return [];
-        const events = this.usage(key);
-        this.release(key);
-        return [...events, { type: "context_end", key }];
+        const flushed = this.pendingFlushes.shift();
+        return flushed?.final ? this.endContext(flushed.key) : [];
       }
       case "Cleared": {
         const cleared = this.clearing.shift() ?? [];
-        this.flushing = this.flushing.filter((key) => !cleared.includes(key));
+        this.pendingFlushes = this.pendingFlushes.filter(({ key }) => !cleared.includes(key));
         return cleared.map((key) => ({ type: "cancelled", key }));
       }
       case "Error":
       case "error": {
-        const key = this.flushing[0] ?? this.speaking;
+        const key = this.pendingFlushes[0]?.key ?? this.speaking;
         if (key !== null) this.release(key);
         return [{ type: "error", key, error: deepgramProviderError(msg) }];
       }
@@ -117,9 +146,33 @@ class DeepgramWireProtocol implements WireProtocol {
     }
   }
 
+  private canFlushSentence(): boolean {
+    const windowStartMs = Date.now() - FLUSH_LIMIT_WINDOW_MS;
+    this.flushSentAtMs = this.flushSentAtMs.filter((sentAtMs) => sentAtMs > windowStartMs);
+    return this.flushSentAtMs.length < MAX_SENTENCE_FLUSHES_PER_WINDOW;
+  }
+
+  private flush(key: AttributionKey, final: boolean): SocketData {
+    this.pendingFlushes.push({ key, final });
+    this.spokenSinceFlush.delete(key);
+    this.flushSentAtMs.push(Date.now());
+    return FLUSH_FRAME;
+  }
+
+  private isAwaitingAudio(key: AttributionKey): boolean {
+    return this.spokenSinceFlush.has(key) || this.pendingFlushes.some((pending) => pending.key === key);
+  }
+
+  private endContext(key: AttributionKey): WireEvent[] {
+    const events = this.usage(key);
+    this.release(key);
+    return [...events, { type: "context_end", key }];
+  }
+
   private release(key: AttributionKey): void {
     this.charactersByKey.delete(key);
-    this.flushing = this.flushing.filter((flushing) => flushing !== key);
+    this.spokenSinceFlush.delete(key);
+    this.pendingFlushes = this.pendingFlushes.filter((pending) => pending.key !== key);
     if (this.speaking === key) this.speaking = null;
   }
 
@@ -163,7 +216,7 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     this.audioCapabilities = { supportedOutputFormats: [format] };
 
     this.session = await startStreamingTtsSession(bus, {
-      protocol: new DeepgramWireProtocol(model),
+      protocol: new DeepgramWireProtocol(model, config["flush_on_sentence"] !== false),
       provider: { name: "deepgram", model, region: "global" },
       format,
       sampleRateHz: sampleRate,

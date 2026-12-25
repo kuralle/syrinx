@@ -76,6 +76,22 @@ describe("AudioJitterBuffer", () => {
     expect(buffer.bufferedDurationMs).toBeCloseTo(120, 5);
   });
 
+  it("forgets how much of a reply was heard after clearing everything", () => {
+    const { context, buffer, enqueue } = createPlayer();
+    enqueue("ctx", 100);
+    context.currentTime = 0.15;
+    expect(buffer.playedOutMs("ctx")).toBeCloseTo(50, 5);
+
+    buffer.clear();
+    context.currentTime = 5;
+    expect(buffer.playedOutMs("ctx")).toBe(0);
+    expect(buffer.isPlayoutComplete("ctx")).toBe(false);
+
+    enqueue("ctx", 100);
+    context.currentTime = 5.12;
+    expect(buffer.playedOutMs("ctx")).toBeCloseTo(20, 5);
+  });
+
   it("handles PCM16 to Float32 conversion correctly", () => {
     const { buffer, converted } = createPlayer();
     buffer.enqueue(new Int16Array([0, 16383, -16384, 32767, -32768]).buffer);

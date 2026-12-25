@@ -80,13 +80,17 @@ class TtsEngineImpl implements TtsEngine {
     if (this.cancelledContexts.has(contextId)) return;
     const { key } = this.deps.protocol.attributionFor(contextId);
     this.track(key, contextId);
+    if (!(await this.awaitReady(contextId, key))) {
+      this.untrack(key);
+      return;
+    }
     const frames = this.deps.protocol.encodeText(key, text);
     if (frames.length === 0) {
       this.untrack(key);
       return;
     }
     for (const frame of frames) {
-      if (!(await this.trySend(frame, contextId, key))) {
+      if (!this.trySendNow(frame, contextId)) {
         this.untrack(key);
         return;
       }
@@ -97,10 +101,13 @@ class TtsEngineImpl implements TtsEngine {
     if (this.cancelledContexts.has(contextId)) return;
     const activeKeys = [...(this.contextKeys.get(contextId) ?? [])];
     for (const frame of this.deps.protocol.encodeFinish(contextId, activeKeys)) {
-      await this.trySend(frame, contextId);
+      if (await this.awaitReady(contextId)) this.trySendNow(frame, contextId);
     }
     if (this.cancelledContexts.has(contextId)) return;
     this.pendingEnd.add(contextId);
+    for (const key of activeKeys) {
+      for (const event of this.deps.protocol.finishRequested?.(key) ?? []) this.dispatch(event);
+    }
     if (this.deps.finishTimeoutMs > 0 && this.hasActiveKeys(contextId)) {
       this.scheduleFinishTimeout(contextId);
     }
@@ -353,16 +360,26 @@ class TtsEngineImpl implements TtsEngine {
     this.finishTimers.delete(contextId);
   }
 
-  private async trySend(frame: SocketData, contextId: string, key?: AttributionKey): Promise<boolean> {
-    const abandoned = (): boolean =>
-      this.cancelledContexts.has(contextId) || (key !== undefined && !this.keyToContext.has(key));
+  private isAbandoned(contextId: string, key?: AttributionKey): boolean {
+    return this.cancelledContexts.has(contextId) || (key !== undefined && !this.keyToContext.has(key));
+  }
+
+  private async awaitReady(contextId: string, key?: AttributionKey): Promise<boolean> {
     try {
       await this.deps.transport.ensureReady();
-      if (abandoned()) return false;
+      return !this.isAbandoned(contextId, key);
+    } catch (err) {
+      if (!this.isAbandoned(contextId, key)) this.emitError(contextId, toError(err));
+      return false;
+    }
+  }
+
+  private trySendNow(frame: SocketData, contextId: string): boolean {
+    try {
       this.deps.transport.send(frame);
       return true;
     } catch (err) {
-      if (!abandoned()) this.emitError(contextId, toError(err));
+      this.emitError(contextId, toError(err));
       return false;
     }
   }

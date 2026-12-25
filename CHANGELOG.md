@@ -2,6 +2,37 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## 6.0.1 — 2026-12-25
+
+This release makes cascaded replies start sooner, stops repeated words in transcripts and lets
+Workers send DTMF and transfer calls. No code changes are needed to upgrade from 6.0.0.
+
+### Fixed
+
+- **`deepgram` TTS:** the voice now starts after the first sentence. In 6.0.0 it waited for the
+  whole reply, because Deepgram returns no audio until it receives `Flush`. Set
+  `flush_on_sentence: false` to keep the old behaviour. Deepgram accepts 20 flushes per minute on
+  one connection, so Syrinx uses at most 15 for sentences and then waits for the end of the reply.
+- **`core` transcripts:** `stt_output` no longer repeats a segment when the caller pauses inside a
+  turn. The conversation history had the same repetition, so the LLM saw it too.
+- **`core` idle timer:** late playout events no longer start the timer after `close()`. A script can
+  now exit without `process.exit(0)`.
+- **`core` text joining:** no space is added between Chinese or Japanese segments.
+- **`cf-agents`:** Twilio and Telnyx sockets no longer receive `cf_agent_*` messages from the Agents
+  SDK. Browser connections still do.
+- **`mastra`:** `fromMastraAgent` accepts a Mastra `Agent` with no cast.
+- **`browser-client`:** clearing playback also clears the jitter window, so old audio no longer
+  affects the next reply.
+- **`realtime`:** the OpenAI-compatible and Gemini Live adapters remove their abort listener when
+  they close.
+
+### Added
+
+- **`cf-agents`:** `withVoice` accepts `twilio` and `telnyx`. Each returns the carrier credentials
+  and transfer settings that DTMF and call transfer need.
+- **`tts-core`:** a wire protocol can implement `finishRequested(key)` to end a context when the
+  provider has nothing left to send.
+
 ## 6.0.0 — 2026-12-25
 
 This is a major release. It moves media processing to WebAssembly, puts Node and Workers on one

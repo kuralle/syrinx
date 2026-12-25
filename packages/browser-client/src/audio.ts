@@ -270,6 +270,7 @@ export class AudioJitterBuffer {
       }
       this.scheduledFrames.clear();
       this.contextIds.clear();
+      this.playoutWindow.clear();
       this.lastEnqueuedContextId = null;
       this.nextScheduledTime = 0;
     }

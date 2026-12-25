@@ -34,6 +34,7 @@ export interface WireProtocol {
   encodeClose(): readonly SocketData[];
   decode(data: SocketData, isBinary: boolean): readonly WireEvent[];
   connected?(): void;
+  finishRequested?(key: AttributionKey): readonly WireEvent[];
   finishTimedOut?(key: AttributionKey): readonly WireEvent[];
 }
 

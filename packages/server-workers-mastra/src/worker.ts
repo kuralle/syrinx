@@ -8,7 +8,7 @@ import { z } from "zod";
 import { PipelineBusImpl, Route } from "@kuralle-syrinx/core";
 import type { EndOfSpeechPacket } from "@kuralle-syrinx/core";
 import { ReasoningBridge } from "@kuralle-syrinx/aisdk";
-import { fromMastraAgent, type MastraAgentLike } from "@kuralle-syrinx/mastra";
+import { fromMastraAgent } from "@kuralle-syrinx/mastra";
 import { DurableObjectRunStore } from "./durable-run-store.js";
 import { createSpikeMockModel, resetMockModelCalls } from "./mock-model.js";
 
@@ -59,24 +59,6 @@ const confirmTool = createTool({
     return await suspend({ action: input.action, reason: "Needs user confirmation" });
   },
 });
-
-function toMastraAgentLike(agent: Agent): MastraAgentLike {
-  return {
-    stream: (messages, options) =>
-      agent.stream(messages as never, {
-        abortSignal: options?.abortSignal,
-        requireToolApproval: false,
-        autoResumeSuspendedTools: false,
-      }) as unknown as ReturnType<MastraAgentLike["stream"]>,
-    resumeStream: (resumeData, options) =>
-      agent.resumeStream(resumeData, {
-        runId: options.runId,
-        toolCallId: options.toolCallId,
-        abortSignal: options.abortSignal,
-        requireToolApproval: false,
-      }) as unknown as ReturnType<MastraAgentLike["resumeStream"]>,
-  };
-}
 
 function createMastra(sql: SqlStorage, apiKey?: string): { mastra: Mastra; agent: Agent } {
   const storage = new CloudflareDOStorage({ sql });
@@ -137,7 +119,7 @@ async function driveTurn(
 }> {
   const runStore = new DurableObjectRunStore(storage);
   const { agent } = createMastra(storage.sql, apiKey);
-  const bridge = new ReasoningBridge(fromMastraAgent(toMastraAgentLike(agent)), {
+  const bridge = new ReasoningBridge(fromMastraAgent(agent), {
     runStore,
     onResumeConflict: "restart",
   });

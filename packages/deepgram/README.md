@@ -45,6 +45,7 @@ Add a `bridge` plugin to complete the agent. On Workers, pass `createWorkersSock
 | Flux | `eot_threshold` | `0.7` |
 | Flux | `eager_eot_threshold` | Off |
 | Flux | `eot_timeout_ms` | `5000` |
+| TTS | `flush_on_sentence` | `true`. Starts speaking after each sentence |
 
 With `encoding: 'mulaw'` or `'alaw'` and `sample_rate: 8000`, phone audio reaches Deepgram without conversion.
 

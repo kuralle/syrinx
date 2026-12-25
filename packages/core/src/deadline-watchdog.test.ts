@@ -123,6 +123,20 @@ describe("deadline watchdogs", () => {
     expect(fired).toEqual(["manual", "eager"]);
   });
 
+  it("never arms the idle timer again once disposed", () => {
+    const clock = new VirtualClock();
+    const idle = new IdleTimeoutManager(new PipelineBusImpl(), { durationMs: 1_000 }, clock, clock.now);
+    idle.start();
+    idle.dispose();
+    const scheduledBeforeDispose = clock.scheduleCalls;
+
+    idle.handleStart({ kind: "behavior.idle_timeout_start", contextId: "late", timestampMs: 0 });
+    idle.start();
+    idle.extend(500);
+
+    expect(clock.scheduleCalls).toBe(scheduledBeforeDispose);
+  });
+
   it("does not re-schedule the idle timer for each extension, and times out after the final one", () => {
     const clock = new VirtualClock();
     const bus = new PipelineBusImpl();

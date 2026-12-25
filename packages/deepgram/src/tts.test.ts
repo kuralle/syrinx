@@ -114,6 +114,7 @@ describe("DeepgramTTSPlugin", () => {
     expect(server.authHeaders[0]).toBe("Token test-deepgram-key");
     expect(server.control).toEqual([
       expect.objectContaining({ type: "Speak", text: "Hello there." }),
+      expect.objectContaining({ type: "Flush" }),
       expect.objectContaining({ type: "Speak", text: "Second sentence." }),
       expect.objectContaining({ type: "Flush" }),
     ]);
@@ -168,6 +169,7 @@ describe("DeepgramTTSPlugin", () => {
 
     expect(server.control).toEqual([
       expect.objectContaining({ type: "Speak", text: "Interrupt me." }),
+      expect.objectContaining({ type: "Flush" }),
       expect.objectContaining({ type: "Clear" }),
     ]);
     expect(audio).toEqual([]);
@@ -279,6 +281,143 @@ describe("DeepgramTTSPlugin", () => {
   });
 });
 
+describe("DeepgramTTSPlugin sentence streaming", () => {
+  async function startSocketTts(config: Record<string, unknown> = {}) {
+    let socket!: FakeSocket;
+    const tts = await startTts({ finish_timeout_ms: 0, ...config }, () => {
+      socket = new FakeSocket();
+      setTimeout(() => socket.openNow(), 0);
+      return socket;
+    });
+    const sentTypes = (): unknown[] => socket.sent.map((data) => (JSON.parse(data as string) as JsonMessage)["type"]);
+    return {
+      ...tts,
+      sentTypes,
+      finish: (contextId: string): void => pushPacket(tts.bus, "tts.done", contextId),
+      interrupt: (contextId: string): void => pushPacket(tts.bus, "interrupt.tts", contextId),
+      pcm: (...bytes: number[]): void => socket.receive(new Uint8Array(bytes), true),
+      flushed: (): void => socket.receive(FLUSHED),
+      cleared: (): void => socket.receive(JSON.stringify({ type: "Cleared" })),
+      heard: (): unknown[] => tts.audio.map((pkt) => [pkt.contextId, ...pkt.audio]),
+    };
+  }
+
+  it("plays the first sentence before the reply is finished and ends the turn once, after the last sentence", async () => {
+    const t = await startSocketTts();
+    t.speak("turn-1", "First sentence.");
+    await waitUntil(() => t.sentTypes().length === 2);
+    expect(t.sentTypes()).toEqual(["Speak", "Flush"]);
+    t.pcm(1, 1);
+    t.flushed();
+    await waitUntil(() => t.audio.length === 1);
+
+    t.speak("turn-1", "Second sentence.");
+    t.finish("turn-1");
+    await waitUntil(() => t.sentTypes().length === 4);
+    await delay(20);
+    expect(t.sentTypes()).toEqual(["Speak", "Flush", "Speak", "Flush"]);
+    expect(t.ends).toEqual([]);
+    expect(t.usage).toEqual([]);
+
+    t.pcm(2, 2);
+    t.flushed();
+    await waitUntil(() => t.ends.length === 1 && t.usage.length === 1);
+    await delay(20);
+    expect(t.heard()).toEqual([["turn-1", 1, 1], ["turn-1", 2, 2]]);
+    expect(t.ends).toHaveLength(1);
+    expect(t.usage).toEqual([
+      expect.objectContaining({ contextId: "turn-1", characters: "First sentence.Second sentence.".length }),
+    ]);
+  });
+
+  it("ends the turn as soon as the reply finishes when its audio has already arrived", async () => {
+    const t = await startSocketTts({ finish_timeout_ms: 60_000 });
+    t.speak("turn-1", "Only sentence.");
+    await waitUntil(() => t.sentTypes().length === 2);
+    t.pcm(1, 1);
+    t.flushed();
+    await delay(20);
+    expect(t.ends).toEqual([]);
+
+    t.finish("turn-1");
+    await waitUntil(() => t.ends.length === 1 && t.usage.length === 1);
+    expect(t.sentTypes()).toEqual(["Speak", "Flush"]);
+    expect(t.usage).toEqual([expect.objectContaining({ contextId: "turn-1", characters: "Only sentence.".length })]);
+  });
+
+  it("holds an unfinished sentence until the rest arrives, and flushes an unterminated reply at the end", async () => {
+    const t = await startSocketTts();
+    t.speak("turn-1", "The deadline is March first,");
+    t.speak("turn-1", "but it varies.");
+    t.speak("turn-1", "Anything else");
+    await waitUntil(() => t.sentTypes().length === 4);
+    expect(t.sentTypes()).toEqual(["Speak", "Speak", "Flush", "Speak"]);
+
+    t.finish("turn-1");
+    await waitUntil(() => t.sentTypes().length === 5);
+    t.flushed();
+    await delay(20);
+    expect(t.ends).toEqual([]);
+    t.flushed();
+    await waitUntil(() => t.ends.length === 1);
+  });
+
+  it("flushes only at the end of the reply when flush_on_sentence is false", async () => {
+    const t = await startSocketTts({ flush_on_sentence: false });
+    t.speak("turn-1", "One.");
+    t.speak("turn-1", "Two.");
+    await waitUntil(() => t.sentTypes().length === 2);
+    t.finish("turn-1");
+    await waitUntil(() => t.sentTypes().length === 3);
+    expect(t.sentTypes()).toEqual(["Speak", "Speak", "Flush"]);
+  });
+
+  it("stays under Deepgram's 20 flushes a minute on a long reply and still finishes it", async () => {
+    const t = await startSocketTts();
+    for (let i = 0; i < 30; i += 1) t.speak("turn-1", `Sentence number ${String(i)} is here.`);
+    t.finish("turn-1");
+    await waitUntil(() => t.sentTypes().at(-1) === "Flush" && t.sentTypes().filter((type) => type === "Speak").length === 30);
+
+    const flushes = t.sentTypes().filter((type) => type === "Flush").length;
+    expect(flushes).toBeGreaterThan(1);
+    expect(flushes).toBeLessThan(20);
+    for (let i = 0; i < flushes; i += 1) {
+      expect(t.ends).toEqual([]);
+      t.flushed();
+    }
+    await waitUntil(() => t.ends.length === 1);
+  });
+
+  it("clears an interrupted reply and keeps its audio and flushes out of the next turn", async () => {
+    const t = await startSocketTts();
+    t.speak("turn-1", "First sentence.");
+    t.speak("turn-1", "Second sentence.");
+    await waitUntil(() => t.sentTypes().length === 4);
+    t.pcm(1, 1);
+    await waitUntil(() => t.audio.length === 1);
+    t.interrupt("turn-1");
+    await waitUntil(() => t.sentTypes().at(-1) === "Clear");
+    t.speak("turn-2", "Next turn.");
+    t.finish("turn-2");
+    await waitUntil(() => t.sentTypes().length === 7);
+
+    t.pcm(9, 9);
+    t.flushed();
+    t.pcm(9, 9);
+    t.cleared();
+    t.pcm(2, 2);
+    await waitUntil(() => t.audio.length === 2);
+    await delay(20);
+    expect(t.ends).toEqual([]);
+    t.flushed();
+    await waitUntil(() => t.ends.length === 1);
+
+    expect(t.heard()).toEqual([["turn-1", 1, 1], ["turn-2", 2, 2]]);
+    expect(t.ends).toEqual([expect.objectContaining({ contextId: "turn-2" })]);
+    expect(t.usage).toEqual([expect.objectContaining({ contextId: "turn-2" })]);
+  });
+});
+
 describe("DeepgramTTSPlugin while the provider socket is reconnecting", () => {
   it("keeps the bus moving, handles interrupt.tts at once and never sends the cancelled Speak", async () => {
     const sockets: FakeSocket[] = [];
@@ -311,7 +450,33 @@ describe("DeepgramTTSPlugin while the provider socket is reconnecting", () => {
     sockets[1]!.openNow();
     await delay(30);
 
-    expect(sockets[1]!.sent).toEqual([JSON.stringify({ type: "Clear" })]);
+    expect(sockets[1]!.sent).toEqual([]);
     expect(errors.filter((e) => e.contextId === "turn-1")).toEqual([]);
+  });
+
+  it("speaks and ends the turn that was waiting for the new connection", async () => {
+    const sockets: FakeSocket[] = [];
+    const { bus, speak, audio, ends } = await startTts({ finish_timeout_ms: 0 }, () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      if (sockets.length === 1) setTimeout(() => socket.openNow(), 0);
+      return socket;
+    });
+    speak("turn-1", "Lost with the connection.");
+    await waitUntil(() => sockets[0]!.sent.length === 2);
+    sockets[0]!.drop();
+    speak("turn-2", "Spoken after reconnecting.");
+    await waitUntil(() => sockets.length === 2);
+    sockets[1]!.openNow();
+    await waitUntil(() => sockets[1]!.sent.length === 2);
+
+    sockets[1]!.receive(new Uint8Array([7, 7]), true);
+    pushPacket(bus, "tts.done", "turn-2");
+    await delay(20);
+    expect(ends.filter((end) => end.contextId === "turn-2")).toEqual([]);
+    sockets[1]!.receive(FLUSHED);
+    await waitUntil(() => ends.some((end) => end.contextId === "turn-2"));
+
+    expect(audio.map((pkt) => [pkt.contextId, ...pkt.audio])).toEqual([["turn-2", 7, 7]]);
   });
 });

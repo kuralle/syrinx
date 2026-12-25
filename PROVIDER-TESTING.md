@@ -187,7 +187,7 @@ Each plugin depends on this behaviour. Check it first when a provider releases a
 | Provider | Behaviour |
 |---|---|
 | Deepgram STT | One socket for each session. `KeepAlive` while idle, `Finalize` at the end of a turn, `CloseStream` only at shutdown. [Keep-alive](https://developers.deepgram.com/docs/audio-keep-alive), [CloseStream](https://developers.deepgram.com/docs/close-stream) |
-| Deepgram TTS | `Speak` and `Flush` for each reply, `Clear` on interruption. Audio has no turn ID, so each `Flushed` closes the oldest open flush |
+| Deepgram TTS | `Speak` then `Flush` for each sentence, `Clear` on interruption. Audio has no turn ID, so each `Flushed` closes the oldest open flush. One connection accepts 20 `Flush` messages in 60 seconds. [Flush](https://developers.deepgram.com/docs/tts-ws-flush) |
 | Cartesia TTS | One `context_id` for each reply. `continue: false` finishes and `cancel: true` interrupts. [WebSocket API](https://docs.cartesia.ai/api-reference/tts/websocket) |
 | ElevenLabs TTS | One context for each reply on a shared socket. `sync_alignment=true` returns timing with the audio |
 | Twilio | `<Connect><Stream>`, μ-law at 8 kHz, 20 ms frames, `mark` and `clear`. [Messages](https://www.twilio.com/docs/voice/media-streams/websocket-messages) |

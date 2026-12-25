@@ -1,6 +1,6 @@
 # Syrinx
 
-> Syrinx is an open-source TypeScript engine for real-time voice agents. It connects browsers, phone carriers and WebRTC peers to any LLM or agent framework, and runs on Node.js 22 and Cloudflare Workers. Current version: 6.0.0. License: MIT.
+> Syrinx is an open-source TypeScript engine for real-time voice agents. It connects browsers, phone carriers and WebRTC peers to any LLM or agent framework, and runs on Node.js 22 and Cloudflare Workers. Current version: 6.0.1. License: MIT.
 
 Facts to get right when you write code with Syrinx:
 

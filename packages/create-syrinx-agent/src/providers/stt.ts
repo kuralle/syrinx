@@ -1,7 +1,7 @@
 import type { SttProvider } from "../options.js";
 import type { StageProvider } from "./types.js";
 
-const PKG_VERSION = "^6.0.0";
+const PKG_VERSION = "^6.0.1";
 
 export const STT_STAGE_PROVIDERS: Readonly<Record<SttProvider, StageProvider | undefined>> = {
   deepgram: {

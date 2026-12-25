@@ -77,6 +77,7 @@ class GeminiLiveAdapter implements RealtimeAdapter {
   private behaviorEnum: typeof Behavior | null = null;
   private schedulingEnum: typeof FunctionResponseScheduling | null = null;
   private session: Session | null = null;
+  private abortSignal: AbortSignal | null = null;
   private abortHandler: (() => void) | null = null;
   private openResolver: (() => void) | null = null;
   private openRejecter: ((err: Error) => void) | null = null;
@@ -127,6 +128,7 @@ class GeminiLiveAdapter implements RealtimeAdapter {
       void this.close();
       this.rejectOpen(new Error("Gemini Live adapter open aborted"));
     };
+    this.abortSignal = signal;
     signal.addEventListener("abort", this.abortHandler, { once: true });
 
     await openPromise;
@@ -353,8 +355,7 @@ class GeminiLiveAdapter implements RealtimeAdapter {
   }
 
   async close(): Promise<void> {
-    if (this.abortHandler) {
-    }
+    this.releaseAbortSignal();
     this.closed = true;
     if (this.hardCutoffTimer !== null) {
       clearTimeout(this.hardCutoffTimer);
@@ -367,6 +368,12 @@ class GeminiLiveAdapter implements RealtimeAdapter {
     this.cancelledToolIds.clear();
     this.pendingUsage = undefined;
     this.stream.close();
+  }
+
+  private releaseAbortSignal(): void {
+    if (this.abortHandler) this.abortSignal?.removeEventListener("abort", this.abortHandler);
+    this.abortSignal = null;
+    this.abortHandler = null;
   }
 
   private trackToolName(

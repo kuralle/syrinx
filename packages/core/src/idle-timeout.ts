@@ -25,6 +25,7 @@ export const DEFAULT_IDLE_TIMEOUT_CONFIG: IdleTimeoutConfig = {
 export class IdleTimeoutManager {
   private readonly timer: DeadlineTimer;
   private count = 0;
+  private disposed = false;
   private readonly config: IdleTimeoutConfig;
   private readonly bus: PipelineBus;
   private currentContextId: string;
@@ -49,7 +50,7 @@ export class IdleTimeoutManager {
 
   start(): void {
     this.timer.clear();
-    if (this.config.durationMs <= 0) return;
+    if (this.disposed || this.config.durationMs <= 0) return;
     this.timer.arm(this.config.durationMs);
   }
 
@@ -61,7 +62,7 @@ export class IdleTimeoutManager {
   }
 
   extend(ms: number): void {
-    if (this.config.durationMs <= 0) {
+    if (this.disposed || this.config.durationMs <= 0) {
       this.timer.clear();
       return;
     }
@@ -69,6 +70,7 @@ export class IdleTimeoutManager {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.timer.clear();
   }
 
@@ -80,6 +82,7 @@ export class IdleTimeoutManager {
   }
 
   private onTimeout(): void {
+    if (this.disposed) return;
     this.count++;
     const contextId = this.ensureContextId();
 

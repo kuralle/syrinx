@@ -10,6 +10,7 @@ import {
   type TranscriptViews,
   iuStorageKey,
 } from "./transcript-views.js";
+import { appendVoiceText } from "./voice-text.js";
 
 export type { TranscriptMessage, TranscriptViews } from "./transcript-views.js";
 
@@ -30,6 +31,7 @@ export class TurnSegmentation {
   private readonly userCommittedByKey = new Map<string, string>();
   private readonly userLiveByKey = new Map<string, string>();
   private readonly userPendingFinalByKey = new Map<string, boolean>();
+  private readonly openUserTurns = new Set<string>();
   private readonly transcriptSequence: IncrementalUnitId[] = [];
 
   constructor(onAnomaly: (a: IuLedgerAnomaly) => void) {
@@ -59,6 +61,7 @@ export class TurnSegmentation {
   }
 
   beginTurn(contextId: string): void {
+    if (this.openUserTurns.has(contextId)) return;
     this.turnEpochCounter += 1;
     this.epochByContext.set(contextId, this.turnEpochCounter);
     this.transcriptIuByContext.delete(contextId);
@@ -143,6 +146,7 @@ export class TurnSegmentation {
     const key = iuStorageKey(id);
     if (this.userPendingFinalByKey.get(key)) {
       this.appendUserCommitted(key, text);
+      if (this.userCommittedByKey.get(key)) this.openUserTurns.add(contextId);
       this.userPendingFinalByKey.set(key, false);
       this.userLiveByKey.set(key, "");
     } else if (!this.isDuplicateUserFinal(key, text)) {
@@ -150,6 +154,25 @@ export class TurnSegmentation {
     }
     this.syncUserTranscriptDisplay(key);
     this.ensureTranscriptSequence(id);
+  }
+
+  completeUserTurn(contextId: string, turnText: string): void {
+    if (!this.isBackchannel(contextId)) {
+      const id = this.userIuId(contextId);
+      const key = iuStorageKey(id);
+      const committed = this.userCommittedByKey.get(key) ?? "";
+      const complete = normalizeSpaces(turnText);
+      if (complete && !normalizeSpaces(committed).includes(complete)) this.userCommittedByKey.set(key, complete);
+      this.userPendingFinalByKey.set(key, false);
+      this.userLiveByKey.set(key, "");
+      this.syncUserTranscriptDisplay(key);
+      this.ensureTranscriptSequence(id);
+    }
+    this.endUserTurn(contextId);
+  }
+
+  endUserTurn(contextId: string): void {
+    this.openUserTurns.delete(contextId);
   }
 
   appendAssistantTranscript(contextId: string, delta: string): void {
@@ -239,6 +262,7 @@ export class TurnSegmentation {
   }
 
   private clearTranscriptText(contextId: string): void {
+    this.openUserTurns.delete(contextId);
     this.clearUserTranscriptAccumulation(contextId);
     for (const [key] of this.transcriptTextByKey) {
       if (key.startsWith(`${contextId}\0`)) this.transcriptTextByKey.delete(key);
@@ -268,7 +292,7 @@ export class TurnSegmentation {
     if (!trimmed) return;
     const committed = this.userCommittedByKey.get(key) ?? "";
     if (committed === trimmed || committed.endsWith(` ${trimmed}`) || committed.endsWith(trimmed)) return;
-    this.userCommittedByKey.set(key, committed ? `${committed} ${trimmed}` : trimmed);
+    this.userCommittedByKey.set(key, restates(trimmed, committed) ? trimmed : appendVoiceText(committed, trimmed));
   }
 
   private isDuplicateUserFinal(key: string, text: string): boolean {
@@ -283,7 +307,14 @@ export class TurnSegmentation {
   private syncUserTranscriptDisplay(key: string): void {
     const committed = this.userCommittedByKey.get(key) ?? "";
     const live = this.userLiveByKey.get(key) ?? "";
-    this.transcriptTextByKey.set(key, live ? (committed ? `${committed} ${live}` : live) : committed);
+    this.transcriptTextByKey.set(key, live ? appendVoiceText(committed, live) : committed);
   }
+}
 
+function normalizeSpaces(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function restates(text: string, committed: string): boolean {
+  return committed !== "" && text.startsWith(committed) && !/^[\p{L}\p{N}]/u.test(text.slice(committed.length));
 }

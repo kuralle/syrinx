@@ -49,11 +49,18 @@ export function isCompleteVoiceText(text: string): boolean {
   return false;
 }
 
+const UNSPACED_SCRIPT = "[\\p{Script=Han}\\u3000-\\u30ff\\u31f0-\\u31ff\\uff01-\\uff9f]";
+const ENDS_UNSPACED_SCRIPT = new RegExp(`${UNSPACED_SCRIPT}$`, "u");
+const STARTS_UNSPACED_SCRIPT = new RegExp(`^${UNSPACED_SCRIPT}`, "u");
+
 export function appendVoiceText(existing: string, next: string): string {
   const normalizedNext = next.trim();
   if (!existing) return normalizedNext;
   if (!normalizedNext) return existing;
   if (/\s$/.test(existing) || /^\s/.test(next)) return `${existing}${normalizedNext}`;
+  if (ENDS_UNSPACED_SCRIPT.test(existing) && STARTS_UNSPACED_SCRIPT.test(normalizedNext)) {
+    return `${existing}${normalizedNext}`;
+  }
   return `${existing} ${normalizedNext}`;
 }
 

@@ -1,6 +1,6 @@
 ---
 title: Reasoners
-description: The Reasoner interface in Syrinx 6.0.0, its stream parts, the ReasoningBridge options and the ready-made adapters.
+description: The Reasoner interface in Syrinx 6.0.1, its stream parts, the ReasoningBridge options and the ready-made adapters.
 ---
 
 A `Reasoner` turns the user's words into a streamed reply. It is the only contract between Syrinx and your LLM or agent framework. The types come from `@kuralle-syrinx/core`.
@@ -77,8 +77,6 @@ A `ReasonerMessage` has a `role` (`system`, `user`, `assistant` or `tool`), a `c
 | `fromStreamFactory(factory)` | `@kuralle-syrinx/aisdk` | A function that returns an AI SDK stream |
 | `fromKuralleRuntime(runtime, options)` | `@kuralle-syrinx/kuralle` | A Kuralle runtime |
 | `fromMastraAgent(agent)` | `@kuralle-syrinx/mastra` | A Mastra agent |
-
-In TypeScript, cast a Mastra agent with `agent as unknown as MastraAgentLike`. The adapter exports that type.
 
 Kuralle stores its own conversation history. The others receive history from `ReasoningBridge`.
 

@@ -4,8 +4,8 @@ import {
   type BackgroundAudioConfig,
   type EdgeRecorder,
 } from "@kuralle-syrinx/server-websocket/edge";
-import { runTwilioEdgeWebSocketConnection } from "@kuralle-syrinx/server-websocket/edge-twilio";
-import { runTelnyxEdgeWebSocketConnection } from "@kuralle-syrinx/server-websocket/edge-telnyx";
+import { runTwilioEdgeWebSocketConnection, type TwilioControlOptions } from "@kuralle-syrinx/server-websocket/edge-twilio";
+import { runTelnyxEdgeWebSocketConnection, type TelnyxControlOptions } from "@kuralle-syrinx/server-websocket/edge-telnyx";
 import { InMemorySessionStore } from "@kuralle-syrinx/server-websocket/session-store";
 import type {
   AssistantResponseCompletedPacket,
@@ -38,8 +38,12 @@ type Constructor<T = object> = new (...args: any[]) => T;
 
 const MAX_DURABLE_HISTORY_MESSAGES = 24;
 
+interface ProtocolMessagePolicy {
+  shouldSendProtocolMessages(connection: Connection, ctx: ConnectionContext): boolean;
+}
+
 type AgentLike = Constructor<
-  Pick<Agent<Record<string, unknown>>, "sql" | "getConnections" | "keepAlive">
+  Pick<Agent<Record<string, unknown>>, "sql" | "getConnections" | "keepAlive"> & ProtocolMessagePolicy
 >;
 
 export interface ToolCallStartContext {
@@ -76,6 +80,8 @@ export interface DelegateResultContext<Env = unknown> {
 
 export interface WithVoiceOptions<Env> {
   readonly transport?: "edge" | "twilio" | "telnyx";
+  readonly twilio?: (env: Env, ctx: VoicePipelineContext) => TwilioControlOptions;
+  readonly telnyx?: (env: Env, ctx: VoicePipelineContext) => TelnyxControlOptions;
   readonly realtime?: (env: Env, ctx: VoicePipelineContext) => RealtimeAdapter;
   readonly stt?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
   readonly tts?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
@@ -115,6 +121,10 @@ interface VoiceHostSurface {
   onConnect?(connection: Connection, ctx: ConnectionContext): unknown;
   onMessage?(connection: Connection, message: WSMessage): unknown;
   onClose?(connection: Connection, code: number, reason: string, wasClean: boolean): unknown;
+}
+
+function isCarrierTransport(transport: WithVoiceOptions<unknown>["transport"]): boolean {
+  return transport === "twilio" || transport === "telnyx";
 }
 
 function isKuralleRuntime(value: unknown): value is KuralleRuntimeLike {
@@ -241,6 +251,10 @@ export function withVoice<Env, TBase extends AgentLike>(
         this.#endVoice(connection, code, reason);
         return onClose?.(connection, code, reason, wasClean);
       };
+    }
+
+    override shouldSendProtocolMessages(connection: Connection, ctx: ConnectionContext): boolean {
+      return !isCarrierTransport(options.transport) && super.shouldSendProtocolMessages(connection, ctx);
     }
 
     forceEndVoice(connection: VoiceConnection): void {
@@ -401,7 +415,15 @@ export function withVoice<Env, TBase extends AgentLike>(
       const onRunnerSettled = () => undefined;
 
       if (options.transport === "twilio") {
+        let control: TwilioControlOptions | undefined;
+        try {
+          control = options.twilio?.(env, { sessionId });
+        } catch {
+          socket.dispose();
+          return;
+        }
         void runTwilioEdgeWebSocketConnection(socket, request, {
+          ...control,
           sessionStore: this.#store,
           createSession,
           ...(options.inputSampleRateHz !== undefined
@@ -414,7 +436,15 @@ export function withVoice<Env, TBase extends AgentLike>(
       }
 
       if (options.transport === "telnyx") {
+        let control: TelnyxControlOptions | undefined;
+        try {
+          control = options.telnyx?.(env, { sessionId });
+        } catch {
+          socket.dispose();
+          return;
+        }
         void runTelnyxEdgeWebSocketConnection(socket, request, {
+          ...control,
           sessionStore: this.#store,
           createSession,
           ...(options.inputSampleRateHz !== undefined

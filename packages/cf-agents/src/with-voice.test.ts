@@ -7,7 +7,10 @@ import {
   asTurnId,
   assistantResponseCompleted,
   assistantResponseInterrupted,
+  callTransfer,
+  dtmfSend,
   userTurnCommitted,
+  type PipelineBus,
   type Reasoner,
   type ReasoningPart,
   type UserAudioReceivedPacket,
@@ -132,6 +135,9 @@ class FakeAgentBase {
   }
   sql(_strings: TemplateStringsArray, ..._values: unknown[]): unknown[] {
     return [];
+  }
+  shouldSendProtocolMessages(_connection: unknown, _ctx: unknown): boolean {
+    return true;
   }
   onConnect(_connection: unknown, _ctx: unknown): void {
     this.onConnectCalls += 1;
@@ -359,6 +365,99 @@ describe("withVoice(Agent)", () => {
     expect(captured[0]!.audio.byteLength).toBeGreaterThan(0);
     expect(captured[0]!.contextId).toBe(contextId);
     expect(frameOf(conn, "error")).toBeUndefined();
+  });
+
+  it.each([
+    ["twilio", false],
+    ["telnyx", false],
+    ["edge", true],
+    [undefined, true],
+  ] as const)("transport %s sends Agents SDK control messages: %s", (transport, sends) => {
+    const agent = voiceAgent({ ...CASCADE_WITH_BRAIN, ...(transport ? { transport } : {}) });
+    expect(agent.shouldSendProtocolMessages(fakeConnection(), ctx())).toBe(sends);
+  });
+
+  it("keeps a base agent's own refusal to send control messages", () => {
+    class QuietAgent extends FakeAgentBase {
+      override shouldSendProtocolMessages(): boolean {
+        return false;
+      }
+    }
+    expect(voiceAgent(CASCADE_WITH_BRAIN, QuietAgent).shouldSendProtocolMessages(fakeConnection(), ctx())).toBe(false);
+  });
+
+  it.each([
+    {
+      transport: "twilio" as const,
+      start: {
+        event: "start",
+        streamSid: "MZ1",
+        start: { callSid: "CA1", mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000, channels: 1 } },
+      },
+      control: (fetch: typeof globalThis.fetch): Partial<Options> => ({
+        twilio: (env, { sessionId }) => ({
+          restCredentials: { accountSid: String(env["ACCOUNT_SID"]), authToken: `token-${sessionId}` },
+          restFetch: fetch,
+          transferRedirectUrl: "https://example.com/transfer",
+        }),
+      }),
+      url: "https://api.twilio.com/2010-04-01/Accounts/AC1/Calls/CA1.json",
+      authorization: `Basic ${btoa("AC1:token-test-session")}`,
+      bodies: ["SendDigits=12", "Url=https%3A%2F%2Fexample.com%2Ftransfer"],
+    },
+    {
+      transport: "telnyx" as const,
+      start: {
+        event: "start",
+        stream_id: "s1",
+        start: { call_control_id: "cc1", media_format: { encoding: "PCMU", sample_rate: 8000, channels: 1 } },
+      },
+      control: (fetch: typeof globalThis.fetch): Partial<Options> => ({
+        telnyx: (env, { sessionId }) => ({
+          callControlCredentials: { apiKey: `${String(env["ACCOUNT_SID"])}-${sessionId}` },
+          callControlFetch: fetch,
+        }),
+      }),
+      url: "https://api.telnyx.com/v2/calls/cc1/actions/",
+      authorization: "Bearer AC1-test-session",
+      bodies: ['"digits":"12"', '"to":"+15551234567"'],
+    },
+  ])("sends DTMF and transfers through $transport with the credentials from env", async ({ transport, start, control, url, authorization, bodies }) => {
+    const requests: Array<{ url: string; authorization: string; body: string }> = [];
+    const fetch = (async (input: string, init: RequestInit) => {
+      requests.push({
+        url: input,
+        authorization: new Headers(init.headers).get("authorization") ?? "",
+        body: String(init.body),
+      });
+      return new Response(null, { status: 200 });
+    }) as typeof globalThis.fetch;
+    let bus: PipelineBus | undefined;
+    const stt: VoicePlugin = { ...stubPlugin(), initialize: async (sessionBus) => void (bus = sessionBus) };
+    const agent = voiceAgent({
+      ...CASCADE_WITH_BRAIN,
+      transport,
+      stt: () => ({ plugin: stt, config: {} }),
+      ...control(fetch),
+    });
+    agent.env["ACCOUNT_SID"] = "AC1";
+    const conn = fakeConnection();
+    agent.onConnect(conn, ctx());
+    agent.onMessage(conn, JSON.stringify({ event: "connected", version: "1.0.0" }));
+    agent.onMessage(conn, JSON.stringify(start));
+    await vi.waitFor(() => expect(bus).toBeDefined());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    bus!.push(Route.Main, dtmfSend("call", 1, "12"));
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    bus!.push(Route.Main, callTransfer("call", 2, "cold", "+15551234567"));
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+
+    requests.forEach((request, i) => {
+      expect(request.url.startsWith(url)).toBe(true);
+      expect(request.authorization).toBe(authorization);
+      expect(request.body).toContain(bodies[i]);
+    });
   });
 
   it("fires onToolCallStart with the tool + the live connection when the delegate tool is invoked", async () => {

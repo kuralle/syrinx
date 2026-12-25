@@ -1104,6 +1104,76 @@ describe("VoiceAgentSession", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(injected).toEqual([]);
     });
+
+    it("leaves no idle timer behind when a start packet trails in during close()", async () => {
+      const scheduler = new RecordingScheduler();
+      let bus!: PipelineBus;
+      const trailing = stubPlugin({
+        initialize: async (sessionBus: PipelineBus) => {
+          bus = sessionBus;
+        },
+        close: async () => {
+          pushPacket(bus, "behavior.idle_timeout_start", "turn-1");
+          await sleep(10);
+        },
+      });
+      const session = await startSession({ scheduler }, { tts: trailing });
+      expect(scheduler.pendingKeys("voice.idle_timeout")).toHaveLength(1);
+
+      await session.close();
+      expect(scheduler.pendingKeys("voice.idle_timeout")).toEqual([]);
+    });
+  });
+
+  describe("user transcript across the segments of one turn", () => {
+    const [FIRST, SECOND, THIRD] = ["Hi. I'm Maya Chen.", "Can I still add biology", "and what form do I submit?"] as const;
+    const WHOLE_TURN = `${FIRST} ${SECOND} ${THIRD}`;
+
+    async function hearTurn(finals: readonly string[], turnText: string) {
+      const session = await startSession();
+      const userInputs = collectPackets(session.bus, "user.input");
+      const outputs = collectEvents(session, "user_input_final");
+      for (const text of finals) {
+        pushPacket(session.bus, "vad.speech_started", "turn-1", { confidence: 1 });
+        pushPacket(session.bus, "stt.interim", "turn-1", { text });
+        pushPacket(session.bus, "stt.result", "turn-1", { text, confidence: 0.9 });
+        await sleep(5);
+      }
+      pushPacket(session.bus, "eos.turn_complete", "turn-1", { text: turnText, transcripts: [] });
+      await sleep(20);
+      const history = () =>
+        session.committedTranscript().filter(({ role }) => role === "user").map(({ text }) => text);
+      return { session, userInputs, outputs, history };
+    }
+
+    it("reports and remembers each sentence once when speech restarts mid-turn", async () => {
+      const { outputs, userInputs, history } = await hearTurn([FIRST, SECOND, THIRD], WHOLE_TURN);
+
+      expect(textsOf(outputs)).toEqual([FIRST, `${FIRST} ${SECOND}`, WHOLE_TURN, WHOLE_TURN]);
+      expect(textsOf(userInputs)).toEqual([WHOLE_TURN]);
+      expect(history()).toEqual([WHOLE_TURN]);
+    });
+
+    it("does not repeat earlier segments when a final restates the turn so far", async () => {
+      const { outputs, history } = await hearTurn([FIRST, `${FIRST} ${SECOND}`, WHOLE_TURN], WHOLE_TURN);
+
+      expect(textsOf(outputs)).toEqual([FIRST, `${FIRST} ${SECOND}`, WHOLE_TURN, WHOLE_TURN]);
+      expect(history()).toEqual([WHOLE_TURN]);
+    });
+
+    it("keeps every segment when the turn ends with only the last one", async () => {
+      const { history } = await hearTurn([FIRST, SECOND], SECOND);
+      expect(history()).toEqual([`${FIRST} ${SECOND}`]);
+    });
+
+    it("starts a new message for the next turn in the same context", async () => {
+      const { session, history } = await hearTurn([FIRST], FIRST);
+      pushPacket(session.bus, "vad.speech_started", "turn-1", { confidence: 1 });
+      pushPacket(session.bus, "stt.result", "turn-1", { text: SECOND, confidence: 0.9 });
+      pushPacket(session.bus, "eos.turn_complete", "turn-1", { text: SECOND, transcripts: [] });
+      await sleep(20);
+      expect(history()).toEqual([FIRST, SECOND]);
+    });
   });
 
   it("routes context injections to the bridge without creating spoken LLM output", async () => {

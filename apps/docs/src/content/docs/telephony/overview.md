@@ -13,7 +13,7 @@ A phone carrier streams call audio to your server over a WebSocket. Syrinx accep
 | Node.js | `createTwilioMediaStreamServer` | `createTelnyxMediaStreamServer` | `createSmartPbxMediaStreamServer` |
 | Cloudflare Workers | `withVoice`, `transport: 'twilio'` | `withVoice`, `transport: 'telnyx'` | Not supported |
 | Default Node path | `/twilio` | `/telnyx` | `/media-stream` |
-| Send DTMF and transfer | Node.js, with credentials | Node.js, with credentials | Not supported |
+| Send DTMF and transfer | With credentials | With credentials | Not supported |
 | Audio passthrough | Yes | Yes | No |
 
 The Node servers come from `@kuralle-syrinx/server-websocket`. `withVoice` comes from `@kuralle-syrinx/cf-agents`.

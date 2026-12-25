@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { Agent } from "@mastra/core/agent";
 import type { ReasonerTurn, ReasoningPart } from "@kuralle-syrinx/core";
 import { fromMastraAgent, type MastraChunk } from "./from-mastra.js";
 
@@ -38,6 +39,11 @@ async function collect(agent: ReturnType<typeof fakeAgent>, turn: Partial<Reason
 }
 
 describe("fromMastraAgent", () => {
+  it("accepts a real Mastra Agent without a cast", () => {
+    const agent = new Agent({ id: "support", name: "support", instructions: "Help.", model: "openai/gpt-4.1-mini" });
+    expect(fromMastraAgent(agent)).toHaveProperty("stream");
+  });
+
   it.each<[string, MastraChunk[], ReasoningPart[]]>([
     [
       "maps happy path: deltas, tool-call, tool-result, finish:stop",

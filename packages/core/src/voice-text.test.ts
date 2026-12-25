@@ -91,6 +91,12 @@ describe("appendVoiceText", () => {
     ["does not double-space when the existing side already ends in whitespace", "Hello ", "there", "Hello there"],
     ["trims a whitespace-led next fragment (the seam's space collapses)", "Hello", " there", "Hellothere"],
     ["returns the existing text unchanged when the next fragment is blank", "Hello", "   ", "Hello"],
+    ["joins Japanese sentences without a space", "こんにちは。", "元気ですか？", "こんにちは。元気ですか？"],
+    ["joins after a closing Japanese bracket", "「はい」", "カタカナです", "「はい」カタカナです"],
+    ["joins Chinese after fullwidth punctuation", "你好！", "请说", "你好！请说"],
+    ["keeps the space between Japanese and Latin text", "こんにちは。", "Hello", "こんにちは。 Hello"],
+    ["keeps the space between Latin and Japanese text", "Hello.", "元気", "Hello. 元気"],
+    ["keeps the space between Korean words", "안녕하세요.", "반갑습니다", "안녕하세요. 반갑습니다"],
   ])("%s", (_name, existing, next, expected) => {
     expect(appendVoiceText(existing, next)).toBe(expected);
   });

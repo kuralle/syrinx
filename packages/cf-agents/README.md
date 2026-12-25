@@ -70,6 +70,8 @@ The fields that you set decide the pipeline:
 | Option | Default | Meaning |
 |---|---|---|
 | `transport` | `edge` | `edge` for browsers, `twilio` or `telnyx` for calls |
+| `twilio` | None | Returns `restCredentials`, `transferRedirectUrl` and `warmTransferSummarizer` for DTMF and transfer |
+| `telnyx` | None | Returns `callControlCredentials`, `callControlWebhookUrl` and `warmTransferSummarizer` for DTMF and transfer |
 | `stt`, `tts`, `vad`, `eos`, `realtime` | None | Functions that create each part |
 | `reasoner` | The Agent's Kuralle `runtime` | Your LLM or agent |
 | `endpointingOwner` | From the pipeline | `smart_turn` needs `eos` |
@@ -83,6 +85,21 @@ The fields that you set decide the pipeline:
 | `onToolCallStart`, `onDelegateQuery`, `onDelegateResult` | None | Run around each delegated question |
 
 Call `forceEndVoice(connection)` on the Agent to end a call.
+
+## Send DTMF and transfer calls
+
+Both use the carrier's REST API. Return the credentials from your secrets:
+
+```ts
+transport: 'twilio',
+twilio: (env) => ({
+  restCredentials: { accountSid: env.TWILIO_ACCOUNT_SID, authToken: env.TWILIO_AUTH_TOKEN },
+}),
+```
+
+For Telnyx, use `telnyx: (env) => ({ callControlCredentials: { apiKey: env.TELNYX_API_KEY } })`.
+
+Carrier sockets receive only carrier messages. The Agents SDK sends its own `cf_agent_*` messages to browser connections only.
 
 ## Subpaths
 

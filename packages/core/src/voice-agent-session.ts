@@ -1041,15 +1041,26 @@ export class VoiceAgentSession {
     const { contextId, timestampMs, text, confidence } = pkt;
     if (pkt.isTurnFinal === true) this.watchdogs.clearSttForceFinalizeIfContext(contextId);
     this.observeSttForBargeIn(contextId, timestampMs, text, "stt_final", confidence);
-    if (!this.segmentation.isBackchannel(contextId)) this.recordFinalUserText(contextId, timestampMs, text, confidence);
+    if (!this.segmentation.isBackchannel(contextId)) this.recordUserSegment(contextId, timestampMs, text, confidence);
     this.emitDebug("stt", "final", { context_id: contextId, text, confidence: String(confidence) }, timestampMs);
   }
 
-  private recordFinalUserText(contextId: string, tsMs: number, text: string, confidence: number): void {
+  private recordUserSegment(contextId: string, tsMs: number, text: string, confidence: number): void {
     this.segmentation.onSttPartial(contextId);
     this.segmentation.onSttResult(contextId);
-    this.currentTurnId = contextId;
     this.segmentation.recordUserTranscript(contextId, text);
+    this.emitFinalUserText(contextId, tsMs, text, confidence);
+  }
+
+  private recordUserTurn(contextId: string, tsMs: number, text: string): void {
+    this.segmentation.onSttPartial(contextId);
+    this.segmentation.onSttResult(contextId);
+    this.segmentation.completeUserTurn(contextId, text);
+    this.emitFinalUserText(contextId, tsMs, text, 1.0);
+  }
+
+  private emitFinalUserText(contextId: string, tsMs: number, text: string, confidence: number): void {
+    this.currentTurnId = contextId;
     this.emit("user_input_final", {
       tsMs,
       turnId: contextId,
@@ -1267,6 +1278,7 @@ export class VoiceAgentSession {
 
     const otherTtsActive = this.playout.clock.activeContexts().some((c) => c !== pkt.contextId);
     if (otherTtsActive && isBackchannel(pkt.text)) {
+      this.segmentation.endUserTurn(pkt.contextId);
       this.bus.push(Route.Background, make.metric(pkt.contextId, "turn.backchannel_dropped", pkt.text));
       this.emitAcousticSignal(pkt.contextId, pkt.timestampMs, "backchannel", { text: pkt.text });
       return;
@@ -1292,7 +1304,7 @@ export class VoiceAgentSession {
 
     this.generatingContextIds.add(pkt.contextId);
     this.idleTimeout.setContextId(pkt.contextId);
-    this.recordFinalUserText(pkt.contextId, pkt.timestampMs, pkt.text, 1.0);
+    this.recordUserTurn(pkt.contextId, pkt.timestampMs, pkt.text);
     this.emitDebug("eos", "turn_complete", { context_id: pkt.contextId, text: pkt.text }, pkt.timestampMs);
 
     this.bus.push(Route.Main, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
@@ -1316,6 +1328,7 @@ export class VoiceAgentSession {
   }
 
   private handleUserTurnCommitted(pkt: UserTurnCommittedPacket): void {
+    this.segmentation.endUserTurn(pkt.contextId);
     if (this.lastFinalizedContextId === pkt.contextId) return;
     this.lastFinalizedContextId = pkt.contextId;
     this.interaction.reset(pkt.contextId);

@@ -101,7 +101,7 @@ To test your own Worker, replace the `wss://` address in step 3 and the health a
 
 | Step | Pass |
 |---|---|
-| 1 | Status `200`, the body `ok` and `x-syrinx-version: 6.0.0` |
+| 1 | Status `200`, the body `ok` and `x-syrinx-version: 6.0.1` |
 | 2 | Lines that start with `hosted-test transcript:` and `hosted-test assistant:`, and exit code 0 |
 | 5 | The command ends before its timeout |
 | 6 | The screenshot shows the user's words, including "Maya" and "Biology", and a reply |

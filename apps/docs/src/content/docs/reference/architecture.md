@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: The packages, layers, routes and media plane of the Syrinx 6.0.0 voice engine, and the rules that hold everywhere.
+description: The packages, layers, routes and media plane of the Syrinx 6.0.1 voice engine, and the rules that hold everywhere.
 ---
 
 This page describes how Syrinx is put together. For the ideas behind it, read [How Syrinx works](/concepts/overview/).
@@ -25,7 +25,7 @@ Each layer talks only to the ones next to it. A provider plugin knows nothing ab
 
 ## Packages
 
-All packages are published at version `6.0.0`. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
+All packages are published at version `6.0.1`. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
 
 | Group | Packages |
 |---|---|

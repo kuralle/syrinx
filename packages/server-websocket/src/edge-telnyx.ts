@@ -10,6 +10,8 @@ import {
 import type { TelnyxCodec, TelnyxStartPayload } from "./telnyx-codec.js";
 import { TelnyxProtocol, type TelnyxControlOptions } from "./telnyx-protocol.js";
 
+export type { TelnyxControlOptions } from "./telnyx-protocol.js";
+
 export interface TelnyxEdgeWebSocketOptions extends EdgeTelephonyOptions, TelnyxControlOptions {
   readonly bidirectionalCodec?: TelnyxCodec;
 }

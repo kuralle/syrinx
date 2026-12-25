@@ -1,7 +1,7 @@
 import type { ReasonerProvider } from "../options.js";
 import type { ReasonerProviderEmission } from "./types.js";
 
-const PKG_VERSION = "^6.0.0";
+const PKG_VERSION = "^6.0.1";
 const OPENAI_SDK_VERSION = "^3.0.67";
 const AI_SDK_VERSION = "^6.0.0";
 const MASTRA_CORE_VERSION = "^1.41.0";
@@ -27,7 +27,7 @@ export const REASONER_PROVIDERS: Readonly<Record<ReasonerProvider, ReasonerProvi
     extraPackages: { "@ai-sdk/openai": OPENAI_SDK_VERSION, "@mastra/core": MASTRA_CORE_VERSION },
     envKeys: [{ key: "OPENAI_API_KEY", required: true }],
     importLines: () => [
-      `import { fromMastraAgent, type MastraAgentLike } from "@kuralle-syrinx/mastra";`,
+      `import { fromMastraAgent } from "@kuralle-syrinx/mastra";`,
       `import { createOpenAI } from "@ai-sdk/openai";`,
       `import { Agent as MastraAgent } from "@mastra/core/agent";`,
     ],
@@ -40,7 +40,7 @@ export const REASONER_PROVIDERS: Readonly<Record<ReasonerProvider, ReasonerProvi
       `  model: openai("gpt-4.1-mini"),`,
       `});`,
     ],
-    reasonerExpr: `fromMastraAgent(mastraAgent as unknown as MastraAgentLike)`,
+    reasonerExpr: `fromMastraAgent(mastraAgent)`,
   },
   kuralle: undefined,
 };

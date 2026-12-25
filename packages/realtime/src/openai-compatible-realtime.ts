@@ -37,6 +37,7 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
 
   private readonly stream = new RealtimeEventStream();
   private socket: RealtimeSocket | null = null;
+  private abortSignal: AbortSignal | null = null;
   private abortHandler: (() => void) | null = null;
   private openResolver: (() => void) | null = null;
   private openRejecter: ((err: Error) => void) | null = null;
@@ -86,6 +87,7 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
       void this.close();
       this.rejectOpen(new Error("Realtime adapter open aborted"));
     };
+    this.abortSignal = signal;
     signal.addEventListener("abort", this.abortHandler, { once: true });
 
     await this.socket.connect();
@@ -199,9 +201,16 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
   }
 
   async close(): Promise<void> {
+    this.releaseAbortSignal();
     await this.socket?.close();
     this.socket = null;
     this.stream.close();
+  }
+
+  private releaseAbortSignal(): void {
+    if (this.abortHandler) this.abortSignal?.removeEventListener("abort", this.abortHandler);
+    this.abortSignal = null;
+    this.abortHandler = null;
   }
 
   private requestResponseCreate(): void {

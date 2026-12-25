@@ -238,6 +238,24 @@ describe("TtsEngine — finish-timeout inactivity watchdog", () => {
     expect(h.timedOut()).toBe(true);
   });
 
+  it("ends at once when the protocol reports the audio was already delivered before the finish", async () => {
+    class DrainedProtocol extends SingleProtocol {
+      override encodeFinish(): SocketData[] {
+        return [];
+      }
+      finishRequested(key: AttributionKey): WireEvent[] {
+        return [{ type: "context_end", key }];
+      }
+    }
+    const h = harness(new DrainedProtocol());
+    await h.engine.onText("a", "ctxDrained");
+    h.receive("audio", { pcm: [1, 2] });
+    await h.engine.onDone("ctxDrained");
+    h.timer.advance(FINISH_MS * 2);
+    expect(h.ends()).toHaveLength(1);
+    expect(h.timedOut()).toBe(false);
+  });
+
   it("ends immediately on natural context_end even if finish-timeout is armed", async () => {
     const h = await flushedTurn("ctxNatural");
     h.receive("end");

@@ -1,6 +1,6 @@
 ---
 title: Build a voice agent
-description: Wire a cascade, realtime or half-cascade pipeline with Syrinx 6.0.0, then add tools, turn detection and your own agent framework.
+description: Wire a cascade, realtime or half-cascade pipeline with Syrinx 6.0.1, then add tools, turn detection and your own agent framework.
 ---
 
 This guide has a recipe for each common setup. If you have not built an agent yet, start with the [Quickstart](/getting-started/quickstart/).
@@ -80,7 +80,7 @@ Anything that implements `Reasoner` can drive the `bridge` slot.
 |---|---|---|
 | Vercel AI SDK model | `@kuralle-syrinx/aisdk` | `fromStreamText(config)` |
 | Vercel AI SDK agent | `@kuralle-syrinx/aisdk` | `fromAiSdkAgent(agent)` |
-| Mastra | `@kuralle-syrinx/mastra` | `fromMastraAgent(agent as unknown as MastraAgentLike)` |
+| Mastra | `@kuralle-syrinx/mastra` | `fromMastraAgent(agent)` |
 | Kuralle | `@kuralle-syrinx/kuralle` | `fromKuralleRuntime(runtime, { sessionId })` |
 
 For example, with a Kuralle runtime:

@@ -97,10 +97,27 @@ export function createMockSocket() {
   };
 }
 
-export async function openOverMockSocket(create: (socketFactory: SocketFactory) => RealtimeAdapter) {
+export function trackedAbortSignal(): { signal: AbortSignal; listenerCount: () => number } {
+  const { signal } = new AbortController();
+  const listeners = new Set<unknown>();
+  const { addEventListener, removeEventListener } = signal;
+  signal.addEventListener = (...args: Parameters<AbortSignal["addEventListener"]>) => {
+    listeners.add(args[1]);
+    addEventListener.apply(signal, args);
+  };
+  signal.removeEventListener = (...args: Parameters<AbortSignal["removeEventListener"]>) => {
+    listeners.delete(args[1]);
+    removeEventListener.apply(signal, args);
+  };
+  return { signal, listenerCount: () => listeners.size };
+}
+
+export async function openOverMockSocket(create: (socketFactory: SocketFactory) => RealtimeAdapter,
+  signal: AbortSignal = new AbortController().signal,
+) {
   const mock = createMockSocket();
   const adapter = create(mock.factory);
   const { events } = recordEvents(adapter.events);
-  await adapter.open(new AbortController().signal);
+  await adapter.open(signal);
   return { adapter, events, mock };
 }

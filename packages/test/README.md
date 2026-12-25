@@ -43,7 +43,7 @@ console.log(await reply);
 await session.close();
 ```
 
-This prints `It is March 1.` In a plain script, end with `process.exit(0)`, because a timer can keep Node.js running after `close()`.
+This prints `It is March 1.`
 
 ## Plugins
 

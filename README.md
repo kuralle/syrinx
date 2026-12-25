@@ -86,7 +86,7 @@ Telnyx, DTMF sending and call transfer are unit-tested but not yet certified on 
 
 ## Packages
 
-All packages are at version `6.0.0`. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
+All packages are at version `6.0.1`. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
 
 | Area | Packages |
 |---|---|

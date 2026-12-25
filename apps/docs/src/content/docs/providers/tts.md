@@ -77,6 +77,9 @@ The plugin always requests `sync_alignment=true`. ElevenLabs then returns charac
 | `model` | `aura-2-thalia-en` | Voice model |
 | `sample_rate` | `24000` | Output rate in Hz |
 | `encoding` | `linear16` | `linear16`, `mulaw` or `alaw` |
+| `flush_on_sentence` | `true` | Start speaking after each sentence. `false` waits for the whole reply |
+
+Deepgram allows 20 `Flush` messages in 60 seconds on one connection. Syrinx uses up to 15 for sentences and keeps the rest for the ends of replies. Past that limit, new sentences wait until the reply is complete.
 
 ## Grok
 

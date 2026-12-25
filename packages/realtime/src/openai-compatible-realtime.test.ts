@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { OPENAI_URL, openOverMockSocket, waitFor } from "./__tests__/test-helpers.js";
+import { OPENAI_URL, openOverMockSocket, trackedAbortSignal, waitFor } from "./__tests__/test-helpers.js";
 import { createOpenAiCompatibleRealtimeAdapter, type OpenAiCompatibleRealtimeConfig } from "./openai-compatible-realtime.js";
 import type { RealtimeEvent } from "./realtime-adapter.js";
 
 const SESSION = { type: "realtime", model: "gpt-realtime-2", output_modalities: ["text"] };
 
-const open = (extra: Partial<OpenAiCompatibleRealtimeConfig> = {}) =>
+const open = (extra: Partial<OpenAiCompatibleRealtimeConfig> = {}, signal?: AbortSignal) =>
   openOverMockSocket((socketFactory) =>
     createOpenAiCompatibleRealtimeAdapter({
       apiKey: "test-key",
@@ -26,11 +26,20 @@ const open = (extra: Partial<OpenAiCompatibleRealtimeConfig> = {}) =>
       defaultErrorMessage: "OpenAI Realtime error",
       ...extra,
     }),
+    signal,
   );
 
 const said = (text: string, final: boolean): RealtimeEvent => ({ type: "transcript", role: "assistant", text, final });
 
 describe("createOpenAiCompatibleRealtimeAdapter", () => {
+  it("lets go of a long-lived abort signal when it closes", async () => {
+    const parent = trackedAbortSignal();
+    const { adapter } = await open({}, parent.signal);
+    expect(parent.listenerCount()).toBe(1);
+    await adapter.close();
+    expect(parent.listenerCount()).toBe(0);
+  });
+
   it.each<[string, Array<Record<string, unknown>>, RealtimeEvent[]]>([
     [
       "response.output_text.delta as assistant transcript (final=false)",

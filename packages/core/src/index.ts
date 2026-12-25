@@ -379,7 +379,7 @@ export {
   type LatencyFillerFixture,
 } from "./latency-filler-fixtures.js";
 
-export { normalizeForSpeech, stripLeakedToolCalls } from "./voice-text.js";
+export { isCompleteVoiceText, normalizeForSpeech, stripLeakedToolCalls } from "./voice-text.js";
 
 export {
   type Reasoner,

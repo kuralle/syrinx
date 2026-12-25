@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveServerMessage } from "@google/genai";
 
-import { CONSULT_TOOL, recordEvents, sleep } from "./__tests__/test-helpers.js";
+import { CONSULT_TOOL, recordEvents, sleep, trackedAbortSignal } from "./__tests__/test-helpers.js";
 import { bytesToBase64 } from "./base64.js";
 import { fromGeminiLive, type GeminiLiveOptions } from "./from-gemini-live.js";
 import type { RealtimeAdapter, RealtimeEvent } from "./realtime-adapter.js";
@@ -113,6 +113,16 @@ const REESTABLISHED: RealtimeEvent = {
 const expectConnects = (times: number) => vi.waitFor(() => expect(liveConnect).toHaveBeenCalledTimes(times));
 const expectReestablished = (events: readonly RealtimeEvent[]) =>
   vi.waitFor(() => expect(events).toContainEqual(REESTABLISHED));
+
+it("lets go of a long-lived abort signal when it closes", async () => {
+  const parent = trackedAbortSignal();
+  const adapter = fromGeminiLive({ apiKey: "test-key" });
+  opened.push(adapter);
+  await adapter.open(parent.signal);
+  expect(parent.listenerCount()).toBe(1);
+  await adapter.close();
+  expect(parent.listenerCount()).toBe(0);
+});
 
 describe("fromGeminiLive", () => {
   it.each([

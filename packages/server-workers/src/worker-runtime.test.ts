@@ -319,6 +319,29 @@ describe("voice worker runtime", () => {
     ws.close();
   }, 20_000);
 
+  it("sends Agents SDK control messages to browsers but never to a carrier", async () => {
+    const mf = await startVoiceWorker();
+    const controlMessages = async (path: string): Promise<string[]> => {
+      const ws = await openSocket(mf, path);
+      const types: string[] = [];
+      ws.addEventListener("message", ({ data }) => {
+        const type = typeof data === "string" ? String((JSON.parse(data) as { type?: string }).type) : "";
+        if (type.startsWith("cf_agent_")) types.push(type);
+      });
+      ws.accept();
+      await sleep(1_000);
+      ws.close();
+      return types;
+    };
+
+    const [browser, twilio, telnyx] = await Promise.all(
+      ["/ws?sessionId=control", "/twilio?sessionId=control", "/telnyx?sessionId=control"].map(controlMessages),
+    );
+    expect(browser).toContain("cf_agent_identity");
+    expect(twilio).toEqual([]);
+    expect(telnyx).toEqual([]);
+  }, 20_000);
+
   it("returns <Connect><Stream> TwiML from /incoming-call pointing at /twilio", async () => {
     const mf = await startVoiceWorker();
     const res = await mf.dispatchFetch("http://localhost/incoming-call", {
