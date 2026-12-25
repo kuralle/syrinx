@@ -1,50 +1,72 @@
 ---
-title: Usage & pricing
-description: Meter every turn, turn usage into dollars, and cap spend.
+title: Usage and pricing
+description: Measure provider usage per session, estimate its cost with a price catalogue, and stop a session at a spend limit.
 ---
 
-Syrinx meters resource use at the source. Every STT, TTS, and LLM provider emits a `usage.recorded` packet as it works, so you can bill, budget, or just observe cost per call — without instrumenting each provider yourself.
+Provider plugins report what each stage used. You can turn that into a cost estimate and a spend limit. All exports come from `@kuralle-syrinx/core`.
 
-## The `usage.recorded` packet
+## Read usage
 
-One packet is emitted per billable unit, tagged with the stage and the provider/model that produced it:
+Each report is a `usage.recorded` packet:
 
-| Stage | Quantity |
+| Field | Stage | Meaning |
+|---|---|---|
+| `stage` | All | `stt`, `llm` or `tts` |
+| `provider`, `model` | All | What was used |
+| `audioSeconds` | STT | Seconds of audio transcribed |
+| `characters` | TTS | Characters spoken |
+| `inputTokens`, `outputTokens`, `totalTokens` | LLM | Token counts |
+| `cachedInputTokens`, `reasoningTokens` | LLM | Token detail, where the provider reports it |
+
+When the session closes, the `usage` event gives the totals for each stage.
+
+## Estimate cost
+
+`costOf` prices one report with a catalogue:
+
+```ts
+import { DEFAULT_PRICE_CATALOG, costOf, type VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function logCost(session: VoiceAgentSession): void {
+  session.bus.on('usage.recorded', (usage) => {
+    const cost = costOf(usage, DEFAULT_PRICE_CATALOG);
+    if (cost.usd === null) console.warn('No price for', usage.provider, usage.model);
+    else console.log(usage.stage, cost.usd.toFixed(6));
+  });
+}
+```
+
+An unknown model returns `usd: null`, never zero. This stops a missing price from looking like a free call.
+
+### Models in the default catalogue
+
+| Stage | Models |
 |---|---|
-| `stt` | `audioSeconds` — audio transcribed |
-| `tts` | `characters` — characters synthesized (cancelled/barged turns are not billed) |
-| `llm` | tokens — input, output, and cached/reasoning where the provider reports them |
+| STT | Deepgram `nova-3`, `nova-2`, `flux-general-en`. Google `latest_long`, `latest_short`, `chirp_2`. ElevenLabs `scribe_v2_realtime` |
+| LLM | OpenAI `gpt-4.1-mini` |
+| TTS | Cartesia `sonic-3`. OpenAI `gpt-4o-mini-tts`, `tts-1`. Deepgram `aura-2-thalia-en`. Gemini preview voices. ElevenLabs flash, turbo and multilingual |
 
-`VoiceAgentSession` accumulates these into an end-of-session `usage` manifest and exports each as a low-cardinality counter (tagged by provider/model/stage only — never by session or turn id).
+Grok has no price in the catalogue. Prices change, so check them against your provider's price list. Pass your own `PriceCatalog` to add models or agreed rates.
 
-## Turning usage into dollars
+## Limit spend
 
-`@kuralle-syrinx/core` ships a versioned price catalog and a `costOf` helper. Subscribe to `usage.recorded` on the session's bus and price each packet as it arrives:
-
-```ts
-import { DEFAULT_PRICE_CATALOG, costOf, type UsageRecordedPacket } from '@kuralle-syrinx/core';
-
-session.bus.on('usage.recorded', (usage: UsageRecordedPacket) => {
-  const cost = costOf(usage, DEFAULT_PRICE_CATALOG);
-  // record or log `cost`
-});
-```
-
-`DEFAULT_PRICE_CATALOG` carries current public list prices per modality — STT per audio-second, LLM per input/output/cached token, TTS per character — with a `source` and `version` stamp so you can see exactly which rates you're using. Local or self-hosted models are priced at zero. If a provider/model isn't in the catalog, `costOf` returns a typed `unpriced` result rather than a silent `$0`, so an unknown model never quietly reads as free. Pass your own catalog to override the defaults with negotiated rates.
-
-## Capping spend
-
-`SpendCapGuard` accumulates priced usage and latches once a session (or a provider) crosses a limit, so your session logic can refuse or fall back:
+`SpendCapGuard` adds up cost and tells you when it passes a limit. It does not stop the session. You decide what to do.
 
 ```ts
-import { SpendCapGuard } from '@kuralle-syrinx/core';
+import { SpendCapGuard, type VoiceAgentSession } from '@kuralle-syrinx/core';
 
-const guard = new SpendCapGuard({ /* limits */ });
-
-session.bus.on('usage.recorded', (usage) => {
-  guard.record(usage);              // observe
-  if (guard.check().exceeded) { /* refuse or downgrade */ }
-});
+export function limitSpend(session: VoiceAgentSession, maxUsd: number): void {
+  const guard = new SpendCapGuard({ maxUsd });
+  session.bus.on('usage.recorded', (usage) => {
+    guard.record(usage);
+    if (guard.check().exceeded) void session.close();
+  });
+}
 ```
 
-Recording (observe) and checking (control) are separate calls, so the same usage is never double-counted.
+The guard ignores usage that has no price. Add a price for every model you use, or the limit will not count it.
+
+## Related pages
+
+- [Observability](/reference/observability/)
+- [Providers](/providers/overview/)

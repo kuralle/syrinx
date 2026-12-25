@@ -1,90 +1,76 @@
 # create-syrinx-agent
 
-Scaffold a [Syrinx](https://github.com/kuralle/syrinx) voice agent project.
+Creates a [Syrinx](https://github.com/kuralle/syrinx) voice agent project. You choose the providers, and it writes a project with only those packages.
+
+Needs Node.js 22.
+
+## Use
 
 ```bash
-npm create syrinx-agent my-agent -- --stt deepgram --reasoner aisdk --tts cartesia
+npx create-syrinx-agent my-agent --stt deepgram --reasoner aisdk --tts cartesia
 ```
 
-One generator with conditional emission, not a directory of templates. You pick a provider
-per pipeline stage and get back a project that depends on **exactly those** providers, with
-a `.env.example` naming exactly the keys they need.
+A cascade needs `--stt`, `--reasoner` and `--tts`. If you leave one out, the command stops and names the missing flag. It never asks questions.
 
-## Pick a pipeline
+Then, in the new folder:
 
-**Cascade** — speech in, text through a reasoner, speech out:
+1. Copy `.env.example` to `.env` and add your keys.
+2. Run `npm run dev`. It prints a `ws://` address.
+3. Open [Syrinx Studio](https://syrinx-studio.mithushancj.workers.dev/?ws=ws://127.0.0.1:4173/ws) in Chrome, click **Connect** and speak.
 
-```bash
-npm create syrinx-agent my-agent -- \
-  --stt deepgram --reasoner aisdk --tts cartesia
-```
+## Choose a pipeline
 
-| Flag | Options |
-| --- | --- |
-| `--stt` | `deepgram` · `google` · `elevenlabs` · `grok` |
-| `--tts` | `cartesia` · `elevenlabs` · `gemini` · `openai-tts` · `grok` |
-| `--reasoner` | `aisdk` (any `ai@6` model) · `kuralle` · `mastra` |
-| `--vad` | `silero-vad` — optional; provider STT owns it by default |
-| `--endpointing` | `pipecat-smart-turn` · `vap` — optional |
+| Flag | Values |
+|---|---|
+| `--stt` | `deepgram`, `google`, `elevenlabs`, `grok` |
+| `--tts` | `cartesia`, `elevenlabs`, `gemini`, `openai-tts`, `grok` |
+| `--reasoner` | `aisdk`, `kuralle`, `mastra` |
+| `--vad` | `silero-vad` |
+| `--endpointing` | `pipecat-smart-turn`, `vap` |
+| `--realtime` | `realtime`, `grok`. Cannot be combined with `--stt` or `--tts` |
 
-**Speech-to-speech** — one model hears and speaks, no separate stages:
+## Choose where it runs
 
-```bash
-npm create syrinx-agent my-agent -- --realtime realtime
-```
+| Flag | Values | Default |
+|---|---|---|
+| `--transport` | `browser`, `twilio`, `telnyx`, `smartpbx` | `browser` |
+| `--runtime` | `node`, `cloudflare` | `node` |
 
-`--realtime` is exclusive with `--stt`/`--tts`, and passing them together is refused rather
-than silently ignored — a speech-to-speech pipeline has no separate stages to configure.
+SmartPBX does not run on Cloudflare, so that combination is refused. Telnyx on Cloudflare prints a warning, because it is not certified on live calls.
 
-## Transport and runtime
+## Other flags
 
-```bash
---transport browser|twilio|telnyx|smartpbx     # default: browser
---runtime   node|cloudflare                    # default: node
-```
-
-`--runtime cloudflare --transport telnyx` generates, but warns: Telnyx is not yet bound on
-the Workers edge, so that combination is deploy-unverified.
-
-## Presets
-
-Flag bundles, and an explicit flag always wins:
-
-```bash
-npm create syrinx-agent support-line -- --preset phone --tts elevenlabs
-```
-
-## Other options
-
-```
---name <project-name>   default: the target directory's basename
---yes                   accept defaults, never prompt
---no-install            write the project, skip npm install
---dry-run               print the file list and exit
-```
+| Flag | Effect |
+|---|---|
+| `--preset phone` | Deepgram, AI SDK, Cartesia and Twilio on Node.js. Other flags override it |
+| `--name <name>` | Project name |
+| `--yes` | Accept defaults for optional flags |
+| `--no-install` | Do not install packages |
+| `--dry-run` | List the files without writing them |
 
 ## What you get
 
-```
-src/agent.ts            createAgent() — the --agent seam's factory export
-scripts/dev-server.ts   pnpm dev — local server, mic in the browser
-test/fixtures/          a fixture for the headless check
-.env.example            exactly the keys your combination needs
-AGENTS.md               what a coding agent can and cannot verify here
-package.json            only the providers you chose
-```
+| File | Purpose |
+|---|---|
+| `src/agent.ts` | `createAgent()`, which builds your session |
+| `scripts/dev-server.ts` | Local voice server for `npm run dev` |
+| `.env.example` | The keys that your providers need |
+| `AGENTS.md` | Instructions for AI coding assistants |
 
-The generated project wires to the same `--agent <module>#<export>` seam that Syrinx's dev
-server and [`@kuralle-syrinx/cli`](https://www.npmjs.com/package/@kuralle-syrinx/cli) use, so
-`pnpm dev` and `syrinx turn` drive the identical agent.
+| Script | Purpose |
+|---|---|
+| `npm run dev` | Start the local voice server |
+| `npm run check:typecheck` | Check types |
+| `npm run check:text` | Send a typed message |
+| `npm run check:turn` | Send a recording saved from Studio in `test/fixtures` |
 
-## Two operators
+The last two call live providers and cost money.
 
-The generated `AGENTS.md` is written for a coding agent, and it is explicit about the line
-it cannot cross. An agent can assert transcripts, exit codes and latency numbers. It cannot
-judge whether barge-in feels natural, whether a pause reads as thinking or as a hang, or
-whether a voice sounds warm. Those need a person listening in the studio, and pretending
-otherwise is how a green check becomes false confidence.
+## Documentation
+
+- [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/)
+- [Providers](https://syrinx.asyncdot.com/providers/overview/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/create-syrinx-agent)
 
 ## License
 

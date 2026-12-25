@@ -1,77 +1,72 @@
 # @kuralle-syrinx/elevenlabs
 
-ElevenLabs voice provider for Syrinx — multi-context WebSocket streaming TTS and Scribe v2
-Realtime streaming STT.
+ElevenLabs text-to-speech and Scribe speech-to-text for [Syrinx](https://github.com/kuralle/syrinx) voice agents. They work on Node.js 22 and Cloudflare Workers.
 
 ## Install
 
 ```bash
-pnpm add @kuralle-syrinx/elevenlabs
+npm install @kuralle-syrinx/elevenlabs @kuralle-syrinx/core
 ```
 
-## Auth
+| Class | Slot | Default model |
+|---|---|---|
+| `ElevenLabsTTSPlugin` | `tts` | `eleven_flash_v2_5` |
+| `ElevenLabsSTTPlugin` | `stt` | `scribe_v2_realtime` |
 
-Pass `api_key` (and `voice_id` for TTS) in plugin config. For local smokes, set `ELEVENLABS_API_KEY`
-in the repo-root `.env` (the live smoke reads `EL_VOICE_ID` for the TTS voice, defaulting to a
-free-accessible premade voice).
+## Use
 
-## Streaming TTS — `ElevenLabsTTSPlugin`
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { ElevenLabsSTTPlugin, ElevenLabsTTSPlugin } from '@kuralle-syrinx/elevenlabs';
 
-```typescript
-import { ElevenLabsTTSPlugin } from "@kuralle-syrinx/elevenlabs";
-import { createNodeWsSocket } from "@kuralle-syrinx/ws/node";
-
-const tts = new ElevenLabsTTSPlugin(createNodeWsSocket);
-await tts.initialize(bus, {
-  api_key: process.env.ELEVENLABS_API_KEY!,
-  voice_id: process.env.ELEVENLABS_VOICE_ID,
-  model_id: "eleven_flash_v2_5",
-  sample_rate: 16000,
+const session = new VoiceAgentSession({
+  plugins: {
+    stt: { api_key: process.env.ELEVENLABS_API_KEY, commit_strategy: 'vad' },
+    tts: { api_key: process.env.ELEVENLABS_API_KEY, voice_id: process.env.ELEVENLABS_VOICE_ID },
+  },
+  endpointingOwner: 'provider_stt',
 });
+session.registerPlugin('stt', new ElevenLabsSTTPlugin());
+session.registerPlugin('tts', new ElevenLabsTTSPlugin());
 ```
 
-Connects to `wss://api.elevenlabs.io/v1/text-to-speech/<voice_id>/multi-stream-input`
-(`multi-stream-input`, concurrent contexts keyed by `context_id`) via the shared `tts-core`
-deep module. Sends the required `InitializeConnectionMulti`-style context-init frame
-(`voice_settings` + optional `generation_config`) before a context's first text. `output_format`
-and `generation_config` are dev-configurable, not pinned. Default voice
-(`EXAVITQu4vr4xnSDxMaL`) is a premade voice accessible to free API accounts — library voices
-(e.g. Rachel) require a paid plan; override with `voice_id`.
+Add a `bridge` plugin to complete the agent. On Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to each constructor.
 
-Usage billing (`usage.recorded{stage:"tts", characters}`) fires on **audio received**, once per
-context — not on `isFinal` (ElevenLabs streams audio with `isFinal:null`, and a rejected
-generation returns an empty final that must not be billed).
+## Text-to-speech options
 
-## Streaming STT — `ElevenLabsSTTPlugin`
+| Key | Default | Meaning |
+|---|---|---|
+| `api_key` | Required | ElevenLabs API key |
+| `voice_id` | An ElevenLabs stock voice | Voice ID |
+| `model_id` | `eleven_flash_v2_5` | Model name |
+| `output_format` | `pcm_<sample_rate>` | Also `ulaw_8000` and `alaw_8000` |
+| `voice_settings` | None | Stability, similarity and style |
+| `language_code` | None | Force a language |
 
-```typescript
-import { ElevenLabsSTTPlugin } from "@kuralle-syrinx/elevenlabs";
-import { createNodeWsSocket } from "@kuralle-syrinx/ws/node";
+The plugin always requests `sync_alignment=true` and emits `tts.word_timestamps`. Syrinx uses them to know which words the caller heard before an interruption.
 
-const stt = new ElevenLabsSTTPlugin(createNodeWsSocket);
-await stt.initialize(bus, {
-  api_key: process.env.ELEVENLABS_API_KEY!,
-  sample_rate: 16000,
-});
-```
+## Speech-to-text options
 
-Connects to `wss://api.elevenlabs.io/v1/speech-to-text/realtime` (Scribe v2 Realtime, model
-`scribe_v2_realtime` by default) via the shared `@kuralle-syrinx/stt-core` session. Provider
-`partial_transcript` → `stt.interim`, `committed_transcript` → `stt.result` (`speechFinal: true`).
-Usage billing (`usage.recorded{stage:"stt", audioSeconds}`) fires at the final-transcript funnel
-with delta-billing. Owns endpointing (`endpointingCapability.owner: "provider_stt"`).
+| Key | Default | Meaning |
+|---|---|---|
+| `api_key` | Required | ElevenLabs API key |
+| `model` | `scribe_v2_realtime` | Model name |
+| `language` | Detected | Language code |
+| `audio_format` | `pcm_16000` | Also `ulaw_8000`. A-law is refused |
+| `commit_strategy` | `manual` | `manual` or `vad` |
 
-## Pricing
+With `manual`, register a VAD plugin so that Syrinx knows when to commit. With `vad`, ElevenLabs decides.
 
-Cited in `@kuralle-syrinx/core`'s `DEFAULT_PRICE_CATALOG`: Scribe v2 STT $0.39/hr;
-Flash/Turbo TTS $50/1M characters, Multilingual TTS $100/1M characters.
+## Subpaths
 
-## Status
+`@kuralle-syrinx/elevenlabs/stt` and `@kuralle-syrinx/elevenlabs/tts` export each side separately.
 
-Live-verified end-to-end (TTS audio + usage, STT transcript + usage).
+## Documentation
 
-## Live check
+- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
+- [Speech-to-text](https://syrinx.asyncdot.com/providers/stt/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/elevenlabs)
 
-Export an agent that uses this plugin and run `syrinx turn --in fixture.wav --agent ./agent.ts`.
-It needs `ELEVENLABS_API_KEY`.
+## License
 
+MIT

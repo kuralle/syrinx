@@ -1,104 +1,142 @@
 ---
 title: Testing an agent
-description: Three levels of test for a voice agent — provider-free unit tests, deterministic fixture turns, and simulated conversations scored by a judge.
+description: Test a Syrinx voice agent with scripted plugins, the media evaluation harness, recorded turns and live providers.
 ---
 
-Voice agents fail in ways a green unit suite happily reports as healthy: a turn that never closes, a barge-in that doesn't cut audio, a stage that silently stops billing. The gap is real enough that it has bitten this codebase — a usage meter passed its unit test on the default endpointing path and emitted nothing on the flagship one, because the test chose the config the bug wasn't in.
+Test at four levels. Start with the cheapest that can catch the fault.
 
-So test at three levels, and be honest about what each one can and cannot prove.
+| Level | Needs keys | Catches |
+|---|---|---|
+| Packet tests | No | Faults in your own plugins and handlers |
+| Media evaluation | No | Faults caused by packet loss, jitter and provider failure |
+| Recorded turns | Yes | Wrong transcripts, tool calls and replies |
+| Live calls | Yes | Echo, timing and how it feels |
 
-## Level 1 — Provider-free unit tests
+## Test a plugin with packets
 
-:::caution[Internal tooling — it cannot judge your agent]
-`@kuralle-syrinx/test` is the scripted fake set Syrinx uses on **its own** unit
-tests. It is published because the workspace depends on it across package
-boundaries, not as a supported way to test an agent you are building.
+`@kuralle-syrinx/core/testing` has two helpers. `pushPacket` sends a packet and `collectPackets` gathers what comes out.
 
-The fakes prove wiring: a turn advances, an interruption is handled, an error does
-not kill the session. They cannot tell you whether your agent understood the caller,
-because the transcript is one *you* wrote — a suite of these passes happily while
-the agent is unusable. **Level 2 is the one that actually checks your agent.**
-:::
+```ts
+import { PipelineBusImpl } from '@kuralle-syrinx/core';
+import { collectPackets, pushPacket } from '@kuralle-syrinx/core/testing';
 
-`FakeSTT`, `FakeTTS`, `FakeVAD` and `FakeBridge` each take their script through the
-session's `plugins` config and emit it in order, so a whole turn runs with no network
-and no keys:
+const bus = new PipelineBusImpl();
+const results = collectPackets(bus, 'stt.result');
 
+const running = bus.start();
+pushPacket(bus, 'stt.result', 'turn-1', { text: 'hello', confidence: 0.98 });
+await new Promise((resolve) => setTimeout(resolve, 10));
+bus.stop();
+await running;
+
+console.log(results[0]?.text);
+```
+
+This prints `hello`.
+
+## Run a whole turn with scripted plugins
+
+`@kuralle-syrinx/test` has `FakeSTT`, `FakeBridge`, `FakeTTS` and `FakeVAD`. You write the script, so a passing test proves your wiring. It does not prove that the agent understands people.
 
 ```ts
 import { VoiceAgentSession } from '@kuralle-syrinx/core';
-import { FakeSTT, FakeBridge, FakeTTS } from '@kuralle-syrinx/test';
+import { FakeBridge, FakeSTT, FakeTTS } from '@kuralle-syrinx/test';
 
 const stt = new FakeSTT();
 const session = new VoiceAgentSession({
   plugins: {
     stt: {
       scriptedEvents: [
-        { kind: 'interim', text: 'when is the' },
-        { kind: 'final', text: 'when is the deadline?', confidence: 0.95, ts: Date.now() },
+        { kind: 'final', text: 'When is the deadline?', confidence: 0.95, ts: Date.now() },
       ],
     },
     bridge: {
-      scriptedEvents: [
-        { kind: 'tool_call', id: '1', name: 'lookupDeadline', args: { program: 'cs' } },
-        { kind: 'tool_result', id: '1', result: 'March 1' },
-        { kind: 'text', delta: 'The deadline is March 1.' },
-        { kind: 'done' },
-      ],
+      scriptedEvents: [{ kind: 'text', delta: 'It is March 1.' }, { kind: 'done' }],
     },
-    tts: {},
+    tts: { scriptedAudioBatches: [] },
   },
 });
-
 session.registerPlugin('stt', stt);
 session.registerPlugin('bridge', new FakeBridge());
 session.registerPlugin('tts', new FakeTTS());
-await session.start();
 
-await stt.emitScripted('turn-1'); // drive the scripted transcript
+const reply = new Promise<string>((resolve) => {
+  session.on('agent_text_delta', ({ delta }) => resolve(delta));
+});
+await session.start();
+await stt.emitScripted('turn-1');
+console.log(await reply);
+await session.close();
 ```
 
-`FakeBridge` subscribes to `eos.turn_complete` and replays its script when the turn closes, so tool-call ordering, observers, and barge-in handling are all exercised deterministically. Assert on the packets your code cares about.
+This prints `It is March 1.` In a plain script, end with `process.exit(0)`, because a timer can keep Node.js running after `close()`.
 
-For synthetic audio, core exports the same tone helpers its own suite uses — no fixture files needed:
+## Test the media path
+
+`runMediaPlaneEvaluation` runs a scripted call on a virtual clock. It adds network faults, splits a sentence with a pause, interrupts the agent and breaks a provider.
 
 ```ts
-import { synthesizeTonePcm16, mixPcm16, PRIMARY_SPEAKER_TONE_HZ } from '@kuralle-syrinx/core';
+import { runMediaPlaneEvaluation } from '@kuralle-syrinx/core';
 
-const speech = synthesizeTonePcm16({ frequencyHz: PRIMARY_SPEAKER_TONE_HZ, durationMs: 800 });
-const silence = synthesizeTonePcm16({ frequencyHz: 0, durationMs: 1500, amplitude: 0 });
+const report = await runMediaPlaneEvaluation({
+  lossRate: 0.05,
+  burstLossProbability: 0.3,
+  minJitterMs: 5,
+  maxJitterMs: 60,
+  seed: 42,
+});
+
+if (!report.turnCompletionHeldAndMerged) throw new Error('The split sentence was answered twice');
+if (report.failoverRecoveredTurns < 2) throw new Error('Failover lost a turn');
 ```
 
-**What this level proves:** your wiring, your tools, your observers, your barge-in handling. **What it cannot prove:** that a real provider behaves the way your fake does. Keep the fake honest — when a provider surprises you, encode the surprise here.
+| Field | Meaning |
+|---|---|
+| `framesDelivered`, `framesDropped`, `framesReordered` | What the simulated network did |
+| `maxJitterMs` | Largest delay applied |
+| `monotonicSequenceValid` | Audio was played in order |
+| `turnCompletionHeldAndMerged` | A sentence split by a pause became one turn |
+| `bargeInHeardText` | Words the caller heard before interrupting |
+| `bargeInHeardPrefixPrecision` | How exact that is |
+| `bargeInPlayedOutMs` | Audio played before the interruption |
+| `failoverRecoveredTurns` | Turns saved by failover |
+| `simulatedV2vMs` | Voice-to-voice time on the virtual clock |
+| `transcripts` | What was recognised |
+| `providerErrors` | Errors that reached the session |
 
-## Level 2 — A deterministic turn against real providers
+The same `seed` gives the same report, so you can run it in CI. `simulatedV2vMs` does not predict real latency.
 
-One fixture WAV in, one full turn out, with per-stage timings. This is the level that catches "it works, but only on the config I happened to test."
+## Test real speech with the CLI
 
-The pattern is [`hello-voice-agent.ts`](https://github.com/kuralle/syrinx/blob/main/examples/02-hello-voice-headless/src/hello-voice-agent.ts) — push 20 ms frames, feed trailing silence, wait for `tts.end`, assert on the transcript and reply. See [Run it locally](/getting-started/run-it-locally/) for running it.
+The `syrinx` command sends a WAV file through your agent and prints the result. `--agent` takes a file and the name of the function that creates your session:
 
-Two rules make this level trustworthy:
+```bash
+npx @kuralle-syrinx/cli turn --in fixtures/deadline.wav --agent ./agent.ts#createAgent --json
+```
 
-- **Run it on the config you ship.** If production uses `endpointingOwner: 'smart_turn'`, a test on `provider_stt` is testing a different machine. Sweep both if you support both.
-- **Assert on the packets, not just the text.** A turn that produced a reply but never emitted `usage.recorded`, or never emitted `tts.end`, is broken in a way a transcript assertion will not see.
+| Exit code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Internal error |
+| `2` | Wrong usage |
+| `3` | Missing configuration |
+| `4` | Provider failure |
+| `5` | An assertion failed |
 
-Because it calls real providers, this level costs money and is not hermetic. Run it on a schedule and before releases, not on every commit.
+Use real recordings with pauses, accents and noise. Clean synthetic speech hides end-of-turn mistakes.
 
-## Level 3 — A simulated conversation, scored
+## What to check in a live call
 
-A single turn cannot tell you whether the agent interrupts people, answers with a filler and never returns, or takes over while the caller is mid-sentence. For that you need a second party.
+1. Speak a normal question. The reply must match it.
+2. Pause in the middle of a sentence. The agent must wait.
+3. Interrupt a long reply. The agent must stop quickly.
+4. Ask what it just said. It must not claim words that you did not hear.
+5. Stay silent. The agent must not answer itself.
 
-Build that second party from the pieces above: an LLM plays a caller with a semantic goal and speaks its turns through TTS, and your harness waits for the agent's real response rather than a fixed timeout. Record both sides, then score the transcript.
+Repeat each check several times. Turn-taking faults are often intermittent.
 
-Score turn-taking fluency, instruction-following, whether each reply addressed the goal, and takeover rate. Raw latency lies here: an agent that answers in 75 ms by cutting the caller off looks fastest and is worst.
+## Related pages
 
-To stress the media path without providers, `runMediaPlaneEvaluation` in `@kuralle-syrinx/core` replays a scripted call under seeded packet loss and jitter.
-
-## What to do when a level disagrees with the one below it
-
-Trust the higher level and fix the lower one. A green unit test under a failing live turn means the unit test encodes an assumption the provider does not share — that is a defect in the test, not noise. Add the discriminating case at level 1 so the regression is cheap to catch next time, then fix the code.
-
-## Next
-
-- [Run it locally](/getting-started/run-it-locally/) — the loop these tests are built on.
-- [Observability](/reference/observability/) — the counters and events worth asserting.
+- [Observability](/reference/observability/)
+- [Recording a call](/reference/recording/)
+- [Run it locally](/getting-started/run-it-locally/)

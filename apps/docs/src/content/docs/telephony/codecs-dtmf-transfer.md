@@ -1,67 +1,147 @@
 ---
-title: Codecs, DTMF & transfer
-description: Wideband codecs, sending touch-tones, and transferring a call.
+title: Codecs, DTMF and transfer
+description: Telephone codecs, μ-law and A-law passthrough, touch-tone digits and call transfer in Syrinx.
 ---
 
-Beyond streaming audio, a phone agent often needs to navigate an IVR, key in digits, or hand the caller off. Syrinx exposes these as bus packets that map to each carrier's control API.
+## Supported codecs
 
-## Codecs
+| Codec | Rate | Twilio | Telnyx | SmartPBX |
+|---|---|---|---|---|
+| μ-law (PCMU) | 8000 Hz | Yes | Yes | Yes |
+| A-law (PCMA) | 8000 Hz | No | Yes | No |
+| G.722 | 16000 Hz | No | Yes | No |
+| L16 | 16000 Hz | No | Yes | No |
+| PCM16 | 24000 Hz | No | No | Yes |
+| Opus | 48000 Hz | No | No | Yes |
 
-Syrinx transcodes narrowband and wideband telephony codecs to and from your pipeline's PCM16:
+Codecs and resampling run in WebAssembly from `@kuralle-syrinx/media-wasm`. The same binary runs on Node.js and Workers.
 
-| Codec | Rate | Carrier |
-|---|---|---|
-| μ-law (PCMU) | 8 kHz | Twilio, Telnyx, SmartPBX |
-| A-law (PCMA) | 8 kHz | Telnyx |
-| G.722 | 16 kHz | Telnyx |
-| L16 | 16 kHz | Telnyx |
+## Audio passthrough
 
-G.722 is the one worth reaching for: it's wideband, so your STT sees the full speech band instead of the narrowband μ-law cut. Syrinx keeps it at 16 kHz all the way to the transcriber. The codecs are pure and run identically on Node and the Cloudflare Workers edge.
+Normally Syrinx decodes phone audio to PCM16 for your pipeline and encodes the reply. If the provider accepts the carrier's format, Syrinx skips both conversions. This is native `mulaw@8000` or `alaw@8000` passthrough.
 
-:::caution[Preview]
-The A-law and G.722 codecs are implemented and unit-tested, but codec negotiation on a live carrier trunk is not yet certified. G.722 is spec-implemented and round-trip tested.
-:::
+Syrinx decides each direction separately when the call starts. It needs an exact match of encoding, rate and channel count.
 
-## Sending DTMF
+### Turn it on
 
-Send touch-tones — to navigate an IVR you called into, for example — with a `dtmf.send` packet. Digits are `0-9`, `*`, `#`, plus pause markers `w` (0.5 s) and `W` (1 s):
-
-```ts
-import { Route, dtmfSend } from '@kuralle-syrinx/core';
-
-bus.push(Route.Main, dtmfSend(contextId, Date.now(), '1w234#'));
-```
-
-:::note
-`bus` is your session's packet bus (`session.bus`), and `contextId` is the active turn (`session.currentContextId`). The same two apply to the `call.transfer` example below.
-:::
-
-Syrinx builds the carrier command for you — Twilio's `<Play digits>` (or the Calls API `sendDigits`), or Telnyx Call Control `send_dtmf`. Inbound DTMF arrives as `dtmf.received`.
-
-## Transferring a call
-
-Hand the caller off with a `call.transfer` packet:
+Configure your providers for the carrier's format. This example uses μ-law with Deepgram and Cartesia:
 
 ```ts
-import { Route, callTransfer } from '@kuralle-syrinx/core';
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
+import { CartesiaTTSPlugin } from '@kuralle-syrinx/cartesia';
 
-bus.push(Route.Main, callTransfer(
-  contextId,
-  Date.now(),
-  'warm',
-  '+15551234567',
-  'Caller wants a refund on order 4821; verified identity.',
-));
+const session = new VoiceAgentSession({
+  plugins: {
+    stt: { api_key: process.env.DEEPGRAM_API_KEY, encoding: 'mulaw', sample_rate: 8000 },
+    bridge: {},
+    tts: {
+      api_key: process.env.CARTESIA_API_KEY,
+      output_encoding: 'pcm_mulaw',
+      sample_rate: 8000,
+    },
+  },
+  endpointingOwner: 'provider_stt',
+});
+session.registerPlugin('stt', new DeepgramSTTPlugin());
+session.registerPlugin('tts', new CartesiaTTSPlugin());
 ```
 
-| Mode | Behavior |
+Add your `bridge` plugin as usual. For A-law, use `encoding: 'alaw'` and `output_encoding: 'pcm_alaw'`.
+
+### What turns it off
+
+| Direction | Turned off by |
 |---|---|
-| `warm` | Announce the caller (with the optional `summary`, generated from the conversation) before connecting |
-| `cold` | Connect immediately |
-| `sip_refer` | SIP REFER |
+| Both | `mediaPassthrough: false`, or an interaction policy that reads audio |
+| Caller to agent | Silero VAD, an audio-based end-of-turn plugin, a recorder, `primarySpeakerBargeInEnabled`, or an inbound processor that needs PCM16 |
+| Agent to caller | Background audio, a recorder, or an outbound processor that needs PCM16 |
 
-Syrinx prefers a carrier Call Control transfer over SIP REFER where answer rates matter (REFER can lower STIR/SHAKEN attestation).
+If something turns off the caller direction, STT receives PCM16. Configure STT for PCM16 in those sessions. In the agent direction Syrinx decodes μ-law and A-law itself, so any TTS setting works.
 
-:::caution[Preview]
-DTMF-send and call transfer build the correct carrier command payloads and are unit-tested, but sending to a live IVR and bridging a live transfer are not yet certified against a real carrier.
-:::
+## Receive touch-tones
+
+Digits that the caller presses arrive as `dtmf.received` packets:
+
+```ts
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function onDigits(session: VoiceAgentSession, handle: (digit: string) => void): void {
+  session.bus.on('dtmf.received', ({ digit }) => handle(digit));
+}
+```
+
+## Send touch-tones
+
+Push a `dtmf.send` packet, for example to get through another company's phone menu:
+
+```ts
+import { Route, dtmfSend, type VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function pressDigits(session: VoiceAgentSession, digits: string): void {
+  session.bus.push(Route.Main, dtmfSend(session.currentContextId, Date.now(), digits));
+}
+```
+
+Digits can be `0`–`9`, `*` and `#`. Use `w` for a half-second pause and `W` for a one-second pause.
+
+## Transfer a call
+
+Push a `call.transfer` packet:
+
+```ts
+import { Route, callTransfer, type VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function transferToBilling(session: VoiceAgentSession): void {
+  session.bus.push(Route.Main, callTransfer(
+    session.currentContextId,
+    Date.now(),
+    'warm',
+    '+15551234567',
+    'Caller wants a refund on order 4821. Identity checked.',
+  ));
+}
+```
+
+| Mode | Use it for |
+|---|---|
+| `warm` | Transfer with a summary of the call |
+| `cold` | Transfer with no summary |
+| `sip_refer` | Transfer to a SIP address |
+
+If you leave out the summary on a warm transfer, Syrinx calls the server's `warmTransferSummarizer`, if you set one.
+
+Syrinx does not read the summary aloud to the person who answers. Telnyx returns it to your webhook in `client_state`. Twilio has no such field. To announce a caller on Twilio, set `transferRedirectUrl` on the server and return your own TwiML from that address.
+
+## Give Syrinx carrier credentials
+
+DTMF and transfer use the carrier's REST API, so they need credentials:
+
+| Carrier | Server option |
+|---|---|
+| Twilio | `restCredentials: { accountSid, authToken }` |
+| Telnyx | `callControlCredentials: { apiKey }` |
+
+Only the Node.js servers accept these options. `withVoice` on Workers does not expose them. There, listen for the packets and call the carrier's API yourself.
+
+## Check that a command was sent
+
+Each command publishes `metric.conversation` packets. The names start with `carrier.dtmf_send` or `carrier.transfer`:
+
+| Suffix | Meaning |
+|---|---|
+| `.built` | The request was prepared |
+| `.dispatched` | The carrier answered. The value is the HTTP status |
+| `.no_credentials` | Nothing was sent, because credentials are missing |
+| `.missing_call_handle` | Nothing was sent, because the call ID is unknown |
+| `.error` | The request failed |
+
+A `.dispatched` value outside 200–299 means that the carrier refused the request.
+
+DTMF sending and transfer are unit-tested against the carriers' documented request formats. They are not yet certified on live calls.
+
+## Related pages
+
+- [Twilio](/telephony/twilio/)
+- [Telnyx](/telephony/telnyx/)
+- [Packets](/reference/packets/)

@@ -1,84 +1,254 @@
 ---
 title: Deploy on Cloudflare Workers
-description: Run Syrinx as a hibernatable Durable Object per conversation, with browser and telephony transports.
+description: SOP for deploying Syrinx 6.0.0 to Cloudflare Workers with US-East Durable Object placement and live verification.
 ---
 
-Cloudflare Workers is a first-party runtime for Syrinx, not an afterthought — the same engine that runs on Node runs on the edge via `@kuralle-syrinx/cf-agents`' `withVoice(Agent)`. Each conversation is one hibernatable Durable Object; provider sockets dial out through the Workers fetch-upgrade path.
+## Purpose and scope
 
-## Add `withVoice` to an Agent
+Use this procedure to deploy a Syrinx voice agent to Cloudflare Workers and check that it works. Each conversation runs in its own Durable Object.
+
+It covers the reference Workers in `packages/server-workers` of the Syrinx repository. To add voice to your own Worker, see [Add voice to your own Worker](#add-voice-to-your-own-worker).
+
+| Worker | Config file | Pipeline |
+|---|---|---|
+| Cascade and phone | `wrangler.jsonc` | Deepgram STT, Kuralle agent on OpenAI, Deepgram TTS |
+| Realtime (OpenAI) | `wrangler.realtime.jsonc` | OpenAI Realtime front, Kuralle agent behind it |
+| Realtime (Gemini) | `wrangler.realtime-gemini.jsonc` | Gemini Live front, Kuralle agent behind it |
+
+## Prerequisites
+
+- A Cloudflare account. The Workers Paid plan is recommended for production.
+- Permission to deploy Workers, create R2 buckets and create Vectorize indexes.
+- Node.js 22, pnpm 11 and a clone of `https://github.com/kuralle/syrinx`, with `pnpm install` done.
+- `DEEPGRAM_API_KEY` and `OPENAI_API_KEY`. The Gemini Worker also needs `GEMINI_API_KEY`.
+
+The Workers accept any connection by default, and each connection spends provider credit. Plan your access control before you share the address.
+
+## Steps
+
+Run every command from the repository root.
+
+1. Sign in to Cloudflare.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers exec wrangler login
+   ```
+
+2. Create the recordings bucket.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers exec wrangler r2 bucket create syrinx-voice-recordings
+   ```
+
+3. Create the knowledge index that the reference agent searches.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers exec wrangler vectorize create kuralle-university-kb --dimensions=1536 --metric=cosine
+   ```
+
+   The Worker starts with an empty index, but the agent has no facts to use. `apps/kuralle-edge-vectorize` has the Worker that fills it.
+
+4. Confirm the placement settings. `wrangler.jsonc` must contain:
+
+   ```json
+   "placement": { "mode": "smart" }
+   ```
+
+   `packages/server-workers/src/placement.ts` must set `LOCATION_HINT` to `enam`.
+
+5. Check the bundle.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers run verify:edge-bundle
+   ```
+
+6. Deploy the cascade Worker.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers exec wrangler deploy
+   ```
+
+7. Add the Deepgram key.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers exec wrangler secret put DEEPGRAM_API_KEY
+   ```
+
+8. Add the OpenAI key.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers exec wrangler secret put OPENAI_API_KEY
+   ```
+
+9. Optional: deploy the realtime Worker.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers run deploy:realtime
+   ```
+
+10. Optional: add its key. Secrets belong to one Worker, so the realtime Worker needs its own.
+
+    ```bash
+    pnpm --filter @kuralle-syrinx/server-workers exec wrangler secret put OPENAI_API_KEY -c wrangler.realtime.jsonc
+    ```
+
+### How US-East placement works
+
+The voice session makes many calls to provider APIs. Running it near those APIs shortens each call. Two settings help:
+
+- **`locationHint: "enam"`** asks Cloudflare to create each Durable Object in eastern North America. The Worker passes it on every `get()`. The session runs here, so this setting matters most.
+- **Smart Placement** lets Cloudflare move the Worker that routes requests. Cloudflare can take 15 minutes or more to analyse traffic before it acts.
+
+The hint is a request, not a guarantee. It applies only when an object is first created. To serve callers elsewhere, change `LOCATION_HINT` to another [Durable Object location](https://developers.cloudflare.com/durable-objects/reference/data-location/).
+
+## Verification checks
+
+Replace `<worker>` with your Worker's host name.
+
+1. Check health.
+
+   ```bash
+   curl -i https://<worker>/health
+   ```
+
+   Expect status `200`, the body `ok` and these headers:
+
+   ```text
+   x-syrinx-colo: <three-letter code>
+   x-syrinx-location-hint: enam
+   x-syrinx-version: 6.0.0
+   ```
+
+   `x-syrinx-colo` shows where your request entered Cloudflare, not where the session runs. `x-syrinx-location-hint` shows the configured hint, not the actual location.
+
+2. Hold a conversation. Open the address below, click **Connect** and speak.
+
+   ```text
+   https://syrinx-studio.mithushancj.workers.dev/?ws=wss://<worker>/ws
+   ```
+
+   Expect your words in the transcript and a spoken reply.
+
+3. Check the recording. Use the session ID shown in Studio.
+
+   ```bash
+   curl "https://<worker>/recordings?sessionId=<id>"
+   ```
+
+   After the call ends, expect a JSON list with `user.wav`, `assistant.wav`, `conversation.wav` and `manifest.json`.
+
+4. Check the phone webhook.
+
+   ```bash
+   curl -X POST "https://<worker>/incoming-call?CallSid=test"
+   ```
+
+   Expect TwiML that contains `<Stream url="wss://<worker>/twilio?sessionId=test" />`.
+
+### Reference measurements
+
+These come from the reference deployment on 2026-12-25, with a client in Sri Lanka. About 0.3 seconds of each figure is network round trip to the Durable Object. The samples are small, so treat them as a guide.
+
+| Measurement | Median |
+|---|---|
+| Cascade: end of speech to first audio | 3.3 s |
+| Realtime: end of speech to first audio | 1.5 s |
+| Interruption: request to audio cleared | 271 ms |
+
+## Troubleshooting and recovery
+
+| Symptom | Cause | Action |
+|---|---|---|
+| Deploy fails on the R2 or Vectorize binding | The bucket or index does not exist | Repeat steps 2 and 3, or change the names in `wrangler.jsonc` |
+| `/health` works but a session ends at once | A secret is missing | Run `wrangler secret list` in `packages/server-workers`, then repeat steps 7 and 8 |
+| Error `DEEPGRAM_API_KEY is required to start a live voice session` | The secret is missing or empty | Repeat step 7 |
+| `/recordings` returns 404 | No `RECORDINGS` binding, or no `sessionId` | Check the binding and the query |
+| The first reply is slow | A cold start | Try a second turn before you investigate |
+| `x-syrinx-version` shows an old version | The new version is not live, or the constant was not updated | Deploy again and check `placement.ts` |
+
+To see live errors:
+
+```bash
+pnpm --filter @kuralle-syrinx/server-workers exec wrangler tail
+```
+
+To go back to the previous version:
+
+```bash
+pnpm --filter @kuralle-syrinx/server-workers exec wrangler rollback
+```
+
+A rollback does not undo Durable Object migrations, secrets or stored data.
+
+## Routes of the reference Worker
+
+| Route | Purpose |
+|---|---|
+| `/ws?sessionId=<id>` | Browser voice over `syrinx.audio.v2` |
+| `/twilio?sessionId=<id>` | Twilio Media Streams |
+| `/telnyx?sessionId=<id>` | Telnyx Media Streaming |
+| `/incoming-call` | Returns TwiML that points at `/twilio` |
+| `/telnyx-stream-start` | Returns TeXML, or JSON with `?format=streaming_start` |
+| `/recordings?sessionId=<id>` | Lists recording files |
+| `/health` | Health check |
+
+The realtime Workers have only `/ws` and `/health`.
+
+## Add voice to your own Worker
+
+`withVoice` adds a voice pipeline to a Cloudflare `Agent` class.
+
+```bash
+npm install agents @kuralle-syrinx/cf-agents @kuralle-syrinx/deepgram @kuralle-syrinx/cartesia \
+  @kuralle-syrinx/aisdk @kuralle-syrinx/ws ai @ai-sdk/openai
+```
 
 ```ts
 import { Agent, routeAgentRequest } from 'agents';
 import { withVoice } from '@kuralle-syrinx/cf-agents';
-import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
+import { fromStreamText } from '@kuralle-syrinx/aisdk';
 import { CartesiaTTSPlugin } from '@kuralle-syrinx/cartesia';
+import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
 import { createWorkersSocket } from '@kuralle-syrinx/ws/workers';
+import { createOpenAI } from '@ai-sdk/openai';
 
-export class VoiceConversation extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
+interface Env extends Record<string, unknown> {
+  DEEPGRAM_API_KEY: string;
+  CARTESIA_API_KEY: string;
+  OPENAI_API_KEY: string;
+}
+
+export class VoiceAgent extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
   stt: (env) => ({
     plugin: new DeepgramSTTPlugin(createWorkersSocket),
     config: { api_key: env.DEEPGRAM_API_KEY, model: 'nova-3', sample_rate: 16000 },
   }),
   tts: (env) => ({
     plugin: new CartesiaTTSPlugin(createWorkersSocket),
-    config: { api_key: env.CARTESIA_API_KEY, voice_id: env.CARTESIA_VOICE_ID },
+    config: { api_key: env.CARTESIA_API_KEY, sample_rate: 16000 },
   }),
-  reasoner: (env) => yourReasoner(env),
+  reasoner: (env) => fromStreamText({
+    model: createOpenAI({ apiKey: env.OPENAI_API_KEY })('gpt-4.1-mini'),
+    system: 'You are a helpful voice assistant. Keep your replies short.',
+  }),
 }) {}
 
 export default {
-  fetch: (request: Request, env: Env) =>
-    routeAgentRequest(request, env).then((r) => r ?? new Response('Not found', { status: 404 })),
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const response = await routeAgentRequest(request, env, { locationHint: 'enam' });
+    return response ?? new Response('Not found', { status: 404 });
+  },
 };
 ```
 
-`agents` is a peer dependency — install it alongside `@kuralle-syrinx/cf-agents`. `withVoice` also accepts a `realtime` front instead of `stt`/`tts`; see [Realtime providers](/providers/realtime/).
+In `wrangler.jsonc`, set `"compatibility_flags": ["nodejs_compat"]`, bind the class as a Durable Object, and list it under `new_sqlite_classes` in `migrations`.
 
-:::tip
-A complete, deployable Worker — one cascaded agent and one realtime agent, with `wrangler.jsonc` and bindings — is in [`examples/03-cf-agent-voice`](https://github.com/kuralle/syrinx/tree/main/examples/03-cf-agent-voice) on GitHub.
-:::
+With `routeAgentRequest`, a class bound as `VoiceAgent` answers at `/agents/voice-agent/<name>`. A complete Worker is in [`examples/03-cf-agent-voice`](https://github.com/kuralle/syrinx/tree/main/examples/03-cf-agent-voice).
 
-## Deploy
+Conversation history is stored in the Agent's SQLite database, so it survives eviction. Set `durableHistory: false` to keep it in memory only.
 
-```bash
-npx wrangler deploy
+## Related pages
 
-npx wrangler secret put DEEPGRAM_API_KEY
-npx wrangler secret put OPENAI_API_KEY
-npx wrangler secret put CARTESIA_API_KEY
-```
-
-## One Durable Object per transport
-
-The reference Worker (`packages/server-workers/src/worker.ts`) binds one `withVoice(Agent, {...})` Durable Object per transport:
-
-| Route | Durable Object | Transport |
-|---|---|---|
-| `wss://<worker>/ws` | `VoiceConversation` | Browser / edge client, Syrinx's JSON+envelope protocol |
-| `/twilio` | `TwilioVoiceConversation` | Twilio Media Streams, μ-law 8 kHz |
-| `/telnyx` | `TelnyxVoiceConversation` | Telnyx Media Streaming — see the [Preview] callout below |
-
-:::caution[Preview]
-The Telnyx-on-Workers route is built and unit-tested, but not yet certified against a live carrier or a live Workers deployment. See [Telephony](/telephony/overview/) before routing production call traffic through it.
-:::
-
-## Wire up telephony webhooks
-
-- **Twilio** — point the phone number's "A call comes in" webhook at `POST /incoming-call`. It returns `<Connect><Stream>` TwiML pointed at `/twilio`.
-- **Telnyx** — point a Call Control application at `/telnyx-stream-start`. It builds the TeXML `<Stream>` (or Call Control `streaming_start`) payload for `/telnyx`.
-
-See [Twilio](/telephony/twilio/) and [Telnyx](/telephony/telnyx/) for the full setup.
-
-## Other endpoints
-
-- `GET /health` — liveness check.
-- `GET /recordings?sessionId=<id>` — fetch a per-call stereo `conversation.wav` when a `RECORDINGS` R2 bucket is bound.
-
-## Durable conversation history
-
-By default, conversation history (and a realtime provider's resume handle) persists in the Agent's own SQLite storage and survives Durable Object eviction — a call that gets hibernated mid-conversation picks back up with full context. Set `durableHistory: false` on `withVoice` to opt out.
-
-## Next
-
-- [Telephony](/telephony/overview/) — carriers, codecs, DTMF, and call transfer.
-- [Providers](/providers/overview/) — every provider works unmodified on Workers; each is socket-injectable.
+- [Twilio](/telephony/twilio/) and [Telnyx](/telephony/telnyx/)
+- [Recording a call](/reference/recording/)
+- [Testing an agent](/reference/testing/)

@@ -1,81 +1,118 @@
 ---
 title: How Syrinx works
-description: The packet bus, the session, plugins, and turn-taking — the mental model behind every Syrinx integration.
+description: The design behind Syrinx 6.0.0 — sessions, the media plane, the packet bus, turn detection, interruption and Node/Workers parity.
 ---
 
-Every Syrinx conversation runs inside one `VoiceAgentSession`. Understanding four pieces gets you most of the way to reading (and writing) any pipeline: the **bus**, **plugins**, the **reasoner**, and the **interaction policy**.
+This page explains how Syrinx 6.0.0 is built and why. For step-by-step work, see [Build a voice agent](/guides/building-a-voice-agent/).
 
-## Everything is a packet on a bus
+## One session per conversation
 
-A `VoiceAgentSession` wires your plugins onto a `PipelineBus` — a typed publish/subscribe channel. Audio and text move through the session as packets, not function calls, so a plugin never has to know what produced the packet it's reacting to.
+`VoiceAgentSession`, from `@kuralle-syrinx/core`, runs one conversation. You give it plugins for each stage and it connects them.
 
-A cascade turn looks like this on the bus:
+A plugin implements the `VoicePlugin` interface. It subscribes to the packets it needs and emits the packets the next stage expects. This is why you can replace Deepgram with ElevenLabs without touching the rest of the session.
 
-```
-user.audio_received → stt.audio → [STT] → stt.result / eos.turn_complete
-  → [reasoner] → llm.delta / llm.done
-  → tts.text → [TTS] → tts.audio
-```
+The session itself opens no network connection to the caller. A transport, such as `createVoiceWebSocketServer`, feeds it audio and plays its output.
 
-Cross-cutting packets ride the same bus: `usage.recorded` (billing), `metric.conversation` (observability), `dtmf.received` / `call.transfer` (telephony), `stt.reconfigure` (mid-call biasing). See the full [packet reference](/reference/packets/).
+## Two lanes: media and control
 
-:::tip
-Because everything is a packet, you can observe a session (metrics, logging, a custom dashboard) by subscribing to the bus — you never need to fork or wrap a plugin to see what it's doing.
-:::
+A voice engine moves two very different things. Audio frames arrive every 20 ms and must never wait. Control events are rare and may need slow work, such as a database call. Syrinx keeps them apart.
 
-## Plugins are the only thing that changes
+**`MediaPlane`** is the audio lane, available as `session.media`. It is synchronous. Each frame passes through your processors and then to each sink, in order, in one call. Nothing is awaited, so a slow handler cannot delay audio.
 
-An STT provider, a TTS provider, and a VAD are all a `VoicePlugin` — a small interface that subscribes to the packets it cares about and emits the packets downstream stages expect. Swapping Deepgram for ElevenLabs STT means registering a different plugin; nothing else in your session changes:
+**`PipelineBus`** is the control lane, available as `session.bus`. It carries typed packets such as `stt.result`, `llm.delta` and `interrupt.tts`. It has four routes:
 
-```ts
-import { VoiceAgentSession } from '@kuralle-syrinx/core';
-import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
-import { CartesiaTTSPlugin } from '@kuralle-syrinx/cartesia';
+| Route | Carries |
+|---|---|
+| `Route.Critical` | Interruptions and errors. Always delivered first |
+| `Route.Media` | Audio packets for plugins and observers |
+| `Route.Main` | Transcripts, replies and turn events |
+| `Route.Background` | Metrics, usage and other work that can wait |
 
-const session = new VoiceAgentSession({
-  plugins: {
-    stt: { api_key: DEEPGRAM_API_KEY, model: 'nova-3', sample_rate: 16000 },
-    tts: { api_key: CARTESIA_API_KEY, voice_id: CARTESIA_VOICE_ID },
-  },
-});
-session.registerPlugin('stt', new DeepgramSTTPlugin()); // swap for new ElevenLabsSTTPlugin() — nothing else changes
-session.registerPlugin('tts', new CartesiaTTSPlugin());
+The trade-off is strictness. A `MediaPlane` processor cannot be async, and it must not keep a reference to a frame after it returns, because the buffer is reused.
 
-await session.start(); // registration first, then start — see the Quickstart
+## A cascade turn, step by step
+
+```text
+caller audio → user.audio_received → stt.audio → STT plugin
+  → stt.result → eos.turn_complete → ReasoningBridge
+  → llm.delta → tts.text → TTS plugin
+  → tts.audio → transport → caller
 ```
 
-Underneath, every STT plugin is a thin wire protocol over the shared `stt-core` lifecycle (socket, reconnect, the interim/final funnel, usage billing); every TTS plugin is the same shape over `tts-core`. See [Providers](/providers/overview/) for the full list and their config.
+The stages overlap. The reasoner streams words while the TTS plugin is already speaking the first ones.
 
-## The reasoner drives the conversation
+## Three layers decide when a turn ends
 
-The reasoner is your LLM or agent — a `Reasoner` that takes a turn (the user's finalized text plus prior messages) and streams back `text-delta` / `tool-call` / `tool-result` / `finish` parts. Syrinx ships adapters for the Vercel AI SDK and Mastra, and a `ReasoningBridge` plugin that drives it on the cascade path. See [Build a voice agent](/guides/building-a-voice-agent/).
+Ending a turn too early cuts the caller off. Ending it too late feels slow. No single signal is right every time, so Syrinx combines up to three.
 
-## The interaction policy owns turn-taking
+1. **Voice activity.** `SileroVADPlugin` from `@kuralle-syrinx/silero-vad` detects speech and silence. It runs Silero VAD v5 in pure WebAssembly on Node and Workers.
+2. **A turn decision.** One component owns the end of the turn. You choose it with `endpointingOwner`:
+   - `'provider_stt'`: the STT provider decides. Deepgram Flux does this from meaning, not only silence.
+   - `'smart_turn'`: a turn model decides, such as `PipecatEOSPlugin` from `@kuralle-syrinx/pipecat-smart-turn`.
+   - `'timer'`: another component, such as a realtime model, owns turns.
+3. **A marker from the reasoner.** With turn-completion tagging on, the model starts its reply with a marker. It says whether the caller finished, paused briefly or asked for time. Syrinx removes the marker and holds the reply when the caller is not done.
 
-Deciding *when* the user is done talking — and when a barge-in should interrupt the assistant — is centralized in an `InteractionPolicy`, not scattered across VAD and STT code. Syrinx ships a spectrum of policies so you can pick the right latency/accuracy tradeoff:
+Layers 1 and 3 are optional. Enable layer 3 with the `turnCompletionTagging` option of `ReasoningBridge`. It costs no extra model call, but it depends on the model following an instruction.
 
-| Policy | How it decides | Runs on |
+You can also replace the rules with an `InteractionPolicy`. `VapInteractionPolicy` from `@kuralle-syrinx/vap` predicts turn changes continuously from both speakers' audio.
+
+## Interruption keeps what the caller heard
+
+Synthesis runs faster than speech. When the caller interrupts, the agent may have generated ten seconds of audio and played two. If the history kept all ten, the model would believe it had said things the caller never heard.
+
+`PlayoutLedger` solves this. It records the text sent to TTS, the audio produced, word timestamps when the provider sends them, and the playback position reported by the transport. On interruption it returns the part that was heard, with a precision label:
+
+| Precision | Meaning |
+|---|---|
+| `exact` | Word timestamps cover everything that played |
+| `bounded` | Word timestamps exist but do not cover all played audio |
+| `estimated` | No timestamps. Estimated from speaking rate, cut at a word |
+| `unavailable` | Not enough information |
+
+ElevenLabs and Cartesia send word timestamps, so they can give `exact` results.
+
+## Native duplex: two timelines
+
+In a cascade, one turn follows another. A realtime speech-to-speech model does not work that way. The caller can finish a sentence, and start the next, while the model is still answering the first.
+
+Forcing that into one turn number loses information. `RealtimeBridge` from `@kuralle-syrinx/realtime` therefore tracks two timelines:
+
+- **User timeline:** `user.turn_committed`, identified by a `TurnId`.
+- **Assistant timeline:** `assistant.response_started`, `assistant.response_completed` and `assistant.response_interrupted`, identified by a `ResponseId`.
+
+An `ExchangeId` links a response to the user turn it answers.
+
+## Phone audio without transcoding
+
+Phone networks use μ-law or A-law at 8 kHz. Converting to 16 kHz PCM and back costs CPU time and adds nothing.
+
+At the start of a call, the transport calls `session.negotiateMediaRoute`. If the carrier's format matches what the provider accepts, frames pass through unchanged. Each direction is decided separately.
+
+Syrinx falls back to PCM16 when something needs to read or change the samples. Examples are Silero VAD, a user-audio recorder, background audio and loudness processing. In those sessions, configure STT for PCM16, because Syrinx decodes the caller's audio before STT sees it. TTS output is decoded for you. Set `mediaPassthrough: false` on the session to turn it off.
+
+## The same engine on Node and Workers
+
+Node servers and Cloudflare Workers differ in sockets, timers and storage. Syrinx isolates those three differences and shares everything else.
+
+| Concern | Node.js | Cloudflare Workers |
 |---|---|---|
-| Silence timer | A fixed silence window after the user stops speaking. | Anywhere, including the Workers edge. |
-| Provider endpointing | The STT provider's own end-of-turn signal (Deepgram Flux's semantic EOT). | Anywhere, no local ONNX model required. |
-| Smart Turn | Silero VAD + a semantic-completeness model fused together, so a pause mid-sentence doesn't cut the user off. | Node (local ONNX inference). |
-| Voice Activity Projection | A full-duplex model that predicts turn-shift, hold, and backchannel continuously instead of only at silence. | Node and Workers. |
+| Provider sockets | `createNodeWsSocket` from `@kuralle-syrinx/ws/node` | `createWorkersSocket` from `@kuralle-syrinx/ws/workers` |
+| Caller transport | `createVoiceWebSocketServer` and the carrier servers | `withVoice(Agent, options)` from `@kuralle-syrinx/cf-agents` |
+| Conversation host | A process with many sessions | One Durable Object per conversation |
 
-Whichever policy you choose, it feeds the same `eos.turn_complete` packet to your reasoner and the same barge-in signal to your TTS plugin — the rest of the pipeline doesn't know which one is active.
+Resampling, G.711, G.722, Opus and Silero VAD run from the same `.wasm` files on both. The browser and telephony protocol code is also shared, so a call behaves the same on either host. SmartPBX is the exception: its transport is Node only.
 
-## Built for the voice-to-voice budget
+## Where the time goes
 
-Every layer exists to protect one number: the time between the user finishing a sentence and hearing the assistant's first word back. Two features exist purely to hide latency inside that budget:
+The number that matters is the time from the caller's last word to the agent's first sound. Each cascade turn emits a `turn_latency` event that splits this time into endpointing, model, text aggregation, TTS and queueing. See [Observability](/reference/observability/).
 
-- **Speculative generation** — the reasoner can start on a provider's *eager* end-of-turn signal, before the turn is confirmed, and discard the draft on a false start.
-- **Per-turn latency decomposition** — every turn emits a `turn_latency` event breaking down time-to-first-audio into its STT, LLM, and TTS components, so a regression is diagnosable instead of just "it felt slow."
+Two features trade extra cost for less waiting:
 
-## Two runtimes, one engine
+- **Speculative generation.** With `speculative: true` on `ReasoningBridge`, the model starts on an early end-of-turn signal. Syrinx discards the draft if the caller continues.
+- **Hedging.** `HedgedReasoner` starts a second model when the first is slow, and keeps the first one to answer.
 
-The kernel is socket-free: you inject a `SocketFactory` for your runtime — `createNodeWsSocket` for Node, `createWorkersSocket` for Cloudflare Workers — and the same session, plugins, and reasoner run unmodified on either. On Workers, each conversation lives in one hibernatable Durable Object. See [Deploy on Cloudflare](/guides/deploy-on-cloudflare/).
+## Related pages
 
-## Next
-
-- [Build a voice agent](/guides/building-a-voice-agent/) — wire a pipeline end to end.
-- [Providers](/providers/overview/) — STT, TTS, and realtime adapters.
-- [Architecture reference](/reference/architecture/) — the package map, file by file.
+- [Architecture reference](/reference/architecture/)
+- [Packet reference](/reference/packets/)
+- [Failover and resilience](/guides/failover-and-resilience/)

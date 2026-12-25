@@ -1,11 +1,9 @@
 ---
-title: Browser client SDK
-description: Build your own voice UI on the Syrinx WebSocket protocol — mic capture, playback, the typed message stream, and structured session state.
+title: Browser client
+description: Reference for @kuralle-syrinx/browser-client - microphone capture, playback, reconnection, messages and session views.
 ---
 
-`@kuralle-syrinx/browser-client` is the SDK for talking to a Syrinx agent from a browser. Microphone capture, opus encoding, jitter-buffered playback, reconnect — and the typed stream of everything the agent tells you.
-
-**This is what you build your own voice UI on.** Syrinx Studio is built entirely on it.
+`@kuralle-syrinx/browser-client` connects a web page to a Syrinx agent. It captures the microphone, plays replies and reconnects after a network drop.
 
 ```bash
 npm install @kuralle-syrinx/browser-client
@@ -13,84 +11,144 @@ npm install @kuralle-syrinx/browser-client
 
 ## Connect and talk
 
+Call this from a click handler. Browsers block audio until the user interacts with the page.
+
 ```ts
-import { SyrinxBrowserClient } from '@kuralle-syrinx/browser-client';
+import {
+  SyrinxBrowserClient,
+  createAudioWorkletCapture,
+  openMicrophone,
+} from '@kuralle-syrinx/browser-client';
 
-const client = new SyrinxBrowserClient({
-  url: 'ws://localhost:4173/ws',
-  audioContext: new AudioContext(),
-  jitterBuffer: { targetBufferMs: 100 },
-});
+export async function startCall(url: string) {
+  const context = new AudioContext();
+  await context.resume();
 
-client.on((event) => {
-  if (event.type !== 'message') return;
-  if (event.message.type === 'stt_output') console.log('you said:', event.message.transcript);
-  if (event.message.type === 'agent_chunk') console.log(event.message.text);
-});
+  const client = new SyrinxBrowserClient({ url, audioContext: context });
+  client.on((event) => {
+    if (event.type !== 'message') return;
+    if (event.message.type === 'stt_output') console.log('user:', event.message.transcript);
+    if (event.message.type === 'agent_chunk') console.log('agent:', event.message.text);
+  });
+  client.connect();
 
-await client.connect();
+  const stream = await openMicrophone({ audioMode: 'speech' });
+  const capture = await createAudioWorkletCapture({
+    context,
+    stream,
+    targetSampleRateHz: 16000,
+    onFrame: (frame) => {
+      if (client.connected) client.sendAudioPcm(frame, 16000);
+    },
+    onError: (error) => console.error(error),
+  });
+
+  return () => {
+    capture.stop();
+    for (const track of stream.getTracks()) track.stop();
+    client.close();
+  };
+}
 ```
 
-Send a turn as text instead of speaking — the reasoner and your tools run for real, with no STT or TTS cost:
+The page needs HTTPS, or `localhost`, to use the microphone. Capture runs in an `AudioWorklet`, away from the main thread.
+
+## Client options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `url` | Required | The agent's `ws://` or `wss://` address |
+| `audioContext` | None | Needed to play replies |
+| `audioMode` | `speech` | `music` skips speech processing |
+| `transport` | WebSocket | A `WebRtcClientTransport` for WebRTC |
+| `reconnect` | On | Retry settings, or `false` |
+| `keepaliveIntervalMs` | `10000` | Ping interval, or `false` |
+| `jitterBuffer` | On | `{ targetBufferMs }` |
+| `bargeIn` | On | Local interruption settings, or `false` |
+
+`reconnect` accepts `maxAttempts` (10), `baseDelayMs` (1000), `maxDelayMs` (30000), `minStableMs` (5000) and `maxQuickFailures` (3).
+
+`bargeIn` accepts `minSpeechMs` (280), `thresholdFactor` (3) and `minRms` (0.015). It mutes the reply as soon as the caller speaks, before the server confirms.
+
+## Methods
+
+| Member | Effect |
+|---|---|
+| `connect()` | Opens the connection. Wait for the `open` event |
+| `close()` | Closes it and stops reconnecting |
+| `on(listener)` | Listens for events. Returns a function that unsubscribes |
+| `sendAudioPcm(audio, sampleRateHz)` | Sends microphone audio |
+| `sendText(text)` | Sends a typed message |
+| `sendJson(value)` | Sends a custom message |
+| `connected` | Whether the connection is open |
+| `sessionId` | The session ID, once known |
+
+## Events
+
+Each event has a `type`: `open`, `close`, `error`, `message`, `audio`, `reconnecting`, `reconnected` or `resumed`.
+
+After a short drop the client reconnects and the server resumes the same session. `resumed` confirms it.
+
+## Messages
+
+A `message` event carries one of these in `event.message`:
+
+| `type` | Meaning |
+|---|---|
+| `ready` | The session started. Includes audio settings |
+| `speech_started`, `speech_ended` | The caller started or stopped speaking |
+| `stt_chunk`, `stt_output` | Partial and final transcripts |
+| `turn_change`, `turn_complete` | Turn boundaries |
+| `agent_chunk`, `agent_end` | Reply text |
+| `agent_tool_call`, `agent_tool_result` | Tool use |
+| `tool_call_started`, `tool_call_delayed`, `tool_call_complete`, `tool_call_failed` | Tool progress |
+| `client_message` | Custom data from the reasoner |
+| `agent_interrupted`, `audio_clear` | The reply was cut off |
+| `tts_chunk`, `tts_end` | Reply audio |
+| `metrics` | Timings for the turn |
+| `error` | Something failed |
+
+Ignore types that you do not recognise. A Worker can send others, such as `cf_agent_identity`, and later versions can add more.
+
+## Build a user interface from messages
+
+Four subpaths turn messages into state. They have no dependency on the DOM, so they also run in tests.
+
+| Import path | Main exports |
+|---|---|
+| `@kuralle-syrinx/browser-client/record` | `buildSessionRecord` |
+| `@kuralle-syrinx/browser-client/agent-state` | `deriveAgentState`, `isStalled` |
+| `@kuralle-syrinx/browser-client/turn-timeline` | `buildTurnTimeline` |
+| `@kuralle-syrinx/browser-client/session-metrics` | `buildSessionMetrics` |
 
 ```ts
-client.sendText("What's the deadline?");
-```
-
-## What the agent sends back
-
-`SyrinxStudioMessage` is a discriminated union of about twenty variants: `ready`, `speech_started`/`speech_ended`, `stt_chunk`/`stt_output`, `agent_chunk`/`agent_end`, `agent_tool_call`/`agent_tool_result`, the four `tool_call_*` cue phases, `agent_interrupted` (with a **reason**), `turn_complete`, `tts_chunk`/`tts_end`, `metrics`, and `error`.
-
-:::caution[Ignore what you do not recognise]
-On Cloudflare the agents SDK also emits `cf_agent_identity` and `cf_agent_mcp_servers`, which are **not** in this union — and future versions will add more. Skip unknown types rather than throwing.
-:::
-
-## Structured session state
-
-Folding that stream by hand is tedious and easy to get subtly wrong. `/record` does it for you, and is **dependency-free and DOM-free**, so the same code runs in a browser, in Node, and in CI:
-
-```ts
+import type { SyrinxStudioMessage } from '@kuralle-syrinx/browser-client';
+import { deriveAgentState } from '@kuralle-syrinx/browser-client/agent-state';
 import { buildSessionRecord } from '@kuralle-syrinx/browser-client/record';
-
-const record = buildSessionRecord(messages.map((m, i) => ({ message: m, atMs: i })));
-
-record.turns[0]?.userTranscript;
-record.turns[0]?.agentText;
-record.turns[0]?.interrupted;   // { atMs, reason } when barge-in cut it off
-record.turns[0]?.toolCalls;     // merged across all four cue phases
-```
-
-It is a **pure reducer** — same messages in, same record out — so you can render a UI from a recorded fixture in a test instead of needing a live provider. It is also **bounded** (50 turns, 500 events per turn by default), evicting oldest and reporting `droppedTurns` / `droppedEvents` rather than losing data silently.
-
-:::caution[`timings` is optional — handle its absence]
-It comes from the `metrics` message, which the Node host emits and the **Cloudflare Workers path currently does not**. Render a turn without timings rather than assuming they arrive; showing zeroes would read as a zero-latency turn.
-:::
-
-## Derived views
-
-```ts
-import { deriveAgentState, isStalled } from '@kuralle-syrinx/browser-client/agent-state';
-import { buildTurnTimeline } from '@kuralle-syrinx/browser-client/turn-timeline';
 import { buildSessionMetrics } from '@kuralle-syrinx/browser-client/session-metrics';
+
+export function summarise(messages: { message: SyrinxStudioMessage; atMs: number }[]) {
+  const record = buildSessionRecord(messages);
+  return {
+    state: deriveAgentState(messages).state,
+    turns: record.turns.length,
+    stages: buildSessionMetrics(record.turns).stages,
+  };
+}
 ```
 
-**`agent-state`** derives `idle → listening → endpointing → thinking → speaking → interrupted` — what you render as a listening indicator. This is *conversational* state; [`SessionState`](/reference/packets/) in core is session lifecycle and is a different thing. `isStalled` flags a state held past plausibility, because a thirty-second "thinking" is a hung tool call, not patience.
+`deriveAgentState` returns `idle`, `listening`, `endpointing`, `thinking`, `speaking` or `interrupted`.
 
-**`turn-timeline`** turns `metrics` into a latency waterfall with the slowest segment marked. It flags replies faster than 700ms: **a sub-second reply usually means the endpointer fired while the caller was still speaking**, not that the agent is fast.
+A session record keeps the last 50 turns and 500 events for each turn. `droppedTurns` and `droppedEvents` count what was removed.
 
-**`session-metrics`** gives median / p95 / max per stage. Percentiles are nearest-rank, so every number reported is a measurement that actually occurred rather than an interpolation no turn produced.
+A turn that took less than 700 ms is flagged `suspiciouslyFast`. Such a turn often means that the agent answered before the caller finished.
 
-## Exports
+## Save a turn as audio
 
-| Path | Contents | Node-safe |
-| --- | --- | --- |
-| `.` | client, transport, audio, message types | ✗ needs `AudioContext` |
-| `./record` | `SessionRecord` assembler | ✓ |
-| `./agent-state` | conversational state machine | ✓ |
-| `./turn-timeline` | per-turn latency waterfall | ✓ |
-| `./session-metrics` | session aggregates | ✓ |
+`TurnAudioRecorder` from `@kuralle-syrinx/browser-client/turn-recorder` keeps the caller's recent turns in memory. By default it keeps 10 turns, up to 60 seconds each. `encodeWav` turns samples into a WAV file.
 
-## Next
+## Related pages
 
-- [Run it locally](/getting-started/run-it-locally/) — get an agent up to point this at.
-- [Testing an agent](/reference/testing/) — the record is what your assertions read.
+- [WebRTC transport](/guides/webrtc-transport/)
+- [Quickstart](/getting-started/quickstart/)
+- [Observability](/reference/observability/)

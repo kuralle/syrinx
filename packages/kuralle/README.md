@@ -1,35 +1,64 @@
 # @kuralle-syrinx/kuralle
 
-The Kuralle adapter for the Syrinx [`Reasoner`](../core/README.md#the-reasoner-seam) seam: **`fromKuralleRuntime(runtime, { sessionId }) → Reasoner`**. Drop it into [`ReasoningBridge`](../aisdk/README.md) to drive the voice pipeline with a Kuralle `Runtime` instead of a raw AI SDK backend — no pipeline change.
+Runs a [Kuralle](https://github.com/kuralle) agent runtime inside a [Syrinx](https://github.com/kuralle/syrinx) voice agent. It works on Node.js 22 and Cloudflare Workers.
 
-## Usage
+## Install
 
-```ts
-import { createRuntime, defineAgent } from "@kuralle-agents/core";
-import { ReasoningBridge } from "@kuralle-syrinx/aisdk";
-import { fromKuralleRuntime } from "@kuralle-syrinx/kuralle";
-
-const runtime = createRuntime({ agents: [defineAgent({ id: "support", /* ... */ })], /* ... */ });
-session.registerPlugin("bridge", new ReasoningBridge(fromKuralleRuntime(runtime, { sessionId })));
+```bash
+npm install @kuralle-syrinx/kuralle @kuralle-syrinx/aisdk @kuralle-syrinx/core \
+  @kuralle-agents/core @ai-sdk/openai
 ```
 
-## How it maps
+`@kuralle-agents/core` is a peer dependency. Use version `0.13.0` or later, below `1.0.0`.
 
-`fromKuralleRuntime` calls `runtime.run({ input: turn.userText, sessionId, ... })` and iterates `events` (an `AsyncIterable<KuralleStreamPart>`), mapping each part → `ReasoningPart`. **`turn.messages` is ignored** — Kuralle owns conversation history via `sessionId`.
+## Use
 
-| Kuralle part | → |
+```ts
+import { ReasoningBridge } from '@kuralle-syrinx/aisdk';
+import { fromKuralleRuntime } from '@kuralle-syrinx/kuralle';
+import { createRuntime, defineAgent, MemoryStore } from '@kuralle-agents/core';
+import { createOpenAI } from '@ai-sdk/openai';
+
+const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+const runtime = createRuntime({
+  agents: [defineAgent({
+    id: 'support',
+    model: openai('gpt-4.1-mini'),
+    instructions: 'You are a helpful voice assistant. Keep replies short.',
+  })],
+  defaultAgentId: 'support',
+  sessionStore: new MemoryStore(),
+});
+
+export const createBridge = (sessionId: string): ReasoningBridge =>
+  new ReasoningBridge(fromKuralleRuntime(runtime, { sessionId }));
+```
+
+Create the runtime once per process. Create a bridge for each conversation and register it in the `bridge` slot.
+
+## Options
+
+| Option | Meaning |
 |---|---|
-| `text-delta` (`delta`) | `text-delta` |
-| `tool-call` (`toolCallId`, `toolName`, `args`) | `tool-call` |
-| `tool-result` (`toolCallId`, `toolName`, `result`) | `tool-result` |
-| `paused` / `interactive` | terminal `suspended` |
-| `done` | `finish` (`reason: "stop"`, accumulated text) |
-| `error` (`error`) | terminal `error` |
-| anything else | dropped |
+| `sessionId` | Required. The Kuralle session that holds the history |
+| `userId` | Optional user ID |
+| `agentId` | Optional agent to run instead of the default |
 
-`KuralleRuntimeLike` is the minimal structural type the adapter needs (`run` → `events`) — the concrete `@kuralle-agents/core` `Runtime` satisfies it.
+## How history works
 
-## Gotchas
+Kuralle stores the conversation. The adapter sends only the caller's latest words. When the caller interrupts, the adapter corrects the stored reply so that it holds only the words the caller heard.
 
-- **`@kuralle-agents/core` is a `peerDependency`** — the consumer instantiates and owns the `Runtime`. The adapter only touches `run`/`events`.
-- **History stays Kuralle-owned** via `sessionId`: the bridge passes only `turn.userText` per turn; do not expect Syrinx message history to reach Kuralle.
+## Other exports
+
+`runKuralleTurn`, `awaitKuralleTurn` and `buildKuralleTurnRunOptions` run a single turn outside a voice session. `reconcileSpokenPrefix` and `rewriteLastAssistant` correct stored replies.
+
+## Documentation
+
+- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
+- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/kuralle)
+
+## License
+
+MIT

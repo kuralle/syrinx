@@ -1,45 +1,101 @@
 # @kuralle-syrinx/core
 
-The Syrinx Kernel v2 — the framework-agnostic core of the voice engine: the `PipelineBus`, the `VoicePlugin` contract, the packet vocabulary (`stt.*` / `llm.*` / `tts.*` / `reasoning.*` …), turn-taking, observability, and the latency-hiding/barge-in primitives. STT/TTS/bridge/transport packages plug into this bus.
+The engine of [Syrinx](https://github.com/kuralle/syrinx), an open-source TypeScript toolkit for real-time voice agents. It runs one conversation: it moves audio, decides when turns start and end, and handles interruptions.
 
-This README documents the **`Reasoner` seam** added for the Reasoner-bridge generalization; the rest of the kernel surface is in `src/index.ts`.
+Runs on Node.js 22 and Cloudflare Workers.
 
-## Incremental-Unit ledger (dormant)
+## Install
 
-The IU substrate (`IncrementalUnit`, `InMemoryIuLedger`) models speculative voice work as **hypothesize → ground → discard**: `add` registers a hypothesis, `commit` grounds it (optionally with a heard prefix in chars/ms), and `revoke` discards it. State is monotonic (`hypothesized` → `committed` or `revoked`; terminal ops are idempotent). The ledger is **dormant** in Sprint 0 — no pipeline consumer is wired yet; C2+ will re-express speculative generation, barge-in truncation, and poison-set bookkeeping on this primitive.
-
-## The Reasoner seam
-
-A normalized pull-stream that lets one bridge ([`ReasoningBridge`](../aisdk/README.md)) drive **any** reasoning backend (Vercel AI SDK `ToolLoopAgent`/`streamText`, Mastra `Agent`, …) without changing the pipeline primitive. Defined in `src/reasoner.ts`:
-
-```ts
-export interface Reasoner {
-  // Drive one turn. The returned async-iterable IS the response.
-  // LATENCY INVARIANT: yield every part the instant the backend produces it —
-  // no buffering, no awaiting to completion, no batching.
-  stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart>;
-}
-
-export interface ReasonerTurn {
-  readonly userText: string;                       // finalized transcript (from eos.turn_complete)
-  readonly messages: readonly ReasonerMessage[];   // prior context — the BRIDGE owns history
-  readonly signal: AbortSignal;                    // barge-in / supersede
-  readonly resume?: { readonly runId: string; readonly data: unknown };  // suspend/resume only
-}
-
-export type ReasoningPart =
-  | { type: "text-delta"; text: string }
-  | { type: "tool-call"; toolId: string; toolName: string; args: Record<string, unknown> }
-  | { type: "tool-result"; toolId: string; toolName: string; result: string }
-  | { type: "suspended"; runId: string; toolId?: string; prompt?: string; payload: unknown }  // terminal (HITL)
-  | { type: "error"; cause: Error; recoverable: boolean }                                       // terminal (→ retry)
-  | { type: "finish"; reason: "stop" | "tool" | "length"; text: string };
+```bash
+npm install @kuralle-syrinx/core
 ```
 
-Frameworks become a `Reasoner` via **named adapters** (never auto-wrap / duck-typing):
-- AI SDK → `fromAiSdkAgent` / `fromStreamText` / `fromStreamFactory` (`@kuralle-syrinx/aisdk`)
-- Mastra → `fromMastraAgent` (`@kuralle-syrinx/mastra`)
+You also need provider plugins and a transport. The fastest start is [`create-syrinx-agent`](https://www.npmjs.com/package/create-syrinx-agent).
 
-The bridge (a `VoicePlugin`) consumes the seam and pushes `llm.*` packets; the seam adds at most one microtask + a synchronous object remap per part. History, spoken-prefix barge-in, retry, and turn-superseding all stay in the bridge — the backend is stateless-per-turn.
+## Use
 
-See `docs/rfc-reasoner-bridge.md` for the full design.
+Create a session, register a plugin for each slot, then start it:
+
+```ts
+import { VoiceAgentSession, type VoicePlugin } from '@kuralle-syrinx/core';
+
+export async function run(stt: VoicePlugin, bridge: VoicePlugin, tts: VoicePlugin) {
+  const session = new VoiceAgentSession({
+    plugins: {
+      stt: { api_key: process.env.STT_API_KEY, sample_rate: 16000 },
+      bridge: {},
+      tts: { api_key: process.env.TTS_API_KEY, sample_rate: 16000 },
+    },
+    endpointingOwner: 'provider_stt',
+  });
+  session.registerPlugin('stt', stt);
+  session.registerPlugin('bridge', bridge);
+  session.registerPlugin('tts', tts);
+
+  session.on('user_input_final', (event) => console.log(event));
+  session.on('error', ({ stage, message }) => console.error(stage, message));
+  await session.start();
+  return session;
+}
+```
+
+Syrinx transports call `start()` for you. Call it yourself only when you run a session without a transport.
+
+## Plugin slots
+
+| Slot | Purpose |
+|---|---|
+| `stt` | Speech-to-text |
+| `vad` | Voice activity detection |
+| `eos` | End-of-turn detection |
+| `bridge` | Your LLM or agent |
+| `tts` | Text-to-speech |
+| `realtime` | A speech-to-speech model, in place of the others |
+
+## Main exports
+
+| Export | Purpose |
+|---|---|
+| `VoiceAgentSession` | Runs one conversation |
+| `Reasoner`, `ReasoningPart` | The contract between Syrinx and your agent |
+| `HedgedReasoner`, `RoutingReasoner` | Combine several reasoners |
+| `SttFailoverPool`, `TtsFailoverPool`, `DuplexFailoverPool` | Switch provider during a call |
+| `ProviderCircuitBreaker` | Keep a failing provider out of use |
+| `PlayoutLedger` | Work out which words the caller heard |
+| `MediaPlane`, `AudioProcessor` | Change audio on its way in or out |
+| `PipelineBusImpl`, `Route` | The packet bus |
+| `runMediaPlaneEvaluation` | Test the media path with simulated faults |
+| `MetricsExporter`, `costOf`, `SpendCapGuard` | Metrics, cost and spend limits |
+
+| Subpath | Contents |
+|---|---|
+| `@kuralle-syrinx/core/audio` | Codecs, resampling and WAV helpers |
+| `@kuralle-syrinx/core/testing` | `pushPacket` and `collectPackets` |
+
+## Write a reasoner
+
+```ts
+import type { Reasoner } from '@kuralle-syrinx/core';
+
+export const echo: Reasoner = {
+  async *stream(turn) {
+    const text = `You said: ${turn.userText}`;
+    yield { type: 'text-delta', text };
+    yield { type: 'finish', reason: 'stop', text };
+  },
+};
+```
+
+Run it with `ReasoningBridge` from `@kuralle-syrinx/aisdk`.
+
+## Documentation
+
+- [How Syrinx works](https://syrinx.asyncdot.com/concepts/overview/)
+- [Architecture](https://syrinx.asyncdot.com/reference/architecture/)
+- [Packets](https://syrinx.asyncdot.com/reference/packets/)
+- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/core)
+
+## License
+
+MIT

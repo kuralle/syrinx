@@ -1,70 +1,88 @@
 # Syrinx Studio
 
-Browser voice studio for Syrinx — connect to a local or hosted WebSocket voice backend, stream microphone audio, hear assistant playback, and watch a live transcript.
+Studio is a browser UI for testing a Syrinx voice agent. You speak or type, and it shows the transcript, tool calls, every message and the latency of each turn.
 
-Built with Vite, React 19, TanStack Router, Tailwind, and shadcn/ui. Uses `@kuralle-syrinx/browser-client` (`SyrinxBrowserClient`) over the Syrinx WebSocket protocol (not LiveKit/WebRTC).
+Try the [hosted version](https://syrinx-studio.mithushancj.workers.dev). It is a static page, so it can also connect to an agent on your machine.
 
-## Local development
+## Prerequisites
 
-1. Start the local voice backend:
+- The repository is set up. See [Contributing](../../CONTRIBUTING.md#set-up-the-repository).
+- A running agent. The steps below start the example agent, which needs `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`, `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID` in the root `.env`.
+- A Chromium-based browser and a microphone.
 
-```bash
-pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless dev:server
-```
+## Run Studio locally
 
-Add `--agent <module>#<export>` to drive your own agent instead of the bundled demo.
+Run the commands from the repository root.
 
-This serves the WebSocket endpoint at `ws://127.0.0.1:4173/ws` by default.
+1. Start the example agent.
 
-2. In another terminal, start the studio:
+   ```bash
+   pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless dev:server
+   ```
 
-```bash
-pnpm --filter @kuralle-syrinx/studio dev
-```
+2. In a second terminal, start Studio.
 
-3. Open the Vite dev URL (typically `http://localhost:5173`), keep **Backend → Local**, and click **Connect**. Allow microphone access when prompted.
+   ```bash
+   pnpm --filter @kuralle-syrinx/studio dev
+   ```
 
-Override the WebSocket URL with a query param:
+3. Open `http://localhost:5173`.
+4. Keep **Backend** set to **Local** and click **Connect**.
+5. Allow the microphone and speak.
+
+**Expected result:** your words appear in the transcript, and you hear a reply.
+
+## Connect to another agent
+
+Put its address in the `ws` parameter:
 
 ```text
 http://localhost:5173/?ws=ws://127.0.0.1:4173/ws
 ```
 
-## Hosted backend
+To use the hosted demo agent, set **Backend** to **Hosted (Cloudflare)**.
 
-Select **Backend → Hosted (Cloudflare)** in the UI, or set a custom URL to:
-
-```text
-wss://syrinx-voice-server-workers.mithushancj.workers.dev/ws
-```
-
-The studio is a static SPA; it connects to the separately deployed voice worker.
+A page served over HTTPS can reach only `wss://` addresses, or `ws://` on your own machine.
 
 ## Scripts
 
-| Script | Purpose |
-|--------|---------|
-| `pnpm --filter @kuralle-syrinx/studio dev` | Vite dev server |
-| `pnpm --filter @kuralle-syrinx/studio build` | Production build to `dist/` |
-| `pnpm --filter @kuralle-syrinx/studio preview` | Preview production build |
-| `pnpm --filter @kuralle-syrinx/studio deploy` | Build + deploy static assets to Cloudflare (`syrinx-studio` worker) |
-| `pnpm --filter @kuralle-syrinx/studio hosted-test` | End-to-end hosted WS smoke (streams university fixture, asserts transcript) |
-| `pnpm --filter @kuralle-syrinx/studio test` | Unit/component tests |
+| Command | Purpose |
+|---|---|
+| `pnpm --filter @kuralle-syrinx/studio dev` | Development server on port 5173 |
+| `pnpm --filter @kuralle-syrinx/studio build` | Production build in `dist` |
+| `pnpm --filter @kuralle-syrinx/studio preview` | Serve the production build |
+| `pnpm --filter @kuralle-syrinx/studio test` | Unit and component tests |
+| `pnpm --filter @kuralle-syrinx/studio test:e2e` | Browser test with a recorded microphone |
+| `pnpm --filter @kuralle-syrinx/studio hosted-test` | Send a recorded question to the hosted agent |
+| `pnpm --filter @kuralle-syrinx/studio run deploy` | Build and deploy to Cloudflare |
+
+`test:e2e` and `hosted-test` call live providers and cost money. [Studio browser verification](./BROWSER-TEST.md) gives the full procedure.
 
 ## Deploy
 
-```bash
-pnpm --filter @kuralle-syrinx/studio deploy
-```
+1. Sign in to Cloudflare.
 
-Requires Cloudflare credentials (`wrangler login`). The worker serves the SPA from `./dist` with SPA fallback routing.
+   ```bash
+   pnpm --filter @kuralle-syrinx/studio exec wrangler login
+   ```
 
-## Protocol notes
+2. Build and deploy.
 
-- Always-on microphone uplink — server VAD/endpointing owns turn boundaries (no client VAD).
-- User transcript: `stt_chunk` (interim) and `stt_output` (final).
-- Assistant transcript: `agent_chunk` (streaming) finalized on `agent_end`.
-- Assistant audio: binary `syrinx.audio.v2` frames (16-byte header, Opus or PCM16) played through the browser client jitter buffer.
-- Microphone capture: `openMicrophone({ audioMode: "speech" })` and an `AudioWorklet` from the browser client.
+   ```bash
+   pnpm --filter @kuralle-syrinx/studio run deploy
+   ```
 
-The frame layout is in `packages/core/src/audio-envelope.ts`.
+The Worker is named `syrinx-studio` in `wrangler.jsonc`. Studio contains no keys. The agent it connects to holds them.
+
+## Troubleshooting
+
+| Symptom | Cause | Action |
+|---|---|---|
+| Connection refused | No agent at the address | Start the agent, then check the address |
+| Connected, but no transcript | Wrong microphone, or it is muted | Choose another microphone and check its level |
+| A transcript but no reply | The model call failed | Read the `error` message in the event log |
+| The agent interrupts itself | Speakers feed the microphone | Use headphones |
+
+## How it is built
+
+Studio uses Vite, React 19, TanStack Router and Tailwind. All voice code comes from [`@kuralle-syrinx/browser-client`](../../packages/browser-client/README.md), over `syrinx.audio.v2` frames.

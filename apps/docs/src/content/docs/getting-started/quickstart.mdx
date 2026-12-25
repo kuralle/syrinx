@@ -1,116 +1,48 @@
 ---
 title: Quickstart
-description: Install Syrinx from npm, set your provider keys, and build your first voice agent.
+description: Build a voice agent with Syrinx 6.0.0 and talk to it from your browser.
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+In this tutorial you build a voice agent and talk to it from your browser. The agent uses Deepgram for speech-to-text, OpenAI for replies and Cartesia for speech.
 
-Syrinx is published on npm as `@kuralle-syrinx/*`. Install the packages you need, plug in your providers, and you have a voice agent — no repository to clone.
+## Before you start
 
-## Prerequisites
+You need:
 
-- Node 20+
-- A [Deepgram](https://deepgram.com) API key (STT), an OpenAI (or other) LLM key, and a [Cartesia](https://cartesia.ai) API key (TTS) — or swap in any [supported provider](/providers/overview/)
+- Node.js 22 or later
+- A [Deepgram](https://deepgram.com) API key
+- An [OpenAI](https://platform.openai.com) API key
+- A [Cartesia](https://cartesia.ai) API key
 
-## Install
+The agent calls these providers live, so each conversation costs a small amount.
 
-Syrinx supplies the voice runtime and the STT/TTS adapters. The **reasoner** — the thing that decides what to say — is your own agent framework, wired in through a bridge package. Pick one:
-
-<Tabs syncKey="reasoner">
-<TabItem label="Kuralle Agents">
+## Step 1: Create a project
 
 ```bash
+mkdir my-voice-agent
+cd my-voice-agent
+npm init -y
+npm pkg set type=module
 npm install @kuralle-syrinx/core @kuralle-syrinx/deepgram @kuralle-syrinx/cartesia \
-  @kuralle-syrinx/kuralle @kuralle-syrinx/aisdk @kuralle-agents/core @ai-sdk/openai
+  @kuralle-syrinx/aisdk @kuralle-syrinx/server-websocket ai @ai-sdk/openai
+npm install --save-dev tsx
 ```
 
-</TabItem>
-<TabItem label="Vercel AI SDK">
+## Step 2: Add your keys
+
+Create a file named `.env`:
 
 ```bash
-npm install @kuralle-syrinx/core @kuralle-syrinx/deepgram @kuralle-syrinx/cartesia \
-  @kuralle-syrinx/aisdk ai @ai-sdk/openai
+DEEPGRAM_API_KEY=your-deepgram-key
+OPENAI_API_KEY=your-openai-key
+CARTESIA_API_KEY=your-cartesia-key
 ```
 
-</TabItem>
-</Tabs>
+Do not commit this file.
 
-## Set your provider keys
+## Step 3: Write the agent
 
-```bash
-DEEPGRAM_API_KEY=...
-OPENAI_API_KEY=...
-CARTESIA_API_KEY=...
-
-# Optional — Cartesia falls back to a default voice when this is unset.
-CARTESIA_VOICE_ID=...
-```
-
-## Build your first agent
-
-Wire a cascade — Deepgram STT → your reasoner → Cartesia TTS — with Deepgram owning turn detection.
-
-Write it as a **factory**. A session is per-conversation, not per-process, so what you export is a function that builds a fresh one.
-
-<Tabs syncKey="reasoner">
-<TabItem label="Kuralle Agents">
-
-A Kuralle runtime brings agents, tools, flows, skills, and memory. `fromKuralleRuntime` turns one into a Syrinx `Reasoner`:
-
-```ts
-import { randomUUID } from 'node:crypto';
-import { VoiceAgentSession } from '@kuralle-syrinx/core';
-import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
-import { CartesiaTTSPlugin } from '@kuralle-syrinx/cartesia';
-import { ReasoningBridge } from '@kuralle-syrinx/aisdk';
-import { fromKuralleRuntime } from '@kuralle-syrinx/kuralle';
-import { defineAgent, createRuntime, MemoryStore } from '@kuralle-agents/core';
-import { createOpenAI } from '@ai-sdk/openai';
-
-const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
-
-const agent = defineAgent({
-  id: 'assistant',
-  model: openai('gpt-4.1-mini'),
-  instructions: 'You are a helpful voice assistant. Keep your replies short.',
-});
-
-const runtime = createRuntime({
-  agents: [agent],
-  defaultAgentId: 'assistant',
-  sessionStore: new MemoryStore(),
-});
-
-export function createVoiceAgent(): VoiceAgentSession {
-  // One id per conversation: the runtime keys history and memory off it.
-  const sessionId = randomUUID();
-
-  const session = new VoiceAgentSession({
-    plugins: {
-      stt: { api_key: process.env.DEEPGRAM_API_KEY!, model: 'nova-3', sample_rate: 16000, emit_eos_on_final: true },
-      bridge: {},
-      tts: { api_key: process.env.CARTESIA_API_KEY! },
-    },
-    endpointingOwner: 'provider_stt',
-  });
-
-  session.registerPlugin('stt', new DeepgramSTTPlugin());
-  session.registerPlugin('bridge', new ReasoningBridge(
-    fromKuralleRuntime(runtime, { sessionId }),
-  ));
-  session.registerPlugin('tts', new CartesiaTTSPlugin());
-
-  // Return it unstarted — the server below calls start(), once, per connection.
-  return session;
-}
-```
-
-The agent and runtime are built once, at module scope; the session is built per connection. That split matters — the runtime holds your agents, tools, and memory store, and you want one of those, not one per caller.
-
-</TabItem>
-<TabItem label="Vercel AI SDK">
-
-`fromStreamText` turns any AI SDK model into a Syrinx `Reasoner`:
+Create `agent.ts`. It exports a function because every conversation needs its own session.
 
 ```ts
 import { VoiceAgentSession } from '@kuralle-syrinx/core';
@@ -121,12 +53,12 @@ import { createOpenAI } from '@ai-sdk/openai';
 
 const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-export function createVoiceAgent(): VoiceAgentSession {
+export function createAgent(): VoiceAgentSession {
   const session = new VoiceAgentSession({
     plugins: {
-      stt: { api_key: process.env.DEEPGRAM_API_KEY!, model: 'nova-3', sample_rate: 16000, emit_eos_on_final: true },
+      stt: { api_key: process.env.DEEPGRAM_API_KEY, model: 'nova-3', sample_rate: 16000 },
       bridge: {},
-      tts: { api_key: process.env.CARTESIA_API_KEY! },
+      tts: { api_key: process.env.CARTESIA_API_KEY, model_id: 'sonic-3', sample_rate: 16000 },
     },
     endpointingOwner: 'provider_stt',
   });
@@ -138,61 +70,81 @@ export function createVoiceAgent(): VoiceAgentSession {
   })));
   session.registerPlugin('tts', new CartesiaTTSPlugin());
 
-  // Return it unstarted — the server below calls start(), once, per connection.
   return session;
 }
 ```
 
-</TabItem>
-</Tabs>
+Three things happen here:
 
-That's the whole agent: audio in becomes a transcript, the transcript becomes a reply, the reply becomes audio. Only the `bridge` slot changed between those two tabs — the STT and TTS wiring, the turn-taking, and everything downstream are identical. The same seam takes a [Mastra](/providers/overview/) agent, or a realtime speech-to-speech model instead of a cascade.
+- `plugins` holds the configuration for each stage, keyed by slot name.
+- `registerPlugin` puts a plugin in that slot.
+- `endpointingOwner: 'provider_stt'` lets Deepgram decide when you have finished speaking.
 
-Register every plugin before the session starts, and start it exactly once: `start()` runs the plugin init chain that opens the provider sockets, and throws if called twice.
+The function returns a session that has not started. The server starts it.
 
-## Talk to it
+## Step 4: Serve the agent
 
-Serve the agent over the Syrinx WebSocket protocol. `createVoiceWebSocketServer` calls your factory once per connection and starts each session for you:
-
-```bash
-npm install @kuralle-syrinx/server-websocket
-```
+Create `server.ts`:
 
 ```ts
 import { createVoiceWebSocketServer } from '@kuralle-syrinx/server-websocket';
-import { createVoiceAgent } from './my-agent.js';
+import { createAgent } from './agent.js';
 
 await createVoiceWebSocketServer({
+  host: '127.0.0.1',
   port: 4173,
   path: '/ws',
-  createSession: () => createVoiceAgent(),
+  createSession: () => createAgent(),
 });
 
-console.log('agent listening on ws://localhost:4173/ws');
+console.log('Agent listening on ws://localhost:4173/ws');
 ```
 
-That is the whole server. It owns the audio wire — resampling, Opus on the downlink, frame pacing, heartbeats, and reconnect with ordered replay.
+Start it:
 
-Now open **Syrinx Studio** and point it at your machine:
+```bash
+npx tsx --env-file=.env server.ts
+```
 
-[https://syrinx-studio.mithushancj.workers.dev/?ws=ws://localhost:4173/ws](https://syrinx-studio.mithushancj.workers.dev/?ws=ws://localhost:4173/ws)
+You see:
 
-Allow the microphone and start talking. The server owns turn detection, so you speak and stop naturally — there is no push-to-talk — and it yields when you interrupt it mid-sentence. Studio shows the live transcript, per-turn timings, and how each turn resolved.
+```text
+Agent listening on ws://localhost:4173/ws
+```
 
-:::note[Use `localhost`, not `127.0.0.1`]
-A browser applies local-network access checks when a page on a public origin reaches your machine, and the hostname form is the one that connects. If your browser blocks it anyway, serve the Studio UI from your own server instead — [Building a voice agent](/guides/building-a-voice-agent/#serve-the-studio-ui-from-the-same-server) has that version, along with the production options and the `authorize` hook you should set before exposing the port beyond loopback.
-:::
+## Step 5: Talk to it
 
-## Other transports
+1. Open [Syrinx Studio pointed at your machine](https://syrinx-studio.mithushancj.workers.dev/?ws=ws://localhost:4173/ws).
+2. Click **Connect** and allow the microphone.
+3. Say "What can you help me with?" and stop talking.
 
-A session is idle until something pushes audio frames at it. That something is a **transport** — the browser server above is one. Swapping it does not change the agent you just wrote:
+Your words appear in the transcript, and the agent answers out loud. Start talking while it speaks, and it stops.
 
-- **A WAV file** — a full turn with no server and no microphone, which is what you want in tests and CI. See [Run it locally](/getting-started/run-it-locally/).
-- **Telephony** — the same agent answering a [Twilio](/telephony/twilio/) or [Telnyx](/telephony/telnyx/) phone call.
-- **Cloudflare Workers** — the whole pipeline on the edge, one hibernatable Durable Object per call. See [Deploy on Cloudflare](/guides/deploy-on-cloudflare/).
+If the browser blocks a connection from a public page to `localhost`, use the local setup in [Run it locally](/getting-started/run-it-locally/).
 
-## Next
+## What you built
 
-- [Build a voice agent](/guides/building-a-voice-agent/) — tools, realtime, and half-cascade.
-- [Providers](/providers/overview/) — every STT, TTS, and realtime adapter, with config.
-- [How Syrinx works](/concepts/overview/) — the mental model.
+Your voice travels through four stages:
+
+1. The browser sends audio to `createVoiceWebSocketServer`.
+2. `DeepgramSTTPlugin` turns it into text and marks the end of your turn.
+3. `ReasoningBridge` sends the text to the model and streams the reply.
+4. `CartesiaTTSPlugin` speaks the reply, and the server sends it back.
+
+To change a provider, replace one plugin and its configuration. The rest stays the same.
+
+The server accepts any connection. Before you bind it to a public address, pass an `authorize` function to `createVoiceWebSocketServer`.
+
+## Generate a project instead
+
+`create-syrinx-agent` writes the same kind of project for you:
+
+```bash
+npm create syrinx-agent my-agent -- --stt deepgram --reasoner aisdk --tts cartesia
+```
+
+## Next steps
+
+- [Build a voice agent](/guides/building-a-voice-agent/): add tools, a realtime model or your own agent framework.
+- [Providers](/providers/overview/): see every STT, TTS and realtime plugin.
+- [Deploy on Cloudflare](/guides/deploy-on-cloudflare/): run the agent on Cloudflare Workers.

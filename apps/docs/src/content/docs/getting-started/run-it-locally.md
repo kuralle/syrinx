@@ -1,93 +1,128 @@
 ---
 title: Run it locally
-description: Drive a Syrinx agent on your own machine — from a WAV fixture with no server, or from your browser with a real microphone.
+description: SOP for running a Syrinx agent on your machine, from a WAV file or with a real microphone.
 ---
 
-The [Quickstart](/getting-started/quickstart/) agent is complete but idle: `start()` initializes the plugins, and then nothing happens until something pushes audio frames at the session. In production that something is a browser socket or a phone call. On your laptop it can be a WAV file — which is the fastest way to watch a whole turn happen.
+## Purpose and scope
 
-Two local paths, in order of setup cost.
+Use this procedure to run a full voice turn on your own machine from the Syrinx repository. It covers two paths:
 
-:::note[This one needs the repo]
-Everything else in these docs works from `npm install`. The runnable examples live in the Syrinx repository, so this page assumes you have it cloned:
+- **WAV file:** one turn, no microphone and no server.
+- **Browser:** a live conversation with your microphone.
+
+Both paths call live providers and cost money. To start from npm packages instead, follow the [Quickstart](/getting-started/quickstart/).
+
+## Prerequisites
+
+- Node.js 22 and pnpm 11. The repository pins `pnpm@11.4.0`; `corepack enable` selects it.
+- `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`, `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`.
+- For the browser path, a microphone and a Chromium-based browser.
+
+## Set up the repository
+
+1. Clone the repository.
+
+   ```bash
+   git clone https://github.com/kuralle/syrinx.git
+   ```
+
+2. Enter it.
+
+   ```bash
+   cd syrinx
+   ```
+
+3. Install dependencies.
+
+   ```bash
+   pnpm install
+   ```
+
+4. Create a `.env` file at the repository root with the four keys. Git ignores this file.
+
+## Run a turn from a WAV file
+
+1. Run the example agent.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless turn
+   ```
+
+The script feeds a recorded question in 20 ms frames, then 1.5 seconds of silence. The silence matters: turn detection reads the gap after speech.
+
+## Talk to the agent in a browser
+
+1. Build Syrinx Studio, the browser UI.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/studio build
+   ```
+
+2. Start the development server.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless dev:server
+   ```
+
+3. Open `http://127.0.0.1:4173`.
+4. Click **Connect** and allow the microphone.
+5. Speak, then stop. The server decides when your turn ends.
+
+### Use your own agent
+
+Pass `--agent <module>#<export>`. The export must be a function with no arguments that returns a `VoiceAgentSession`.
 
 ```bash
-git clone https://github.com/kuralle/syrinx.git
-cd syrinx && pnpm install
+pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless dev:server --agent /absolute/path/agent.ts#createAgent
 ```
 
-Put your provider keys in a `.env` at the repo root — the examples load it automatically.
-:::
+A relative path resolves from `examples/02-hello-voice-headless`. If the export does not exist, the server stops and lists the exports it found.
 
-## 1. A WAV file — no mic, no server
+### Server settings
 
-The fastest full turn. [`hello-voice-agent.ts`](https://github.com/kuralle/syrinx/blob/main/examples/02-hello-voice-headless/src/hello-voice-agent.ts) is the Quickstart agent verbatim, plus a `main()` that pushes a fixture WAV in 20 ms frames the way a transport would:
+| Variable | Default | Purpose |
+|---|---|---|
+| `SYRINX_DEV_PORT` | `4173` | HTTP and WebSocket port |
+| `SYRINX_DEV_HOST` | `127.0.0.1` | Bind address |
+| `SYRINX_OBS_DIR` | `/tmp/syrinx-obs` | Folder for the per-session turn trace |
 
-```bash
-pnpm -C examples/02-hello-voice-headless exec tsx src/hello-voice-agent.ts
-```
+## Verification checks
 
-```
+The WAV path prints a transcript, a reply and a byte count, and exits with code 0:
+
+```text
 Feeding 3.2s of audio…
 
 You said:   What's the application deadline for the computer science masters?
-Agent said: Please specify the university so I can provide the exact deadline for the computer science master's application.
-Spoken:     172100 bytes of TTS audio
+Agent said: <a short reply>
+Spoken:     <a number above 0> bytes of TTS audio
 ```
 
-That is the entire cascade end to end — Deepgram heard the fixture, the reasoner answered, Cartesia spoke it. Needs `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`, and `CARTESIA_API_KEY`; it names any that are missing and exits.
+The browser path prints:
 
-The two things worth noticing in that file, because they are the two things that trip people up:
-
-- **`await session.start()`** — until it resolves, no plugin is initialized and the bus is not draining, so pushed audio goes nowhere.
-- **The trailing silence.** After the speech frames, the script feeds 1.5 s of silence. Endpointing reads the *gap*, so without it the turn never closes and the agent never answers.
-
-## 2. Your browser and a real microphone
-
-To actually talk to an agent out loud, run the dev server — a local HTTP + WebSocket server that serves the Studio and drives a live session behind it:
-
-```bash
-pnpm -C examples/02-hello-voice-headless dev:server
-```
-
-```
+```text
 Syrinx dev server: http://127.0.0.1:4173
 WebSocket endpoint: ws://127.0.0.1:4173/ws
 Agent: bundled hello-voice-agent
 Turn-taking trace: /tmp/syrinx-obs
 ```
 
-Open <http://127.0.0.1:4173>, allow microphone access, and speak. The server owns turn detection, so you talk and stop naturally — there is no push-to-talk. Barge-in works: start talking while the agent is speaking and it yields.
+While it runs, `curl http://127.0.0.1:4173/healthz` reports which agent is loaded.
 
-### Point it at *your* agent
+## Troubleshooting and recovery
 
-With no arguments it runs the Quickstart agent. Pass `--agent <module>#<export>` to drive the agent you are building — the export is a zero-arg factory returning a session:
+| Symptom | Cause | Action |
+|---|---|---|
+| `Missing env keys: …` | A key is not in the root `.env` | Add the named keys and run again |
+| `(no transcript)` | Deepgram returned no final result | Check `DEEPGRAM_API_KEY`. Input must be mono 16 kHz PCM16 |
+| Transcript but `(no reply)` | The model call failed | Check `OPENAI_API_KEY`. Subscribe to the session `error` event |
+| Reply but no audio | The TTS call failed | Check `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID` |
+| The turn never ends | Too little silence after speech | Feed at least one second of silence |
+| `EADDRINUSE` | Port 4173 is taken | Set `SYRINX_DEV_PORT` to a free port |
 
-```bash
-pnpm -C examples/02-hello-voice-headless dev:server --agent ./src/hello-voice-agent.ts#createHelloVoiceAgent
-```
+To see why a turn ended, read the newest file in `/tmp/syrinx-obs`. It lists speech boundaries, commits, interruptions and errors.
 
-Module paths resolve relative to the example package; use an absolute path for an agent outside it. Omit `#export` for a default export. If the module has no callable export the server refuses to start and lists what it did find — it will not quietly fall back to the demo agent, because then you would be debugging the wrong one.
+## Related pages
 
-`curl localhost:4173/healthz` reports which agent is actually loaded.
-
-The page it serves is [`apps/studio`](https://github.com/kuralle/syrinx/tree/main/apps/studio) — a Vite/React front end built on the [browser client SDK](/reference/browser-client/), the same package you would use to put voice in your own app. Build it once with `pnpm -C apps/studio build` before you start the server.
-
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `SYRINX_DEV_PORT` | `4173` | Port for the server and its `/ws` endpoint |
-| `SYRINX_DEV_HOST` | `127.0.0.1` | Bind address — loopback only unless you change it |
-| `SYRINX_OBS_DIR` | `/tmp/syrinx-obs` | Where per-session turn-taking JSONL is written |
-
-That last one is the useful one when something feels wrong: every session writes a JSONL file of how each turn actually resolved — speech boundaries, commits, barge-in, overlap, errors. It is the cheapest way to see *why* a turn ended when it did.
-
-## When it doesn't work
-
-- **No transcript.** The fixture path prints `(no transcript)` if STT never returned a final. Check `DEEPGRAM_API_KEY`, then that your audio is mono 16 kHz PCM16 — Syrinx does not resample for you on the fixture path.
-- **Transcript but no reply.** The reasoner failed; the session emits a recoverable `llm.error` packet rather than throwing. Subscribe to it while debugging.
-- **Reply but no audio.** A TTS key or voice id problem — `CARTESIA_VOICE_ID` is required alongside the key.
-- **The turn never ends.** Not enough trailing silence, or an endpointing owner that never fires. See [`endpointingOwner`](/guides/building-a-voice-agent/).
-
-## Next
-
-- [Testing an agent](/reference/testing/) — turn this local run into a deterministic check you can put in CI.
-- [Deploy on Cloudflare](/guides/deploy-on-cloudflare/) — the same session on the edge.
+- [Testing an agent](/reference/testing/)
+- [Deploy on Cloudflare](/guides/deploy-on-cloudflare/)

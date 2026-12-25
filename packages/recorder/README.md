@@ -1,106 +1,68 @@
 # @kuralle-syrinx/recorder
 
-Stereo call recorder for [Syrinx](https://github.com/kuralle/syrinx). Writes a
-time-aligned conversation WAV — caller on the left channel, assistant on the right —
-plus per-speaker stems, an event log, and a manifest.
+Records [Syrinx](https://github.com/kuralle/syrinx) calls to disk on Node.js 22: a stereo mix, one file for each speaker, every packet and a manifest.
 
-When someone reports *"it talked over me"* or *"it cut me off"*, this is the artifact
-that settles it. The two channels are positioned on one timeline, so overlap is
-visible rather than remembered.
+On Cloudflare Workers, use `R2EdgeRecorder` from `@kuralle-syrinx/cf-agents/r2-recorder`.
+
+Tell callers that you record them. Many countries require it.
+
+## Install
 
 ```bash
-npm install @kuralle-syrinx/recorder
+npm install @kuralle-syrinx/recorder @kuralle-syrinx/core
 ```
 
-## Attach it
+## Use
+
+Attach the recorder before the session starts:
 
 ```ts
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
 import { attachRecorder } from '@kuralle-syrinx/recorder';
 
-const session = new VoiceAgentSession({ plugins: { /* … */ } });
-const recording = attachRecorder(session, { outputDir: './recordings' });
-
-// … run the conversation …
-
-await session.close();
-console.log(recording.files?.conversationAudioPath);
+export function record(session: VoiceAgentSession, sessionId: string) {
+  return attachRecorder(session, { outputDir: './recordings', sessionId });
+}
 ```
 
-`files` is `null` until the session initializes the plugin and final once it closes.
+After `session.close()`, read the paths from `files` on the result.
 
-## What lands on disk
+## Output
 
-From a real 11-second turn:
+| File | Contents |
+|---|---|
+| `conversation.wav` | Stereo mix. Caller on the left, agent on the right |
+| `user_audio.pcm` | Caller audio, mono PCM16 |
+| `assistant_audio.pcm` | Agent audio, mono PCM16 |
+| `events.jsonl` | One line for each packet |
+| `manifest.json` | Sample rates, sizes and durations |
 
-```
-conversation.wav      2ch 16000Hz 11.04s   caller left, assistant right
-user_audio.pcm        4.72s                caller stem, mono
-assistant_audio.pcm   11.04s               assistant stem, mono
-events.jsonl          993 packets          every bus packet, in order
-manifest.json                              paths, rates, durations, byte counts
-```
+The agent channel follows playback. If the caller interrupted, the recording stops where the caller stopped hearing.
 
-The stems are raw PCM16 at the rate each side actually used — the caller's uplink rate
-and the assistant's synthesis rate can differ, and the conversation WAV resamples to a
-common one so the two line up.
+## Options
 
-## Why the alignment is not just concatenation
+| Option | Default | Meaning |
+|---|---|---|
+| `outputDir` | Required | Folder for the files |
+| `sessionId` | None | Written to the manifest |
+| `eventsFile`, `userAudioFile`, `assistantAudioFile`, `manifestFile`, `conversationFile` | As above | File names |
+| `userSampleRateHz`, `assistantSampleRateHz` | Detected | Force a sample rate |
 
-Assistant audio is re-anchored onto the **playout clock** using
-`tts.playout_progress`, not the moment TTS generated it. Those differ: synthesis
-finishes long before the caller has heard the sentence. Positioning by generation time
-would show the agent replying earlier than it actually spoke, which is precisely the
-thing you are trying to measure when investigating an interruption.
+## Check a recording
 
-When no paced transport is wired — a headless fixture run, for instance — no playout
-signal arrives and generation-arrival positioning is kept instead. The manifest records
-which applied.
+`validateVoiceSessionRecorderManifest(manifest)` returns a list of problems. An empty list means that the recording is complete.
 
-## Configuration
+## Things to know
 
-```ts
-attachRecorder(session, {
-  outputDir: './recordings',
-  sessionId: 'call-1234',        // optional, recorded in the manifest
-  userSampleRateHz: 16000,       // defaults to the negotiated uplink rate
-  assistantSampleRateHz: 24000,  // defaults to the synthesis rate
-});
-```
+- The recorder needs PCM16, so it turns off μ-law and A-law passthrough. Keep STT on PCM16 in sessions that you record.
+- `events.jsonl` contains transcripts. Protect it as you protect the audio.
 
-Filenames (`eventsFile`, `userAudioFile`, `assistantAudioFile`, `manifestFile`,
-`conversationFile`) are all overridable.
+`@kuralle-syrinx/recorder/wav` exports `interleaveStereoPcm16` and `pcm16ToWav`.
 
-## Checking a recording
+## Documentation
 
-`validateVoiceSessionRecorderManifest(manifest)` returns a list of problems — empty when
-the manifest is internally consistent. Useful in CI, where a recording that silently
-wrote zero bytes should fail the build rather than pass as "a file exists".
-
-The `./wav` subpath exports `interleaveStereoPcm16` and `pcm16ToWav` if you want to
-build the stereo mix yourself from the stems.
-
-## Verifying a recording for real
-
-Peak levels and non-silence ratios prove a file is not empty. They cannot catch a
-channel swap, or TTS speaking text the reasoner never produced. Transcribing each
-channel with an **independent** STT can:
-
-```bash
-# split the stereo file, then transcribe each side
-python -c "from faster_whisper import WhisperModel; m=WhisperModel('base')
-print(' '.join(s.text for s in m.transcribe('left.wav')[0]))"
-```
-
-On the recording above, whisper — which never saw the engine's output — returned:
-
-```
-LEFT  (caller)     "What's the application deadline for the computer science masters?"
-RIGHT (assistant)  "Please specify the University for the application deadline."
-```
-
-matching the engine's reported transcript and reply exactly. That is the check worth
-putting in CI: it verifies the caller landed left, the assistant landed right, and the
-voice spoke the words the reasoner actually generated.
+- [Recording a call](https://syrinx.asyncdot.com/reference/recording/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/recorder)
 
 ## License
 

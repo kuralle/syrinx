@@ -1,40 +1,108 @@
 ---
 title: Architecture
-description: Packages, the four-layer transport/lifecycle/provider/runtime model, and the bus.
+description: The packages, layers, routes and media plane of the Syrinx 6.0.0 voice engine, and the rules that hold everywhere.
 ---
 
-## Package map
+This page describes how Syrinx is put together. For the ideas behind it, read [How Syrinx works](/concepts/overview/).
 
+## Layers
+
+```text
+Caller
+  |
+Transport    browser-client, server-websocket, cf-agents
+  |
+Session      core: VoiceAgentSession, PipelineBus, MediaPlane, PlayoutLedger
+  |
+Plugins      stt | vad | eos | bridge | tts | realtime
+  |
+Engines      stt-core, tts-core, realtime, ws
+  |
+Provider     Deepgram, Cartesia, ElevenLabs, OpenAI, Gemini, Grok, Google
 ```
-packages/
-  core/            VoiceAgentSession, packets, pricing, usage, spend-cap, audio codecs
-  ws/              resumable WebSocketConnection (Node + Workers factories)
-  stt-core/        shared streaming-STT lifecycle (SttWireProtocol)
-  tts-core/        shared streaming-TTS lifecycle (WireProtocol)
-  realtime/        native S2S (RealtimeAdapter + RealtimeBridge)
-  deepgram/ elevenlabs/ google/ grok/ cartesia/ gemini/ openai-tts/   provider adapters
-  server-websocket/  Node host + Twilio/Telnyx/SmartPBX transports
-  server-workers/    Cloudflare Workers edge (Durable Objects)
-  cf-agents/         withVoice(Agent) mixin
-  kuralle/ aisdk/ mastra/   reasoner bridges
-  vap/ pipecat-smart-turn/   turn-taking / VAP
-apps/
-  docs/            this documentation site (Astro + Starlight)
+
+Each layer talks only to the ones next to it. A provider plugin knows nothing about the transport, and a transport knows nothing about the provider.
+
+## Packages
+
+All packages are published at version `6.0.0`. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
+
+| Group | Packages |
+|---|---|
+| Engine | `core`, `media-wasm`, `ws` |
+| Provider engines | `stt-core`, `tts-core`, `realtime` |
+| Providers | `deepgram`, `cartesia`, `elevenlabs`, `google`, `gemini`, `grok`, `openai-tts` |
+| Turn taking | `silero-vad`, `pipecat-smart-turn`, `vap` |
+| Reasoners | `aisdk`, `kuralle`, `mastra` |
+| Transports and hosts | `server-websocket`, `cf-agents`, `browser-client` |
+| Reference Workers | `server-workers`, `server-workers-mastra` |
+| Recording | `recorder` |
+| Tools | `cli`, `create-syrinx-agent`, `test` |
+
+## The packet bus
+
+`PipelineBus` carries every event as a typed packet. Each packet has a `kind`, a `contextId` and a `timestampMs`.
+
+| Route | Carries | Queue limit |
+|---|---|---|
+| `Critical` | Interruptions and errors | None |
+| `Media` | Audio frames | 8192 |
+| `Main` | Transcripts, text and turn events | 4096 |
+| `Background` | Metrics and recording | 2048 |
+
+Lower routes never delay higher ones. An interruption overtakes queued audio.
+
+A handler that returns a promise must say how it runs: `{ serial: true }` or `{ concurrent: true }`. A handler that blocks for more than 100 ms is logged as slow.
+
+## The media plane
+
+`session.media` moves audio in synchronous steps, with no promise per frame. Add an `AudioProcessor` to change audio on the way in or out:
+
+```ts
+import { VoiceAgentSession, type AudioProcessor } from '@kuralle-syrinx/core';
+
+const mute: AudioProcessor = {
+  name: 'mute',
+  process: (frame) => null,
+};
+
+export const session = new VoiceAgentSession({ plugins: {}, inboundProcessors: [mute] });
 ```
 
-## The four layers
+Return the frame to pass it on, or `null` to drop it. A processor must not keep a reference to `frame.bytes` after it returns, because the buffer is reused.
 
-1. **Transport** — `ws` (resumable audio protocol), `server-websocket` (Node + carriers), `server-workers` (Workers edge). One shared `WebSocketConnection` with reconnect/replay/keepalive underneath all streaming.
-2. **Streaming lifecycle** — `stt-core` / `tts-core` / `realtime`. A provider is a wire protocol; the module owns the socket, funnel, and billing.
-3. **Providers** — thin adapters (Deepgram, Cartesia, ElevenLabs, …).
-4. **Runtime** — `core` (`VoiceAgentSession`, the bus, pricing/usage), `cf-agents` (`withVoice`).
+## The audio envelope
 
-## The bus
+Browsers send and receive binary WebSocket messages in the `syrinx.audio.v2` format. Each message is a 16-byte little-endian header and one audio frame.
 
-Everything is a packet on a `PipelineBus`. Audio flows `user.audio_received` → (session fans to) `stt.audio` → STT → `stt.result` / `eos.turn_complete` → reasoner → `llm.delta` / `llm.done` → `tts.text` → TTS → `tts.audio`. Cross-cutting packets: `usage.recorded`, `metric.conversation`, `acoustic.signal`, `dtmf.received` / `dtmf.send`, `call.transfer`, `stt.reconfigure`. See [Packets](/reference/packets/).
+| Bytes | Field |
+|---|---|
+| 0–3 | Magic, `SXA2` |
+| 4 | Flags: stereo, encoding, music mode |
+| 5 | Sample-rate code |
+| 6–7 | Duration in ms |
+| 8–11 | Sequence number |
+| 12–15 | Turn epoch |
 
-An `async` handler registered with `bus.on(kind, handler)` must declare its dispatch mode as a third argument — `{ concurrent: true }` or `{ serial: true }` — enforced at compile time. `concurrent` dispatches fire-and-forget; `serial` awaits in registration order, on purpose. On Workers/Durable Objects a `serial` await defers delivery of the provider's inbound socket events for its whole duration, so TTS audio stops being produced until it resolves — `concurrent` is the default remedy. A sync handler needs no mode.
+The turn epoch lets the client drop audio from a reply that was interrupted.
 
-## Runs on Node and Cloudflare Workers
+## Session states
 
-The core is socket-free. Inject `createNodeWsSocket` (Node) or `createWorkersSocket` (Workers). On the edge, each conversation is one hibernatable Durable Object; timers become DO alarms and the session store is DO-SQLite.
+`uninitialized` → `initializing` → `ready` → `finalizing` → `closed`. A session that cannot start moves to `failed`.
+
+`start()` runs once. Register every plugin before you call it.
+
+## Rules that hold everywhere
+
+- One component decides when a turn ends. Set it with `endpointingOwner`.
+- History stores what the caller heard, not what the model wrote.
+- An interruption cancels the model, the voice and queued audio together.
+- Audio inside the session is mono.
+- A plugin emits an error packet. It does not throw into the bus.
+- The same engine code runs on Node.js and Workers. Only sockets, timers and storage differ.
+
+## Related pages
+
+- [Packets](/reference/packets/)
+- [Providers](/providers/overview/)
+- [Codecs, DTMF and transfer](/telephony/codecs-dtmf-transfer/)

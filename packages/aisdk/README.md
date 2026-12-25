@@ -1,53 +1,70 @@
 # @kuralle-syrinx/aisdk
 
-The LLM stage of the Syrinx cascade as a bus-native `VoicePlugin` — **`ReasoningBridge`** — plus the AI SDK adapters that turn a Vercel AI SDK backend into the normalized [`Reasoner`](../core/README.md#the-reasoner-seam) seam it drives.
+Runs any reasoner inside a [Syrinx](https://github.com/kuralle/syrinx) voice agent, with adapters for the Vercel AI SDK 6. It works on Node.js 22 and Cloudflare Workers.
 
-`ReasoningBridge` consumes `eos.turn_complete`, drives one `reasoner.stream(turn)` per turn, and emits `llm.delta` / `llm.tool_call` / `llm.tool_result` / `llm.done` (or `llm.error` → retry) packets. It owns conversation history, the word-timestamp **spoken-prefix barge-in**, retry, finish-reason validation, and turn-superseding — none of which change when you swap the backend.
+`ReasoningBridge` is the plugin for the `bridge` slot. It also runs reasoners that do not use the AI SDK, such as Kuralle and Mastra.
 
-## Adapters
+## Install
 
-```ts
-import { fromAiSdkAgent, fromStreamText, fromStreamFactory } from "@kuralle-syrinx/aisdk";
-
-fromAiSdkAgent(agent)        // wraps (await agent.stream({messages, abortSignal})).fullStream
-fromStreamText(config)       // raw `streamText` config as a Reasoner
-fromStreamFactory(factory)   // an AISDKStreamFactory (async generator of TextStreamPart) — the test seam
+```bash
+npm install @kuralle-syrinx/aisdk @kuralle-syrinx/core ai @ai-sdk/openai
 ```
 
-All three map the full `ai@6` `TextStreamPart` union → `ReasoningPart` through one no-buffering generator: `text-delta`/`tool-call`/`tool-result` pass through; `error`/`tool-error`/`abort` and `finish-step`/`finish` with abnormal reasons become a terminal `error` part (driving the bridge's retry/`llm.error` path); everything else is dropped. No buffering — each part is yielded the instant the backend produces it (the §7a latency invariant).
-
-## Usage
+## Use
 
 ```ts
-import { createOpenAI } from "@ai-sdk/openai";
-import { stepCountIs } from "ai";
-import { ReasoningBridge, fromStreamText } from "@kuralle-syrinx/aisdk";
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { ReasoningBridge, fromStreamText } from '@kuralle-syrinx/aisdk';
+import { createOpenAI } from '@ai-sdk/openai';
 
-const bridge = new ReasoningBridge(fromStreamText({
-  model: createOpenAI({ apiKey })("gpt-4.1-mini"),
-  system: "You are a helpful voice assistant.",
-  temperature: 0.4,
-  maxOutputTokens: 256,
-  maxRetries: 0,
-  timeout: 30_000,
-  stopWhen: stepCountIs(1),
-}));
-session.registerPlugin("bridge", bridge);
+const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+export function addReasoner(session: VoiceAgentSession): void {
+  session.registerPlugin('bridge', new ReasoningBridge(fromStreamText({
+    model: openai('gpt-4.1-mini'),
+    system: 'You are a helpful voice assistant. Keep replies short.',
+  })));
+}
 ```
 
-The constructor takes a **`Reasoner` only** — wrap your backend explicitly with the matching adapter. There is **no auto-wrap / `.stream()`-probe**. Provider config (model, system, temperature, tools, …) lives in the adapter; the plugin config holds only `timeout_ms` / `max_history_turns` / retry.
+## Exports
 
-## Suspend/resume (optional)
+| Export | Purpose |
+|---|---|
+| `ReasoningBridge` | Plugin that runs a `Reasoner` |
+| `fromStreamText(config)` | Wraps an AI SDK `streamText` configuration |
+| `fromAiSdkAgent(agent)` | Wraps an AI SDK agent |
+| `fromStreamFactory(factory)` | Wraps a function that returns an AI SDK stream |
+| `RunStore` | Interface that remembers suspended runs |
 
-```ts
-new ReasoningBridge(reasoner, { runStore, onResumeConflict: "restart" });
-```
+## Bridge options
 
-- `runStore?: RunStore` — a `{ save(contextId, runId), takePending(contextId), discard(contextId) }` pointer store ("which conversation has a pending suspended run"). Without it, suspend/resume is inert.
-- `onResumeConflict` (default `"restart"`) — on barge-in over a pending run, the pointer is discarded and the question is re-asked fresh (never resume a checkpoint that diverged from the corrected spoken-prefix history). `"replay"` is reserved (throws "not yet supported").
+Pass these as the second argument of `ReasoningBridge`:
 
-A `RunStore` implementation is provided by `@kuralle-syrinx/server-workers-mastra` (`DurableObjectRunStore`, SQL on `ctx.storage.sql`).
+| Option | Default | Meaning |
+|---|---|---|
+| `speculative` | Off | Start the reply on an early end-of-turn signal |
+| `turnCompletionTagging` | Off | Ask the model whether the caller has finished |
+| `historyCompaction` | Off | Summarise old messages |
+| `sessionStore`, `sessionId` | None | Save history between sessions |
+| `runStore` | None | Remember suspended runs |
 
-## Gotcha
+Set these in `plugins.bridge`:
 
-The bridge is the single source of truth for history (the backend is stateless-per-turn) — this is what makes spoken-prefix barge-in correct. Don't give the backend its own conversation memory; pass `turn.messages`.
+| Key | Default | Meaning |
+|---|---|---|
+| `timeout_ms` | `30000` | Limit for one reply |
+| `prewarm_timeout_ms` | `10000` | Limit for warm-up |
+| `max_history_turns` | `12` | Turns of history sent to the reasoner |
+
+If you use tools, set `stopWhen` in `fromStreamText` so that the model can speak after a tool call.
+
+## Documentation
+
+- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
+- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/aisdk)
+
+## License
+
+MIT

@@ -1,28 +1,49 @@
 ---
 title: Telephony
-description: Connect Syrinx to the phone network through Twilio, Telnyx, or SmartPBX.
+description: Connect a Syrinx voice agent to phone calls through Twilio, Telnyx or SmartPBX, on Node.js or Cloudflare Workers.
 ---
 
-Syrinx terminates a carrier's media-stream WebSocket and hands your pipeline clean mono PCM16 — transcoding the phone codec both ways — so a voice agent you built for the browser works on a phone call with no changes to your pipeline or reasoner.
+A phone carrier streams call audio to your server over a WebSocket. Syrinx accepts that stream and runs the same `VoiceAgentSession` you use in the browser. Your agent code does not change.
 
-## Carriers
+## Compare carriers
 
-| Carrier | Audio | Guide |
-|---|---|---|
-| **Twilio** | μ-law 8 kHz (Media Streams) | [Twilio](/telephony/twilio/) |
-| **Telnyx** | μ-law / A-law / **G.722 wideband** / L16 (Media Streaming) | [Telnyx](/telephony/telnyx/) |
-| **SmartPBX** | μ-law, inbound DTMF | — |
+| | Twilio | Telnyx | SmartPBX |
+|---|---|---|---|
+| Codecs | μ-law | μ-law, A-law, G.722, L16 | μ-law, PCM16, Opus |
+| Node.js | `createTwilioMediaStreamServer` | `createTelnyxMediaStreamServer` | `createSmartPbxMediaStreamServer` |
+| Cloudflare Workers | `withVoice`, `transport: 'twilio'` | `withVoice`, `transport: 'telnyx'` | Not supported |
+| Default Node path | `/twilio` | `/telnyx` | `/media-stream` |
+| Send DTMF and transfer | Node.js, with credentials | Node.js, with credentials | Not supported |
+| Audio passthrough | Yes | Yes | No |
 
-Each carrier works on both a Node server and the Cloudflare Workers edge — one hibernatable Durable Object per call. See [Deploy on Cloudflare](/guides/deploy-on-cloudflare/).
+The Node servers come from `@kuralle-syrinx/server-websocket`. `withVoice` comes from `@kuralle-syrinx/cf-agents`.
 
-## Beyond audio
+## How a call flows
 
-A phone agent usually needs more than streaming speech:
+1. A caller dials your number.
+2. The carrier sends a webhook to your server.
+3. Your server answers with instructions to open a media stream.
+4. The carrier connects a WebSocket and sends a `start` message with the audio format.
+5. Syrinx checks the format, creates a session and starts streaming both ways.
 
-- **[Codecs](/telephony/codecs-dtmf-transfer/)** — narrowband and wideband (G.722), so your STT sees the full speech band.
-- **[Sending DTMF](/telephony/codecs-dtmf-transfer/#sending-dtmf)** — key digits into an IVR you called.
-- **[Call transfer](/telephony/codecs-dtmf-transfer/#transferring-a-call)** — warm, cold, or SIP REFER, with an auto-generated handoff summary.
+If the `start` message has a missing or unsupported format, Syrinx rejects the call. It does not guess.
 
-:::caution[Preview]
-Wideband codecs (A-law, G.722), DTMF-send, call transfer, and the Telnyx-on-Workers route are built and unit-tested, but not yet certified against a live carrier. Validate on your own number before routing production traffic through them.
-:::
+## Protect your endpoints
+
+Anyone who finds a media-stream address can open a session and spend your provider credit. Check the carrier's webhook signature before you return a stream address. The [Twilio guide](/telephony/twilio/#check-the-webhook-signature) shows how.
+
+## What has been tested
+
+| Capability | Status |
+|---|---|
+| Twilio protocol on Workers | Tested against a deployed Worker with a simulated carrier |
+| Telnyx, A-law and G.722 | Unit-tested only |
+| DTMF sending and call transfer | Unit-tested only |
+
+None of these is certified on a live carrier. Call your own number before you send real traffic.
+
+## Related pages
+
+- [Twilio](/telephony/twilio/)
+- [Telnyx](/telephony/telnyx/)
+- [Codecs, DTMF and transfer](/telephony/codecs-dtmf-transfer/)

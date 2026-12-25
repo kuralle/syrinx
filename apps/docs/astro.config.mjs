@@ -38,7 +38,7 @@ export default defineConfig({
       },
       sidebar: [
         {
-          label: 'Getting Started',
+          label: 'Tutorials',
           items: [
             { slug: 'introduction' },
             { slug: 'getting-started/quickstart' },
@@ -50,11 +50,13 @@ export default defineConfig({
           items: [{ slug: 'concepts/overview' }],
         },
         {
-          label: 'Guides',
+          label: 'How-to guides',
           items: [
             { slug: 'guides/building-a-voice-agent' },
             { slug: 'guides/talking-thinking' },
             { slug: 'guides/background-observer' },
+            { slug: 'guides/failover-and-resilience' },
+            { slug: 'guides/webrtc-transport' },
             { slug: 'guides/deploy-on-cloudflare' },
           ],
         },
@@ -80,6 +82,7 @@ export default defineConfig({
           label: 'Reference',
           items: [
             { slug: 'reference/architecture' },
+            { slug: 'reference/reasoner' },
             { slug: 'reference/packets' },
             { slug: 'reference/stt-reconfigure' },
             { slug: 'reference/observability' },

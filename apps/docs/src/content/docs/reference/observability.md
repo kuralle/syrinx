@@ -1,81 +1,110 @@
 ---
-title: Observability & analytics
-description: Build a metrics dashboard from the engine's structured signals.
+title: Observability
+description: Measure latency, usage and errors in a Syrinx voice agent with session events, a metrics exporter and the packet bus.
 ---
 
-Syrinx emits structured, low-cardinality signals as a call runs — usage, latency, acoustic events, and per-turn health. Point them at your metrics backend and you have a live dashboard without instrumenting any provider yourself. Billing, dashboards, and evals are all downstream consumers of the same signals.
+Syrinx reports measurements in three ways. Pick the one that fits.
 
-## Two ways to consume signals
+| You want | Use |
+|---|---|
+| Latency and errors for one call | Session events |
+| Dashboards and alerts | A `MetricsExporter` |
+| Every detail | `metric.conversation` packets on the bus |
 
-- **A metrics exporter** — implement `MetricsExporter` and pass it to the session; the engine calls it with counters, histograms, and spans as work happens. This is the path for Prometheus / OpenTelemetry / Datadog.
-- **Bus packets** — subscribe directly to `usage.recorded`, `metric.conversation`, `acoustic.signal`, and `turn.localization` on `session.bus` for custom handling.
-
-## Metrics exporter
-
-`MetricsExporter` is the export seam. Implement it to forward every metric to your backend — Prometheus, OpenTelemetry, or Datadog. This one prints Prometheus-style lines; swap the bodies for a real client:
+## Read latency for each turn
 
 ```ts
-import { VoiceAgentSession, type MetricsExporter, type MetricTags } from '@kuralle-syrinx/core';
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
 
-const fmt = (tags: MetricTags) =>
-  Object.entries(tags).filter(([, v]) => v != null).map(([k, v]) => `${k}="${v}"`).join(',');
+export function logTurns(session: VoiceAgentSession): void {
+  session.on('turn_latency', (turn) => {
+    console.log(turn.turnId, turn.ttfaMs, turn.llmTtftMs, turn.ttsTtfbMs);
+  });
+  session.on('error', ({ stage, category, message }) => {
+    console.error(stage, category, message);
+  });
+}
+```
 
-const dashboardExporter: MetricsExporter = {
-  observeCounter(name, value, tags) { console.log(`counter ${name} ${value} {${fmt(tags)}}`); },
-  observeHistogram(name, valueMs, tags) { console.log(`histogram ${name} ${valueMs}ms {${fmt(tags)}}`); },
-  startSpan(name, tags) {
-    const startMs = Date.now();
-    return { end: () => console.log(`span ${name} ${Date.now() - startMs}ms {${fmt(tags)}}`) };
+| `turn_latency` field | Meaning |
+|---|---|
+| `ttfaMs` | Time from the end of speech to the first audio |
+| `anchor` | Start of the clock: `speech_end`, or `eos` if speech end is unknown |
+| `eouDelayMs` | Time to decide the turn ended |
+| `llmTtftMs` | Time to the model's first token |
+| `textAggregationMs` | Time to collect enough text to speak |
+| `ttsTtfbMs` | Time to the first audio from TTS |
+| `queuedMs` | Time spent waiting for earlier audio |
+| `unattributedMs` | Time that no stage accounts for |
+| `fillerUsed` | A filler phrase was spoken first |
+
+Compare turns only when they have the same `anchor`. With `eos`, the time spent on end-of-turn detection is missing from `ttfaMs`.
+
+`ttfaMs` stops when audio leaves the session. It excludes the network and the caller's speaker.
+
+## Read start-up time
+
+The `session_start` event reports `totalMs`, `transportMs`, `admissionMs`, `pluginInitMs` and `unattributedMs`. High `pluginInitMs` usually means a provider was slow to connect.
+
+## Send metrics to your backend
+
+Implement `MetricsExporter` and pass it to the session:
+
+```ts
+import { VoiceAgentSession, type MetricsExporter } from '@kuralle-syrinx/core';
+
+const exporter: MetricsExporter = {
+  observeCounter: (name, value, tags) => console.log('counter', name, value, tags),
+  observeHistogram: (name, valueMs, tags) => console.log('histogram', name, valueMs, tags),
+  startSpan: (name) => {
+    const startedAt = Date.now();
+    return { end: () => console.log('span', name, Date.now() - startedAt) };
   },
 };
 
-const session = new VoiceAgentSession({ plugins, metricsExporter: dashboardExporter });
+export const session = new VoiceAgentSession({
+  plugins: {},
+  metricsExporter: exporter,
+  observability: { provider: 'deepgram', model: 'nova-3', region: 'enam' },
+});
 ```
 
-A live call then streams metrics like:
+| Metric | Type |
+|---|---|
+| `turn.ttfa_ms`, `turn.eou_delay_ms`, `turn.llm_ttft_ms`, `turn.text_aggregation_ms`, `turn.tts_ttfb_ms`, `turn.unattributed_ms` | Histogram |
+| `v2v_ms`, `thinking_ms`, `agent_speech_ms` | Histogram |
+| `usage.audioSeconds`, `usage.characters`, `usage.inputTokens`, `usage.outputTokens` | Counter |
+| `error.stage` | Counter |
+| `acoustic.<signal>` | Counter |
 
-```
-counter usage.audioSeconds 8.98 {provider="deepgram",model="nova-3",stage="stt",layer="infrastructure"}
-counter usage.outputTokens 121 {provider="openai",model="gpt-4.1-mini",stage="llm",layer="infrastructure"}
-counter usage.characters 38 {provider="cartesia",model="sonic-3",stage="tts",layer="infrastructure"}
-counter acoustic.interruption 1 {layer="conversation"}
-```
+Each metric has a `layer` tag: `infrastructure` or `conversation`. It separates provider and network faults from problems with the dialogue. Do not add session or turn IDs as tags. They create a new time series for every call.
 
-For local development or incident reconstruction, `InMemoryMetricsExporter` captures everything in arrays:
+For tests, `InMemoryMetricsExporter` keeps everything in `counters`, `histograms` and `spans`.
 
-```ts
-import { InMemoryMetricsExporter } from '@kuralle-syrinx/core';
+## Useful conversation metrics
 
-const exporter = new InMemoryMetricsExporter();
-// after a call: exporter.counters, exporter.histograms, exporter.spans
-```
+These arrive as `metric.conversation` packets with a `name` and a string `value`:
 
-What the engine emits:
+| Name | Watch for |
+|---|---|
+| `heard_prefix.precision` | `estimated` means the TTS provider sends no word timestamps |
+| `failover.*.switched` | A provider failed |
+| `twilio.media_chunk_gap`, `telnyx.media_chunk_gap` | Lost phone audio |
+| `carrier.*.error` | A DTMF or transfer request failed |
+| `llm.finish_reason` | `length` means replies are cut short |
 
-| Instrument | Examples | Use for |
-|---|---|---|
-| **Counter** | `usage.audioSeconds`, `usage.outputTokens`, `usage.characters`, `acoustic.interruption`, `error.stage` | Sums — a bill, a volume, an error count |
-| **Histogram** | per-stage latencies | Percentiles — p50/p95 voice-to-voice |
-| **Span** | stage timings | Traces |
+## Find who is at fault
 
-## Tags: keep cardinality low
+A `turn.localization` packet labels each turn `infrastructure`, `conversation` or `none`. Start with `infrastructure` turns when callers complain about delay.
 
-Every metric carries `MetricTags` — always **low-cardinality**: `provider`, `model`, `stage`, and a `layer`. **Never** tag by session id or turn id (that explodes cardinality and cost). The engine follows this itself.
+## Transport metrics
 
-The `layer` tag is either `"infrastructure"` or `"conversation"` — so a dashboard can separate "the pipeline broke" from "the agent behaved poorly" instead of collapsing both into one number.
+Both `createVoiceWebSocketServer` and the carrier servers accept `onTransportMetric`. It reports queue depth, dropped frames and connection events.
 
-## Was it a system failure or an agent failure?
+In the browser, `metrics` messages carry the same timings to your interface. See [Browser client](/reference/browser-client/).
 
-`localizeTurn()` composes a per-turn verdict from the signals it saw — `"infrastructure"` (an infra breach), `"conversation"` (the agent was flagged), or `"none"`. The session emits it as a `turn.localization` packet, so your dashboard can route incidents to the right owner.
+## Related pages
 
-```ts
-import { localizeTurn } from '@kuralle-syrinx/core';
-```
-
-## Acoustic signals
-
-`acoustic.signal` packets surface what the turn-taking layer already computes — `prosody`, `backchannel`, `interruption`, `primary_speaker`, `echo_rejected`, `cadence`. They're a **signal** surface: feed them into your own sentiment or quality analysis; Syrinx doesn't classify emotion for you.
-
-## Cost
-
-For turning usage into dollars and capping spend, see [Usage & pricing](/reference/usage-and-pricing/).
+- [Usage and pricing](/reference/usage-and-pricing/)
+- [Recording a call](/reference/recording/)
+- [Failover and resilience](/guides/failover-and-resilience/)

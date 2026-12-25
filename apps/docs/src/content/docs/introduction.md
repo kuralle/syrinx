@@ -1,52 +1,48 @@
 ---
 title: Introduction
-description: What Syrinx is, the three architectures it ships, and where to go next.
+description: What Syrinx 6.0.0 is, the three pipeline shapes it supports, and which page to read next.
 ---
 
-Syrinx is a TypeScript-native voice engine for building real-time voice agents. It owns the hard infrastructure — a resumable audio transport, telephony carriers, streaming provider lifecycles, turn-taking — so you can focus on the conversation, not the plumbing.
+Syrinx is an open-source TypeScript voice engine. You use it to build agents that people talk to from a browser or a phone.
 
-Point it at your STT, LLM, and TTS providers (or a single speech-to-speech model), plug in your reasoner, and you have a phone- or browser-facing voice agent with barge-in, reconnect, and usage metering built in.
+Syrinx handles the parts that are hard to get right: audio transport, telephony, provider sockets, turn detection and interruption. You bring the providers and the agent that decides what to say.
 
-```bash
-npm install @kuralle-syrinx/core @kuralle-syrinx/deepgram @kuralle-syrinx/cartesia
-```
+The same agent code runs on a Node.js server and on Cloudflare Workers. All packages are on npm under `@kuralle-syrinx/*`, released together at version `6.0.0`.
 
-:::tip
-New to Syrinx? Start with the [Quickstart](/getting-started/quickstart/) — it runs a live voice turn in a few minutes.
-:::
+## What Syrinx does
 
-## What you get
+- **Transport.** Resumable WebSocket audio for browsers, media streams for Twilio, Telnyx and SmartPBX, and a WebRTC path.
+- **Media.** A WebAssembly kernel resamples and converts audio. When a carrier and a provider share a codec, frames pass through without transcoding.
+- **Turn-taking.** Voice activity, a turn model or your STT provider, and an optional marker from the reasoner decide when the caller has finished.
+- **Interruption.** When the caller talks over the agent, Syrinx stops the audio and keeps only what the caller heard in the history.
+- **Failover.** A pool moves a live call to the next provider when one fails.
+- **Metering.** Every STT, LLM and TTS call reports usage that you can price and cap.
 
-- **A transport layer that's already solved.** A resumable WebSocket protocol for browsers, plus PSTN termination for Twilio, Telnyx, and SmartPBX. Reconnect, mid-call resume, and jitter buffering are handled for you.
-- **A vendor-agnostic pipeline.** Swap STT, LLM, and TTS providers without touching your application code — every provider is a thin adapter over the same streaming lifecycle.
-- **Turn-taking that isn't a stopwatch.** An interaction policy owns endpointing and barge-in, from a simple silence timer up to semantic end-of-turn and full-duplex voice-activity projection.
-- **One engine, two runtimes.** The same session runs on a Node server or as a hibernatable Cloudflare Durable Object — no rewrite to go to the edge.
+## Choose a pipeline
 
-## Pick your architecture
+Every pipeline runs inside a `VoiceAgentSession` from `@kuralle-syrinx/core`.
 
-Syrinx supports three ways to wire the conversation loop. All three run inside the same `VoiceAgentSession` and share the same tool, resume, and observability surface.
-
-| Architecture | How it works | Reach for it when |
+| Pipeline | How it works | Choose it when |
 |---|---|---|
-| **Cascade** | STT → your reasoner → TTS. A streaming STT provider transcribes, your LLM/agent responds, a streaming TTS provider speaks. | You want full control over each stage and best-in-class provider choice per stage. |
-| **Native realtime (S2S)** | A speech-to-speech model (OpenAI Realtime, Gemini Live) handles audio in and audio out directly. | You want the lowest-latency, most natural-sounding voice with minimal wiring. |
-| **Half-cascade** | A realtime front runs text-only and a Syrinx TTS provider speaks the transcript. | You want a realtime front's reasoning with a specific TTS voice or language it doesn't natively support well. |
+| **Cascade** | Speech-to-text, then your reasoner, then text-to-speech | You want to pick the best provider for each stage |
+| **Realtime** | One speech-to-speech model hears and speaks | You want the lowest latency and the least wiring |
+| **Half-cascade** | A realtime model writes text and a separate TTS provider speaks it | You want a realtime model with a specific voice or language |
 
-Read more in [How Syrinx works](/concepts/overview/).
+## Terms used in these docs
 
-## The building blocks
+| Term | Meaning |
+|---|---|
+| **Session** | One conversation: a `VoiceAgentSession` |
+| **Plugin** | A pipeline stage, such as STT or TTS, that implements `VoicePlugin` |
+| **Reasoner** | The LLM or agent that decides what to say. It implements `Reasoner` |
+| **Transport** | The host that moves audio between the caller and the session |
+| **Packet** | A typed message on the session's `PipelineBus` |
 
-| Layer | Packages | What it does |
-|---|---|---|
-| **Transport** | `@kuralle-syrinx/ws`, `server-websocket`, `server-workers` | Resumable WebSocket audio; Twilio/Telnyx/SmartPBX carriers; the Cloudflare Workers edge. |
-| **Streaming lifecycle** | `stt-core`, `tts-core`, `realtime` | The socket, reconnect, funnel, and billing logic shared by every provider — a provider only implements its wire protocol. |
-| **Providers** | `deepgram`, `cartesia`, `elevenlabs`, `google`, `grok`, `gemini`, `openai-tts` | STT, TTS, and realtime adapters. See [Providers](/providers/overview/). |
-| **Runtime** | `core`, `cf-agents` | `VoiceAgentSession`, the packet bus, pricing/usage, and `withVoice(Agent)` for Cloudflare. |
+## Where to go next
 
-Packages are published under `@kuralle-syrinx/*` on npm.
+- **Learn:** build your first agent with the [Quickstart](/getting-started/quickstart/).
+- **Understand:** read [How Syrinx works](/concepts/overview/).
+- **Do:** [build a voice agent](/guides/building-a-voice-agent/) or [deploy on Cloudflare](/guides/deploy-on-cloudflare/).
+- **Look up:** see [Providers](/providers/overview/) and the [packet reference](/reference/packets/).
 
-## Next steps
-
-- [Quickstart](/getting-started/quickstart/) — install and run a live voice turn.
-- [Build a voice agent](/guides/building-a-voice-agent/) — wire your own pipeline and reasoner.
-- [Deploy on Cloudflare](/guides/deploy-on-cloudflare/) — ship on the Workers edge.
+Coding agents can start from [`llms.txt`](https://syrinx.asyncdot.com/llms.txt), an index of every page and package.

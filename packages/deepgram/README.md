@@ -1,32 +1,65 @@
 # @kuralle-syrinx/deepgram
 
-Deepgram STT and TTS for [Syrinx](https://github.com/kuralle/syrinx).
+Deepgram speech-to-text and text-to-speech plugins for [Syrinx](https://github.com/kuralle/syrinx) voice agents. They work on Node.js 22 and Cloudflare Workers.
 
-> Deepgram adapters for Syrinx — nova-3 STT, Flux turn-aware STT (semantic end-of-turn), and Aura TTS
+## Install
 
 ```bash
-npm install @kuralle-syrinx/deepgram
+npm install @kuralle-syrinx/deepgram @kuralle-syrinx/core
 ```
 
-Three adapters:
+| Class | Slot | Default model |
+|---|---|---|
+| `DeepgramSTTPlugin` | `stt` | `nova-3` |
+| `DeepgramFluxSTTPlugin` | `stt` | `flux-general-en`, with built-in end-of-turn detection |
+| `DeepgramTTSPlugin` | `tts` | `aura-2-thalia-en` |
 
-| Export | What it is |
-| --- | --- |
-| `DeepgramSTTPlugin` | nova-3 streaming transcription |
-| `DeepgramFluxSTTPlugin` | Flux turn-aware STT — **semantic** end-of-turn, not silence timers |
-| `DeepgramTTSPlugin` | Aura streaming synthesis |
+## Use
 
 ```ts
-import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { DeepgramSTTPlugin, DeepgramTTSPlugin } from '@kuralle-syrinx/deepgram';
+
+const session = new VoiceAgentSession({
+  plugins: {
+    stt: { api_key: process.env.DEEPGRAM_API_KEY, model: 'nova-3', sample_rate: 16000 },
+    tts: { api_key: process.env.DEEPGRAM_API_KEY, sample_rate: 24000 },
+  },
+  endpointingOwner: 'provider_stt',
+});
 session.registerPlugin('stt', new DeepgramSTTPlugin());
-// plugins config: { api_key: process.env.DEEPGRAM_API_KEY, model: 'nova-3', sample_rate: 16000 }
+session.registerPlugin('tts', new DeepgramTTSPlugin());
 ```
 
-The Flux variant decides a turn ended from what was *said*, not from how long the line
-went quiet — which is the difference between cutting off someone who paused to think and
-waiting through silence you already knew was final.
+Add a `bridge` plugin to complete the agent. On Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to each constructor.
 
-Subpaths `./stt` and `./tts` import one side without the other.
+## Main options
+
+| Class | Key | Default |
+|---|---|---|
+| All | `api_key` | Required |
+| All | `encoding` | `linear16`. Also `mulaw` and `alaw` |
+| Nova | `language` | `en-US` |
+| Nova | `endpointing` | `300` ms |
+| Nova and Flux | `keyterm` | None |
+| Flux | `eot_threshold` | `0.7` |
+| Flux | `eager_eot_threshold` | Off |
+| Flux | `eot_timeout_ms` | `5000` |
+
+With `encoding: 'mulaw'` or `'alaw'` and `sample_rate: 8000`, phone audio reaches Deepgram without conversion.
+
+Both STT classes accept `stt.reconfigure` packets, so you can change key terms during a call.
+
+## Subpaths
+
+`@kuralle-syrinx/deepgram/stt` and `@kuralle-syrinx/deepgram/tts` export each side separately.
+
+## Documentation
+
+- [Speech-to-text](https://syrinx.asyncdot.com/providers/stt/)
+- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
+- [Reconfigure STT](https://syrinx.asyncdot.com/reference/stt-reconfigure/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/deepgram)
 
 ## License
 

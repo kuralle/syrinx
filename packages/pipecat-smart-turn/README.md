@@ -1,26 +1,81 @@
 # @kuralle-syrinx/pipecat-smart-turn
 
-Smart Turn v3 endpointing for Syrinx, fused with transcript-level semantic completeness.
+End-of-turn detection for [Syrinx](https://github.com/kuralle/syrinx) voice agents. It uses the Pipecat Smart Turn v3 model to decide whether a pause means that the caller has finished.
 
-## InteractionPolicy selection
+The default model runs on `onnxruntime-node`, so it needs Node.js 22. On Cloudflare Workers, supply your own predictor.
 
-Use `SmartTurnInteractionPolicy` when the session policy seam should own endpointing. Register Silero VAD
-and provider STT as usual, but do not register `PipecatEOSPlugin`; the session disables provider-owned EOS
-and routes the policy's `take_turn` through STT finalization.
+## Install
 
-```ts
-const session = new VoiceAgentSession({
-  plugins: pluginConfig,
-  interactionPolicy: new SmartTurnInteractionPolicy(),
-  interactionPolicyConfig: pluginConfig.eos,
-});
-
-session.registerPlugin("stt", new DeepgramSTTPlugin());
-session.registerPlugin("vad", new SileroVADPlugin());
+```bash
+npm install @kuralle-syrinx/pipecat-smart-turn @kuralle-syrinx/silero-vad @kuralle-syrinx/core
 ```
 
-The policy consumes session `audio_frame`, Silero speech-boundary, STT, and playout observations. Acoustic
-and semantic completion confidence maps monotonically to a 150-2000 ms wait before turn commit. The model
-inference is asynchronous; `observe()` remains synchronous and is gated at p99 <= 5 ms/frame.
+## Use as a plugin
 
-`PipecatEOSPlugin` remains available for existing plugin-based sessions.
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { PipecatEOSPlugin } from '@kuralle-syrinx/pipecat-smart-turn';
+import { SileroVADPlugin } from '@kuralle-syrinx/silero-vad';
+
+const session = new VoiceAgentSession({
+  plugins: { stt: { emit_eos_on_final: false }, vad: {}, eos: {} },
+  endpointingOwner: 'smart_turn',
+});
+session.registerPlugin('vad', new SileroVADPlugin());
+session.registerPlugin('eos', new PipecatEOSPlugin());
+```
+
+Add `stt`, `bridge` and `tts` plugins to complete the agent. Set `emit_eos_on_final: false` on STT, so that only one component ends the turn.
+
+## Options
+
+| Key | Default | Meaning |
+|---|---|---|
+| `probability_threshold` | `0.5` | Confidence needed to end the turn |
+| `finalize_delay_ms` | `250` | Wait after a complete sentence |
+| `incomplete_fallback_ms` | `2000` | Wait after an incomplete sentence |
+| `max_delay_ms` | `2000` | Longest wait |
+| `max_turn_duration_ms` | `15000` | Longest turn |
+| `semantic_endpointing_enabled` | `true` | Also check whether the words form a finished thought |
+
+## Use as an interaction policy
+
+`SmartTurnInteractionPolicy` makes the same decision from the session's policy seam. Do not register `PipecatEOSPlugin` with it.
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { SmartTurnInteractionPolicy } from '@kuralle-syrinx/pipecat-smart-turn';
+
+export const session = new VoiceAgentSession({
+  plugins: { stt: {}, vad: {}, bridge: {}, tts: {} },
+  interactionPolicy: new SmartTurnInteractionPolicy(),
+});
+```
+
+## Use on Workers
+
+Import the plugin from the `/eos` subpath, which has no Node.js dependency. Pass an object that implements `SmartTurnPredictor`:
+
+```ts
+import { PipecatEOSPlugin } from '@kuralle-syrinx/pipecat-smart-turn/eos';
+
+type Predictor = ConstructorParameters<typeof PipecatEOSPlugin>[0];
+
+export const createEos = (predictor: Predictor) => new PipecatEOSPlugin(predictor);
+```
+
+The reference Worker in `@kuralle-syrinx/server-workers` has a predictor that calls Workers AI.
+
+## Model license
+
+The bundled model comes from [Pipecat](https://github.com/pipecat-ai/pipecat), under the BSD 2-Clause License.
+
+## Documentation
+
+- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
+- [Providers](https://syrinx.asyncdot.com/providers/overview/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/pipecat-smart-turn)
+
+## License
+
+MIT

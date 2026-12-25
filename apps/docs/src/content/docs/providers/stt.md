@@ -1,141 +1,178 @@
 ---
-title: STT providers
-description: Config reference for every streaming speech-to-text provider Syrinx ships.
+title: Speech-to-text
+description: Configure Deepgram Nova, Deepgram Flux, ElevenLabs Scribe, Google Speech-to-Text v2 and Grok STT in a Syrinx voice agent.
 ---
 
-Every STT plugin here is a wire protocol over the shared `@kuralle-syrinx/stt-core` lifecycle — reconnect, the interim/final funnel, and usage billing all work identically regardless of which one you pick.
+A speech-to-text (STT) plugin goes in the `stt` slot. It receives caller audio and emits `stt.interim` and `stt.result` packets.
 
-:::note
-The examples below construct plugins with `new …Plugin()`, which uses the default Node socket factory. On Cloudflare Workers, pass `createWorkersSocket` — e.g. `new DeepgramSTTPlugin(createWorkersSocket)`. See [Socket factories](/providers/overview/#socket-factories).
-:::
+Set its options in `plugins.stt`. Keys use `snake_case`.
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
+
+const session = new VoiceAgentSession({
+  plugins: {
+    stt: {
+      api_key: process.env.DEEPGRAM_API_KEY,
+      model: 'nova-3',
+      language: 'en-US',
+      sample_rate: 16000,
+    },
+  },
+  endpointingOwner: 'provider_stt',
+});
+session.registerPlugin('stt', new DeepgramSTTPlugin());
+```
+
+## Choose who ends the turn
+
+Exactly one component must decide that the caller has finished.
+
+| `endpointingOwner` | Who decides | STT setting |
+|---|---|---|
+| `provider_stt` | The STT provider | `emit_eos_on_final: true` (the default) |
+| `smart_turn` | A plugin in the `eos` slot | `emit_eos_on_final: false` |
+| `timer` | A silence timer after VAD speech end | `emit_eos_on_final: false` |
+
+If two components decide, callers are cut off or answered twice.
 
 ## Deepgram Nova
 
-The flagship cascade STT. Silence-based endpointing with a Finalize handshake state machine for accurate turn boundaries.
+`DeepgramSTTPlugin` from `@kuralle-syrinx/deepgram`. A general-purpose streaming recogniser.
 
-```ts
-import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
-
-const stt = new DeepgramSTTPlugin();
-await stt.initialize(bus, {
-  api_key: process.env.DEEPGRAM_API_KEY!,
-  model: 'nova-3',
-  language: 'en-US',
-  sample_rate: 16000,
-  endpointing: 300,
-  keyterm: ['Syrinx', 'onboarding'],
-});
-```
-
-| Key | Default | Notes |
+| Key | Default | Meaning |
 |---|---|---|
-| `api_key` | — | Required. |
-| `model` | `nova-3` | |
-| `language` | `en-US` | |
-| `sample_rate` | `16000` | |
-| `endpointing` | `300` | Silence, in ms, before a turn is considered finished. |
-| `keyterm` | — | Repeatable; biases recognition toward domain terms. |
-| `encoding` | `linear16` | |
-
-Supports mid-call [reconfigure](/reference/stt-reconfigure/) (keyterms, endpointing, language) via a reconnect at the turn boundary.
+| `api_key` | Required | Deepgram API key |
+| `model` | `nova-3` | Model name |
+| `language` | `en-US` | Language code |
+| `sample_rate` | `16000` | Input rate in Hz |
+| `encoding` | `linear16` | `linear16`, `mulaw` or `alaw` |
+| `endpointing` | `300` | Silence in ms before Deepgram ends an utterance |
+| `keyterm` | None | Words to favour, such as product names |
+| `smart_format` | `true` | Format numbers, dates and punctuation |
+| `interim_results` | `true` | Emit partial transcripts |
+| `utterance_end_ms` | None | Deepgram's utterance-end gap |
+| `confidence_threshold` | `0` | Drop results below this confidence |
+| `finalize_on_speech_final` | `true` | Treat `speech_final` as the end of the utterance |
+| `provider_finalize_timeout_ms` | `1200` | Wait for the final result after a finalize request |
+| `keep_alive_interval_ms` | `3000` | Keep-alive interval |
+| `endpoint_url` | Deepgram's API | Self-hosted or regional endpoint |
+| `query_params` | None | Extra Deepgram query parameters |
 
 ## Deepgram Flux
 
-A turn-aware model — one API call handles transcription **and** semantic end-of-turn, so you don't need a local endpointer. Runs over a plain WebSocket, which makes it the only semantic-EOT option available on the Cloudflare Workers edge.
+`DeepgramFluxSTTPlugin` from `@kuralle-syrinx/deepgram`. Flux detects the end of a turn inside the speech model. It needs no separate end-of-turn plugin.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `api_key` | Required | Deepgram API key |
+| `model` | `flux-general-en` | Model name |
+| `sample_rate` | `16000` | Input rate in Hz |
+| `encoding` | `linear16` | `linear16`, `mulaw` or `alaw` |
+| `eot_threshold` | `0.7` | Confidence needed to end the turn |
+| `eager_eot_threshold` | Off | Lower confidence that starts a reply early |
+| `eot_timeout_ms` | `5000` | Silence that always ends the turn |
+| `speech_started_events` | `true` | Emit speech-start events for barge-in |
+| `keyterm` | None | Words to favour |
+| `language_hint` | None | Language hints for multilingual models |
+
+Set `eager_eot_threshold` together with `speculative: true` on `ReasoningBridge`. The reply then starts before the turn is certain, and is discarded if the caller continues.
+
+## ElevenLabs Scribe
+
+`ElevenLabsSTTPlugin` from `@kuralle-syrinx/elevenlabs`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `api_key` | Required | ElevenLabs API key |
+| `model` | `scribe_v2_realtime` | Model name |
+| `language` | Detected | Language code |
+| `sample_rate` | `16000` | Input rate in Hz |
+| `audio_format` | `pcm_16000` | `pcm_16000` or `ulaw_8000`. A-law is refused |
+| `commit_strategy` | `manual` | `manual` or `vad` |
+
+With `manual`, Syrinx tells the provider when to commit, so you need a VAD in the `vad` slot. With `vad`, ElevenLabs commits after its own silence detection.
+
+## Google Speech-to-Text v2
+
+`GoogleSTTPlugin` from `@kuralle-syrinx/google`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `api_key` | Required | Google Cloud API key |
+| `project_id` | Required | Google Cloud project ID |
+| `language` | `en-US` | Language code |
+| `language_codes` | None | Several candidate languages |
+| `model` | `latest_long` | `latest_long`, `latest_short` or `chirp_2` |
+| `location` | `global` | Recogniser region |
+| `recognizer` | `_` | Recogniser ID |
+| `sample_rate` | `16000` | Input rate in Hz |
+| `enable_automatic_punctuation` | `true` | Add punctuation |
+| `confidence_threshold` | `0` | Drop results below this confidence |
+
+## Grok
+
+`GrokSTTPlugin` from `@kuralle-syrinx/grok`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `api_key` | Required | xAI API key |
+| `language` | `en` | Language code |
+| `sample_rate` | `16000` | Input rate in Hz |
+| `endpointing` | `10` | Silence in ms before an utterance ends |
+| `smart_turn` | Off | Grok's own turn detection |
+| `keyterm` | None | Words to favour |
+| `diarize` | `false` | Label speakers |
+
+Grok STT accepts PCM16 only.
+
+## Send telephone audio without conversion
+
+Phone carriers send 8 kHz μ-law or A-law. Deepgram and ElevenLabs accept those formats directly. Syrinx then forwards each frame without decoding or resampling it.
+
+Set the STT plugin to the carrier's format:
 
 ```ts
-import { DeepgramFluxSTTPlugin } from '@kuralle-syrinx/deepgram';
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { DeepgramSTTPlugin } from '@kuralle-syrinx/deepgram';
 
-const stt = new DeepgramFluxSTTPlugin();
-await stt.initialize(bus, {
-  api_key: process.env.DEEPGRAM_API_KEY!,
-  eot_threshold: 0.7,
-  eager_eot_threshold: 0.5,
-  eot_timeout_ms: 5000,
+const session = new VoiceAgentSession({
+  plugins: {
+    stt: {
+      api_key: process.env.DEEPGRAM_API_KEY,
+      encoding: 'mulaw',
+      sample_rate: 8000,
+    },
+  },
+  endpointingOwner: 'provider_stt',
 });
+session.registerPlugin('stt', new DeepgramSTTPlugin());
 ```
 
-| Key | Default | Notes |
+| Provider | `mulaw@8000` | `alaw@8000` |
 |---|---|---|
-| `api_key` | — | Required. |
-| `model` | `flux-general-en` | |
-| `eot_threshold` | `0.7` | Confidence required to fire `EndOfTurn`. |
-| `eager_eot_threshold` | unset | Set to enable eager mode — an early, retractable end-of-turn signal for [speculative generation](/concepts/overview/#built-for-the-voice-to-voice-budget). |
-| `eot_timeout_ms` | `5000` | |
-| `keyterm` | — | |
-| `language_hint` | — | Soft language bias — see [`languageHints` vs `language`](/reference/stt-reconfigure/). |
+| Deepgram Nova and Flux | `encoding: 'mulaw'` | `encoding: 'alaw'` |
+| ElevenLabs | `audio_format: 'ulaw_8000'` | Not supported |
+| Google | Not supported | Not supported |
+| Grok | Not supported | Not supported |
 
-Supports mid-call reconfigure (keyterms, EOT thresholds, language hints) **in-band**, without a reconnect.
+Use this only when nothing else in the session needs PCM16. Silero VAD, a recorder and inbound audio processors all need PCM16 and turn passthrough off. The STT plugin would then receive PCM16 while it is configured for μ-law. Keep `linear16` in those sessions.
 
-## ElevenLabs — Scribe v2 Realtime
+See [Codecs, DTMF and transfer](/telephony/codecs-dtmf-transfer/) for the full rules.
 
-```ts
-import { ElevenLabsSTTPlugin } from '@kuralle-syrinx/elevenlabs';
+## Change settings during a call
 
-const stt = new ElevenLabsSTTPlugin();
-await stt.initialize(bus, {
-  api_key: process.env.ELEVENLABS_API_KEY!,
-  sample_rate: 16000,
-});
-```
+Deepgram Nova and Flux accept new key terms and thresholds mid-call. See [Reconfigure STT](/reference/stt-reconfigure/).
 
-| Key | Default | Notes |
-|---|---|---|
-| `api_key` | — | Required. |
-| `sample_rate` | `16000` | |
+## Reconnection
 
-Owns its own endpointing (`provider_stt`) — you don't need a separate VAD or endpointer alongside it.
+Every STT plugin reconnects after a dropped socket and replays the audio it had not finished. `replay_buffer_size` sets how many frames it keeps. The default is `64`.
 
-## Google Cloud Speech-to-Text v2
+When a plugin cannot recover, use [SttFailoverPool](/guides/failover-and-resilience/) to switch provider.
 
-```ts
-import { GoogleSTTPlugin } from '@kuralle-syrinx/google';
+## Related pages
 
-const stt = new GoogleSTTPlugin();
-await stt.initialize(bus, {
-  api_key: process.env.GOOGLE_API_KEY!,
-  project_id: process.env.GOOGLE_PROJECT_ID!,
-  language: 'en-US',
-  model: 'latest_long',
-  confidence_threshold: 0,
-});
-```
-
-| Key | Default | Notes |
-|---|---|---|
-| `api_key` | — | Required. |
-| `project_id` | — | Required. |
-| `language` / `language_codes` | `en-US` | `language_codes` accepts multiple for auto-detect. |
-| `model` | `latest_long` | |
-| `location` | `global` | |
-| `recognizer` | `_` | |
-| `confidence_threshold` | `0` | Results below this confidence are dropped rather than emitted. |
-| `encoding` | `LINEAR16` | |
-
-## Grok (xAI)
-
-```ts
-import { GrokSTTPlugin } from '@kuralle-syrinx/grok/stt';
-
-const stt = new GrokSTTPlugin();
-await stt.initialize(bus, {
-  api_key: process.env.XAI_API_KEY!,
-  language: 'en',
-  sample_rate: 16000,
-});
-```
-
-| Key | Default | Notes |
-|---|---|---|
-| `api_key` | — | Required. |
-| `language` | `en` | |
-| `sample_rate` | `16000` | |
-
-## Choosing between them
-
-- **Turn-taking already solved and want to run on the Workers edge?** Deepgram Flux is the only semantic-EOT provider that doesn't need a local ONNX model.
-- **Want the most battle-tested silence-based endpointing?** Deepgram Nova.
-- **Already on ElevenLabs for TTS?** ElevenLabs STT shares your account and billing.
-- **On GCP already?** Google Cloud Speech-to-Text v2.
-
-See [STT reconfigure](/reference/stt-reconfigure/) for which of these support mid-call biasing, and [Usage & pricing](/reference/usage-and-pricing/) for cited rates.
+- [Providers](/providers/overview/)
+- [Text-to-speech](/providers/tts/)
+- [Build a voice agent](/guides/building-a-voice-agent/)

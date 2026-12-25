@@ -1,43 +1,55 @@
 # @kuralle-syrinx/mastra
 
-The Mastra adapter for the Syrinx [`Reasoner`](../core/README.md#the-reasoner-seam) seam: **`fromMastraAgent(agent) → Reasoner`**. Drop it into [`ReasoningBridge`](../aisdk/README.md) to drive the voice pipeline with a Mastra `Agent` instead of a raw AI SDK backend — no pipeline change.
+Runs a [Mastra](https://mastra.ai) agent inside a [Syrinx](https://github.com/kuralle/syrinx) voice agent.
 
-## Usage
+It works on Node.js 22. On Cloudflare Workers it needs the `nodejs_compat` compatibility flag, because Mastra uses Node.js modules.
 
-```ts
-import { Agent } from "@mastra/core/agent";
-import { createOpenAI } from "@ai-sdk/openai";
-import { ReasoningBridge } from "@kuralle-syrinx/aisdk";
-import { fromMastraAgent } from "@kuralle-syrinx/mastra";
+## Install
 
-const agent = new Agent({
-  name: "support",
-  instructions: "You are a helpful voice assistant.",
-  model: createOpenAI({ apiKey })("gpt-4.1-mini"),
-});
-session.registerPlugin("bridge", new ReasoningBridge(fromMastraAgent(agent)));
+```bash
+npm install @kuralle-syrinx/mastra @kuralle-syrinx/aisdk @kuralle-syrinx/core \
+  @mastra/core @ai-sdk/openai
 ```
 
-## How it maps
+`@mastra/core` is a peer dependency. Use version `1.41.0` or later, below `2.0.0`.
 
-`fromMastraAgent` awaits `agent.stream(messages)` and iterates `output.fullStream` (a `ReadableStream<{type,payload}>`), mapping each chunk → `ReasoningPart`:
+## Use
 
-| Mastra chunk | → |
-|---|---|
-| `text-delta` (`payload.text`) | `text-delta` |
-| `tool-call` (`payload.{toolCallId,toolName,args}`) | `tool-call` |
-| `tool-result` (`payload.{toolCallId,toolName,result}`) | `tool-result` |
-| `tool-call-suspended` (`payload.suspendPayload`, `output.runId`) | terminal `suspended` (Sprint 3 / suspend-resume) |
-| `finish` (`payload.stepResult.reason`) | `finish` (stop/tool/length) or terminal `error` for abnormal reasons |
-| `error` (`payload.error`) | terminal `error` |
-| anything else | dropped |
+```ts
+import { Agent } from '@mastra/core/agent';
+import { ReasoningBridge } from '@kuralle-syrinx/aisdk';
+import { fromMastraAgent, type MastraAgentLike } from '@kuralle-syrinx/mastra';
+import { createOpenAI } from '@ai-sdk/openai';
 
-Verified against `@mastra/core@1.41.0`. A `turn.resume` routes to `agent.resumeStream(data, {runId})` instead of `stream(...)`. No buffering — each chunk is yielded immediately.
+const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-`MastraAgentLike` is the minimal structural type the adapter needs (`stream` + `resumeStream`) — the concrete `@mastra/core` `Agent` satisfies it.
+const agent = new Agent({
+  id: 'support',
+  name: 'support',
+  instructions: 'You are a helpful voice assistant. Keep replies short.',
+  model: openai('gpt-4.1-mini'),
+});
 
-## Gotchas
+export const createBridge = (): ReasoningBridge =>
+  new ReasoningBridge(fromMastraAgent(agent as unknown as MastraAgentLike));
+```
 
-- **`@mastra/core` is a `peerDependency`** — the consumer instantiates and owns the `Agent` (and its Mastra version). The adapter only touches `stream`/`resumeStream`/`fullStream`/`runId`.
-- **Node / `nodejs_compat` only.** `@mastra/core` imports `events`/`fs`/`path`/`crypto` and won't bundle for a plain browser/edge target (`--platform=browser`). On Cloudflare Workers it requires `nodejs_compat` (see `@kuralle-syrinx/server-workers-mastra`). The lean AI-SDK product worker deliberately keeps Mastra out of its bundle.
-- **History stays bridge-owned** (RFC §4.5): run the agent stateless-per-turn (no Mastra memory) so the bridge's spoken-prefix barge-in remains authoritative.
+Register the bridge in the `bridge` slot of a `VoiceAgentSession`.
+
+The cast is needed because Mastra's `Agent` type is stricter than the small interface that the adapter uses. It has no effect at run time.
+
+## Things to know
+
+- **History:** `ReasoningBridge` keeps the conversation and sends it with each turn. Do not turn on Mastra memory as well, or messages appear twice.
+- **Suspended tools:** when a Mastra tool suspends, the caller hears the prompt and the next answer resumes the run. Pass a `runStore` to `ReasoningBridge` so that the pause survives a restart.
+- **Workers:** `@kuralle-syrinx/server-workers-mastra` is a complete example with suspend and resume.
+
+## Documentation
+
+- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
+- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/mastra)
+
+## License
+
+MIT

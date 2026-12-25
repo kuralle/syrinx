@@ -1,62 +1,181 @@
 ---
-title: Packet reference
-description: Selected bus packets — audio, transcripts, usage, telephony, reconfigure.
+title: Packets
+description: Every packet kind on the Syrinx 6.0.0 PipelineBus, with its fields, and how to subscribe, push and test packets.
 ---
 
-Syrinx is packet-driven: components communicate over a `PipelineBus`. Factories live in `@kuralle-syrinx/core` (`packet-factories.ts`); the kinds below are the ones most relevant to building on the engine.
+Plugins and sessions communicate through packets on `session.bus`. Types come from `@kuralle-syrinx/core`.
 
-## Unknown kinds are forwarded
+## Subscribe
 
-**Unknown packet kinds are forwarded, never rejected.** `VoicePacket.kind` is an open `string`. Core never switches exhaustively over the packet type: a kind core has never seen flows through `PipelineBus` to any handler registered for it, is routed to `Route.Main` unless the provider declares otherwise, and is neither dropped nor logged as an error.
+`bus.on` infers the packet type from its kind. It returns a function that unsubscribes.
 
-The exported unions (`InputPacket`, `InterruptPacket`, `LlmPacket`, `TtsPacket`, `AnyErrorPacket`, `ObservabilityPacket`, `DelegatePacket`, and `RecordAssistantAudioPacket`) are conveniences for narrowing well-known kinds; they are not the set of kinds the bus accepts. `RecordAssistantAudioPacket` is narrowing-only for the two known `record.assistant_audio` shapes.
+```ts
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
 
-Third-party kinds use a vendor prefix (`acme.frame`, never `tts.frame`) so they cannot collide with a future core kind.
+export function logTranscripts(session: VoiceAgentSession): () => void {
+  return session.bus.on('stt.result', ({ contextId, text, confidence }) => {
+    console.log(contextId, text, confidence);
+  });
+}
+```
 
-Convenience unions are narrowing-only:
+A handler that returns a promise needs a dispatch mode:
 
-- `InputPacket` — well-known input kinds.
-- `InterruptPacket` — well-known interruption kinds.
-- `LlmPacket` — well-known LLM kinds.
-- `TtsPacket` — well-known TTS kinds.
-- `AnyErrorPacket` — well-known error kinds.
-- `ObservabilityPacket` — well-known observability kinds.
-- `DelegatePacket` — well-known delegate lifecycle kinds.
-- `RecordAssistantAudioPacket` — the two well-known assistant-recording shapes.
+```ts
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
 
-## Audio & transcripts
+export function saveTurns(session: VoiceAgentSession, save: (text: string) => Promise<void>): void {
+  session.bus.on('eos.turn_complete', async ({ text }) => save(text), { serial: true });
+}
+```
 
-| Kind | Direction | Notes |
-|---|---|---|
-| `user.audio_received` | in | raw caller audio; the session fans it to `stt.audio` / `vad.audio` / `eos.audio` |
-| `stt.audio` | in | canonical STT ingress — plugins subscribe to this only |
-| `stt.interim` / `stt.partial` | out | live transcript (partial carries word timings) |
-| `stt.result` | out | final transcript segment (`text`, `confidence`, `language`, `provider`) |
-| `eos.turn_complete` | out | end of turn (drives the reasoner) |
-| `eos.interim` / `eos.retracted` | out | eager end-of-turn + retraction (Flux; speculative generation) |
-
-## Usage & observability
-
-| Kind | Notes |
+| Mode | Behaviour |
 |---|---|
-| `usage.recorded` | `stage: "llm" \| "stt" \| "tts"` + provider/model + quantity (tokens / `audioSeconds` / `characters`) |
-| `metric.conversation` | low-cardinality metrics (`layer: "infrastructure" \| "conversation"`) |
-| `acoustic.signal` | prosody / backchannel / interruption / primary-speaker / cadence |
+| `{ serial: true }` | One at a time, in order |
+| `{ concurrent: true }` | Starts at once, without waiting for earlier ones |
 
-## Telephony
+## Push
 
-| Kind | Notes |
+```ts
+import { Route, type VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function say(session: VoiceAgentSession, text: string): void {
+  session.bus.push(Route.Main, {
+    kind: 'inject.message',
+    contextId: session.currentContextId,
+    timestampMs: Date.now(),
+    text,
+  });
+}
+```
+
+## Fields on every packet
+
+| Field | Meaning |
 |---|---|
-| `dtmf.received` | inbound digit from the carrier |
-| `dtmf.send` | outbound digits (`[0-9*#wW]`, pause `w`/`W`) → Twilio `<Play digits>` / Telnyx `send_dtmf` |
-| `call.transfer` | `mode: "warm" \| "cold" \| "sip_refer"`, `target`, optional warm `summary` |
+| `kind` | The packet kind |
+| `contextId` | The turn it belongs to |
+| `timestampMs` | When it was created |
 
-:::caution[Preview]
-`dtmf.send` and `call.transfer` build the correct carrier command payloads today, but sending to a live IVR and bridging a live transfer are not yet certified against a real carrier.
-:::
+## User input
 
-## Reconfigure
-
-| Kind | Notes |
+| Kind | Fields |
 |---|---|
-| `stt.reconfigure` | mid-call keyterms / endpointing / language — see [STT reconfigure](/reference/stt-reconfigure/) |
+| `user.audio_received` | `audio`, `sampleRateHz`, `encoding` |
+| `user.text_received` | `text` |
+| `user.input` | `text` |
+| `dtmf.received` | `digit` |
+
+## Speech-to-text
+
+| Kind | Fields |
+|---|---|
+| `stt.audio` | `audio` |
+| `stt.interim` | `text` |
+| `stt.partial` | `text` |
+| `stt.result` | `text`, `confidence`, `language?`, `provider?`, `isTurnFinal?` |
+| `stt.finalize` | None |
+| `stt.reconfigure` | `partial` |
+| `stt.error` | `component`, `category`, `cause`, `isRecoverable` |
+
+## Voice activity and end of turn
+
+| Kind | Fields |
+|---|---|
+| `vad.audio`, `eos.audio` | `audio` |
+| `vad.speech_started`, `vad.speech_ended`, `vad.speech_activity` | Timing of speech |
+| `eos.interim` | `text` |
+| `eos.retracted` | None |
+| `eos.turn_complete` | `text`, `transcripts`, `endpointingOwner?`, `endpointingReason?` |
+
+## Interruptions
+
+| Kind | Fields |
+|---|---|
+| `interrupt.detected` | `source`: `vad`, `word` or `client` |
+| `interrupt.tts`, `interrupt.llm`, `interrupt.stt` | Stop one stage |
+| `turn.change` | A new turn started |
+
+## Reasoning
+
+| Kind | Fields |
+|---|---|
+| `llm.delta` | `text` |
+| `llm.done` | `text` |
+| `llm.tool_call` | `toolId`, `toolName`, `toolArgs` |
+| `llm.tool_result` | `toolId`, `toolName`, `result` |
+| `llm.client_message` | `payload` |
+| `llm.error` | `component`, `category`, `cause`, `isRecoverable` |
+| `reasoning.suspended`, `reasoning.resume` | A paused run and its answer |
+| `delegate.query`, `delegate.result` | A realtime model asked the reasoner |
+| `history_compaction` | Old messages were summarised |
+
+## Text-to-speech
+
+| Kind | Fields |
+|---|---|
+| `tts.text` | `text` |
+| `tts.done` | `text` |
+| `tts.audio` | `audio`, `sampleRateHz`, `encoding?` |
+| `tts.word_timestamps` | `words`: a list of `word`, `startMs`, `endMs` |
+| `tts.end` | The reply is fully synthesised |
+| `tts.playout_started` | The caller began to hear the reply |
+| `tts.playout_progress` | `playedOutMs`, `complete` |
+| `tts.error` | `component`, `category`, `cause`, `isRecoverable` |
+
+## Realtime timelines
+
+Only `RealtimeBridge` emits these packets. See [Two timelines](/providers/realtime/#two-timelines-in-one-conversation).
+
+| Kind | Fields |
+|---|---|
+| `user.turn_committed` | `turnId`, `exchangeId`, `text` |
+| `assistant.response_started` | `responseId`, `exchangeId` |
+| `assistant.response_completed` | `responseId`, `exchangeId`, `text` |
+| `assistant.response_interrupted` | `responseId`, `exchangeId`, `playedOutMs` |
+| `realtime.resumption_handle` | The provider's resume token |
+
+`TurnId`, `ResponseId` and `ExchangeId` are distinct types, so TypeScript stops you from mixing them.
+
+## Phone control
+
+| Kind | Fields |
+|---|---|
+| `dtmf.send` | `digits` |
+| `call.transfer` | `mode`, `target`, `summary?` |
+
+Build them with `dtmfSend` and `callTransfer`. See [Codecs, DTMF and transfer](/telephony/codecs-dtmf-transfer/).
+
+## Session control
+
+| Kind | Fields |
+|---|---|
+| `inject.message` | `text`, `mode?`. Speaks the text, or adds it as context |
+| `mode.switch_requested`, `mode.switch_completed` | Change between text and audio |
+| `session.disconnect` | End the session |
+| `interaction.backchannel`, `interaction.duck`, `interaction.resume` | Actions from an interaction policy |
+
+## Measurements
+
+| Kind | Fields |
+|---|---|
+| `metric.conversation` | `name`, `value` |
+| `usage.recorded` | `stage`, `provider?`, `model?` and usage counts |
+| `turn.localization` | `value`, `infrastructureBreached`, `conversationFlagged` |
+| `acoustic.signal` | A signal measured from the caller's audio |
+| `pipeline.error` | `component`, `category`, `cause`, `isRecoverable` |
+
+See [Observability](/reference/observability/).
+
+## Error categories
+
+`category` is one of `rate_limit`, `network_timeout`, `authentication`, `invalid_input`, `internal_fault` or `resource_exhausted`.
+
+## Add your own kind
+
+The bus forwards kinds it does not know. Prefix yours with your company or project name, such as `acme.sentiment`, so it cannot clash with a future Syrinx kind.
+
+## Related pages
+
+- [Architecture](/reference/architecture/)
+- [Testing an agent](/reference/testing/)

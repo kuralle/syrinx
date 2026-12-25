@@ -1,13 +1,20 @@
 ---
-title: Building a voice agent
-description: Wire a cascade or realtime pipeline, plug in your reasoner, and add tools.
+title: Build a voice agent
+description: Wire a cascade, realtime or half-cascade pipeline with Syrinx 6.0.0, then add tools, turn detection and your own agent framework.
 ---
 
-A Syrinx voice agent is a `VoiceAgentSession` — the runtime — fed by a transport, with a **pipeline** (STT + TTS, or a realtime front) and a **reasoner** (your LLM or agent). This guide wires each piece.
+This guide has a recipe for each common setup. If you have not built an agent yet, start with the [Quickstart](/getting-started/quickstart/).
 
-## Cascade: STT → reasoner → TTS
+Every recipe returns a `VoiceAgentSession` that has not started. A Syrinx transport starts it. If you run a session yourself, register every plugin, then call `await session.start()` once.
 
-Per-slot config (API keys, model, voice) goes in the `VoiceAgentSession` constructor; the plugin instances are registered by slot — `stt`, the reasoner `bridge`, and `tts`:
+## Build a cascade
+
+A cascade needs plugins in three slots: `stt`, `bridge` and `tts`.
+
+```bash
+npm install @kuralle-syrinx/core @kuralle-syrinx/deepgram @kuralle-syrinx/cartesia \
+  @kuralle-syrinx/aisdk ai @ai-sdk/openai
+```
 
 ```ts
 import { VoiceAgentSession } from '@kuralle-syrinx/core';
@@ -18,98 +25,211 @@ import { createOpenAI } from '@ai-sdk/openai';
 
 const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
-const session = new VoiceAgentSession({
-  plugins: {
-    stt: { api_key: process.env.DEEPGRAM_API_KEY!, model: 'nova-3', sample_rate: 16000, emit_eos_on_final: true },
-    bridge: {},
-    tts: { api_key: process.env.CARTESIA_API_KEY!, voice_id: process.env.CARTESIA_VOICE_ID! },
-  },
-  endpointingOwner: 'provider_stt',
-});
-
-session.registerPlugin('stt', new DeepgramSTTPlugin());
-session.registerPlugin('bridge', new ReasoningBridge(fromStreamText({
-  model: openai('gpt-4.1-mini'),
-  system: 'You are a helpful voice assistant. Keep your replies short.',
-})));
-session.registerPlugin('tts', new CartesiaTTSPlugin());
-
-// Register every plugin first, then start: `start()` runs the init chain and
-// starts draining the bus. Until it resolves, the session does nothing.
-await session.start();
+export function createAgent(): VoiceAgentSession {
+  const session = new VoiceAgentSession({
+    plugins: {
+      stt: { api_key: process.env.DEEPGRAM_API_KEY, model: 'nova-3', sample_rate: 16000 },
+      bridge: { max_history_turns: 12 },
+      tts: { api_key: process.env.CARTESIA_API_KEY, sample_rate: 16000 },
+    },
+    endpointingOwner: 'provider_stt',
+  });
+  session.registerPlugin('stt', new DeepgramSTTPlugin());
+  session.registerPlugin('bridge', new ReasoningBridge(fromStreamText({
+    model: openai('gpt-4.1-mini'),
+    system: 'You are a helpful voice assistant. Keep your replies short.',
+  })));
+  session.registerPlugin('tts', new CartesiaTTSPlugin());
+  return session;
+}
 ```
 
-:::tip
-This is a runnable example, not a sketch — [`hello-voice-agent.ts`](https://github.com/kuralle/syrinx/blob/main/examples/02-hello-voice-headless/src/hello-voice-agent.ts) is this exact agent with a `main()` that feeds it a WAV fixture and prints the turn. Run it in one command: see [Run it locally](/getting-started/run-it-locally/).
-:::
+## Add tools
 
-Each plugin only cares about the packets it consumes and produces:
-
-- The **STT plugin** consumes `stt.audio` (the canonical audio ingress) and emits `stt.interim` / `stt.result`.
-- The **reasoner bridge** consumes `stt.result` and `eos.turn_complete`, and emits `llm.delta` / `llm.done` (or a recoverable `llm.error`).
-- The **TTS plugin** consumes `tts.text` and emits `tts.audio`.
-
-Turn-taking — deciding when the user is done talking, and handling barge-in — is owned by the session's [interaction policy](/concepts/overview/#the-interaction-policy-owns-turn-taking), not by the STT or TTS plugin.
-
-## Realtime: speech-to-speech
-
-For the lowest-latency path, wrap a realtime adapter in a `RealtimeBridge` instead of a cascade:
-
-```ts
-import { RealtimeBridge, fromOpenAIRealtime } from '@kuralle-syrinx/realtime';
-import { createNodeWsSocket } from '@kuralle-syrinx/ws/node';
-
-const adapter = fromOpenAIRealtime({
-  apiKey: process.env.OPENAI_API_KEY!,
-  socketFactory: createNodeWsSocket,
-});
-
-session.registerPlugin('realtime', new RealtimeBridge(adapter));
-```
-
-Run the session with `endpointingOwner: "timer"` — the realtime model owns its own turn detection, so no STT/VAD/TTS plugins are registered. See [Realtime providers](/providers/realtime/) for OpenAI, Gemini, and Grok.
-
-### Delegating to a reasoner from a realtime front
-
-A realtime model is a great conversational surface but a shallow reasoner — it doesn't run your tools or RAG well on its own. Pass a `Reasoner` as the bridge's second argument and a tool name as its third, and the realtime front delegates to it as a tool call while staying the voice the user hears:
+Define tools with the AI SDK and pass them to `fromStreamText`. Set `stopWhen` so the model can speak after a tool call.
 
 ```ts
 import { fromStreamText } from '@kuralle-syrinx/aisdk';
-
-const reasoner = fromStreamText({ model, system, tools: { lookupOrder } });
-const adapterWithTool = fromOpenAIRealtime({
-  ...opts,
-  tools: [{ name: 'ask_backend', description: '...', parameters: { /* JSON Schema */ } }],
-});
-
-session.registerPlugin('realtime', new RealtimeBridge(adapterWithTool, reasoner, 'ask_backend'));
-```
-
-The bridge feeds the reasoner's answer back to the front model as a structured result so it repeats facts faithfully instead of paraphrasing, and the session emits `tool_call_cue` events (`started` / `delayed` / `complete` / `failed`) your client can use to show a "thinking" indicator while the reasoner runs.
-
-## Half-cascade: a realtime front with Syrinx TTS
-
-If you want a realtime front's reasoning but a specific TTS voice or language, run the front text-only and let a Syrinx TTS plugin speak the transcript — see the `modalities: ["text"]` option on realtime adapters in [Realtime providers](/providers/realtime/).
-
-## Adding tools to a cascade reasoner
-
-Tools are just part of your reasoner backend's config — the AI SDK and Mastra adapters pass them straight through:
-
-```ts
-import { tool } from 'ai';
+import { createOpenAI } from '@ai-sdk/openai';
+import { stepCountIs, tool } from 'ai';
 import { z } from 'zod';
 
+const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
 const lookupOrder = tool({
-  description: 'Look up an order by id',
-  parameters: z.object({ orderId: z.string() }),
-  execute: async ({ orderId }) => ({ status: 'shipped' }),
+  description: 'Look up an order by its ID',
+  inputSchema: z.object({ orderId: z.string() }),
+  execute: async ({ orderId }) => ({ orderId, status: 'shipped' }),
 });
 
-const reasoner = fromStreamText({ model, system, tools: { lookupOrder } });
+export const reasoner = fromStreamText({
+  model: openai('gpt-4.1-mini'),
+  system: 'You help callers track orders.',
+  tools: { lookupOrder },
+  stopWhen: stepCountIs(3),
+});
 ```
 
-The bridge emits `llm.tool_call` / `llm.tool_result` on the bus as the reasoner invokes tools, so you can observe or log tool use without touching the reasoner itself.
+The session emits `agent_tool_call` and `agent_tool_result` events for each call.
 
-## On Cloudflare Workers
+## Use your own agent framework
 
-The same pipeline and reasoner run under `withVoice(Agent, { stt, tts, reasoner })` on the Workers edge — see [Deploy on Cloudflare](/guides/deploy-on-cloudflare/).
+Anything that implements `Reasoner` can drive the `bridge` slot.
+
+| Framework | Package | Adapter |
+|---|---|---|
+| Vercel AI SDK model | `@kuralle-syrinx/aisdk` | `fromStreamText(config)` |
+| Vercel AI SDK agent | `@kuralle-syrinx/aisdk` | `fromAiSdkAgent(agent)` |
+| Mastra | `@kuralle-syrinx/mastra` | `fromMastraAgent(agent as unknown as MastraAgentLike)` |
+| Kuralle | `@kuralle-syrinx/kuralle` | `fromKuralleRuntime(runtime, { sessionId })` |
+
+For example, with a Kuralle runtime:
+
+```ts
+import { ReasoningBridge } from '@kuralle-syrinx/aisdk';
+import { fromKuralleRuntime } from '@kuralle-syrinx/kuralle';
+import { createRuntime, defineAgent, MemoryStore } from '@kuralle-agents/core';
+import { createOpenAI } from '@ai-sdk/openai';
+
+const openai = createOpenAI({ apiKey: process.env.OPENAI_API_KEY });
+
+const runtime = createRuntime({
+  agents: [defineAgent({
+    id: 'assistant',
+    model: openai('gpt-4.1-mini'),
+    instructions: 'You are a helpful voice assistant. Keep your replies short.',
+  })],
+  defaultAgentId: 'assistant',
+  sessionStore: new MemoryStore(),
+});
+
+export const createBridge = (sessionId: string) =>
+  new ReasoningBridge(fromKuralleRuntime(runtime, { sessionId }));
+```
+
+Create the runtime once per process. Create the bridge once per conversation. To write your own adapter, see the [Reasoner reference](/reference/reasoner/).
+
+## Improve turn detection
+
+### Use Deepgram Flux
+
+Flux decides that a turn ended from what the caller said. It needs no local model, so it also works on Cloudflare Workers. Replace `DeepgramSTTPlugin` with `DeepgramFluxSTTPlugin` and keep `endpointingOwner: 'provider_stt'`.
+
+### Use Smart Turn on Node.js
+
+`PipecatEOSPlugin` from `@kuralle-syrinx/pipecat-smart-turn` runs a local turn model. Add Silero VAD and set the owner to `'smart_turn'`.
+
+This example shows only the turn-detection plugins. Add the `stt`, `bridge` and `tts` plugins from [Build a cascade](#build-a-cascade).
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { SileroVADPlugin } from '@kuralle-syrinx/silero-vad';
+import { PipecatEOSPlugin } from '@kuralle-syrinx/pipecat-smart-turn';
+
+const session = new VoiceAgentSession({
+  plugins: { stt: {}, vad: { threshold: 0.5 }, eos: {}, bridge: {}, tts: {} },
+  endpointingOwner: 'smart_turn',
+});
+session.registerPlugin('vad', new SileroVADPlugin());
+session.registerPlugin('eos', new PipecatEOSPlugin());
+```
+
+### Let the model judge unfinished turns
+
+Turn-completion tagging adds an instruction to the system prompt. When the caller stops mid-sentence, Syrinx holds the reply and joins the next words to the turn.
+
+```ts
+import { ReasoningBridge } from '@kuralle-syrinx/aisdk';
+import type { Reasoner } from '@kuralle-syrinx/core';
+
+export const createBridge = (reasoner: Reasoner) =>
+  new ReasoningBridge(reasoner, {
+    turnCompletionTagging: { enabled: true, shortWaitMs: 5000, longWaitMs: 10000 },
+  });
+```
+
+## Use a realtime model
+
+A realtime model replaces the STT, reasoner and TTS stages. Register a `RealtimeBridge` and set `endpointingOwner: 'timer'`, because the model owns turn detection.
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { RealtimeBridge, fromOpenAIRealtime } from '@kuralle-syrinx/realtime';
+import { createNodeWsSocket } from '@kuralle-syrinx/ws/node';
+
+export function createRealtimeAgent(): VoiceAgentSession {
+  const front = fromOpenAIRealtime({
+    apiKey: process.env.OPENAI_API_KEY ?? '',
+    socketFactory: createNodeWsSocket,
+    instructions: 'You are a helpful voice assistant. Keep your replies short.',
+  });
+  const session = new VoiceAgentSession({
+    plugins: { realtime: {} },
+    endpointingOwner: 'timer',
+  });
+  session.registerPlugin('realtime', new RealtimeBridge(front));
+  return session;
+}
+```
+
+To let the realtime model hand hard questions to a slower reasoner, follow [the talking–thinking model](/guides/talking-thinking/).
+
+## Build a half-cascade
+
+Ask the realtime model for text only, set `textOnly: true` on the bridge, and register a TTS plugin.
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { CartesiaTTSPlugin } from '@kuralle-syrinx/cartesia';
+import { RealtimeBridge, fromOpenAIRealtime } from '@kuralle-syrinx/realtime';
+import { createNodeWsSocket } from '@kuralle-syrinx/ws/node';
+
+export function createHalfCascade(): VoiceAgentSession {
+  const front = fromOpenAIRealtime({
+    apiKey: process.env.OPENAI_API_KEY ?? '',
+    socketFactory: createNodeWsSocket,
+    modalities: ['text'],
+  });
+  const session = new VoiceAgentSession({
+    plugins: { realtime: {}, tts: { api_key: process.env.CARTESIA_API_KEY } },
+    endpointingOwner: 'timer',
+  });
+  session.registerPlugin('realtime', new RealtimeBridge(front, undefined, undefined, { textOnly: true }));
+  session.registerPlugin('tts', new CartesiaTTSPlugin());
+  return session;
+}
+```
+
+## Serve the agent
+
+On Node.js, pass your factory to a transport from `@kuralle-syrinx/server-websocket`. Set `authorize` before you accept public traffic.
+
+```ts
+import { createVoiceWebSocketServer, installGracefulShutdown } from '@kuralle-syrinx/server-websocket';
+import { createAgent } from './agent.js';
+
+const server = await createVoiceWebSocketServer({
+  port: 4173,
+  path: '/ws',
+  createSession: () => createAgent(),
+  authorize: (request) => request.headers.origin === 'https://app.example.com',
+  maxConcurrentSessions: 100,
+});
+
+installGracefulShutdown(server);
+```
+
+An `Origin` check stops other websites. It does not identify a user, so check a session cookie or a signed token as well.
+
+| Target | Page |
+|---|---|
+| Phone calls | [Telephony](/telephony/overview/) |
+| Cloudflare Workers | [Deploy on Cloudflare](/guides/deploy-on-cloudflare/) |
+| WebRTC | [WebRTC transport](/guides/webrtc-transport/) |
+| Your own web page | [Browser client](/reference/browser-client/) |
+
+## Related pages
+
+- [How Syrinx works](/concepts/overview/)
+- [Failover and resilience](/guides/failover-and-resilience/)
+- [Testing an agent](/reference/testing/)

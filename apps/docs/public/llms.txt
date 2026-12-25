@@ -1,0 +1,72 @@
+# Syrinx
+
+> Syrinx is an open-source TypeScript engine for real-time voice agents. It connects browsers, phone carriers and WebRTC peers to any LLM or agent framework, and runs on Node.js 22 and Cloudflare Workers. Current version: 6.0.0. License: MIT.
+
+Facts to get right when you write code with Syrinx:
+
+- Packages are published as `@kuralle-syrinx/<name>`. The one exception is the scaffolder, `create-syrinx-agent`. All packages share one version. Install the same version of each.
+- `VoiceAgentSession` from `@kuralle-syrinx/core` runs one conversation. Set plugin options in `plugins.<slot>` with `snake_case` keys, then call `session.registerPlugin(slot, plugin)`. Slots: `stt`, `vad`, `eos`, `bridge`, `tts`, `realtime`.
+- Syrinx transports call `session.start()` for you. If you run a session yourself, register every plugin first and call `start()` once.
+- Set `endpointingOwner` to `provider_stt`, `smart_turn` or `timer`. Use `timer` with a realtime model. Only one component may end a turn.
+- `ReasoningBridge` from `@kuralle-syrinx/aisdk` goes in the `bridge` slot and runs any `Reasoner`.
+- On Cloudflare Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to WebSocket provider plugins, and host the agent with `withVoice` from `@kuralle-syrinx/cf-agents`.
+- Session audio is mono PCM16. The browser wire format is `syrinx.audio.v2`.
+- `silero-vad` is pure WebAssembly with the model inside. `pipecat-smart-turn` uses a native ONNX runtime and needs Node.js, unless you pass your own predictor.
+- Voice servers accept any connection by default. Add authentication before you expose one.
+
+## Tutorials
+
+- [Introduction](https://syrinx.asyncdot.com/introduction/): What Syrinx does and which pipeline to choose
+- [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/): Build and talk to an agent from npm packages
+- [Run it locally](https://syrinx.asyncdot.com/getting-started/run-it-locally/): Run the example agent from the repository
+
+## Concepts
+
+- [How Syrinx works](https://syrinx.asyncdot.com/concepts/overview/): Pipelines, turns, interruptions, heard text and passthrough
+
+## How-to guides
+
+- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/): Recipes for cascade, realtime and half-cascade pipelines, tools and turn detection
+- [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/): A realtime model that delegates to a reasoner
+- [Background observer](https://syrinx.asyncdot.com/guides/background-observer/): Watch a conversation and step in
+- [Failover and resilience](https://syrinx.asyncdot.com/guides/failover-and-resilience/): Failover pools and the circuit breaker
+- [WebRTC transport](https://syrinx.asyncdot.com/guides/webrtc-transport/): Carry a session over a peer connection
+- [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/): Deploy, place in US-East, verify and roll back
+
+## Providers
+
+- [Providers](https://syrinx.asyncdot.com/providers/overview/): Every plugin, its package, class and runtime support
+- [Speech-to-text](https://syrinx.asyncdot.com/providers/stt/): Deepgram, ElevenLabs, Google and Grok options
+- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/): Cartesia, ElevenLabs, Deepgram, Grok, Gemini and OpenAI options
+- [Realtime models](https://syrinx.asyncdot.com/providers/realtime/): OpenAI Realtime, Gemini Live and Grok Voice
+
+## Telephony
+
+- [Telephony](https://syrinx.asyncdot.com/telephony/overview/): Compare carriers and see what is tested
+- [Twilio](https://syrinx.asyncdot.com/telephony/twilio/): Media Streams setup and webhook signatures
+- [Telnyx](https://syrinx.asyncdot.com/telephony/telnyx/): Media Streaming setup and codecs
+- [Codecs, DTMF and transfer](https://syrinx.asyncdot.com/telephony/codecs-dtmf-transfer/): Passthrough rules, touch-tones and transfers
+
+## Reference
+
+- [Architecture](https://syrinx.asyncdot.com/reference/architecture/): Layers, packages, bus routes and rules
+- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/): The `Reasoner` interface and bridge options
+- [Packets](https://syrinx.asyncdot.com/reference/packets/): Every packet kind and its fields
+- [Reconfigure STT](https://syrinx.asyncdot.com/reference/stt-reconfigure/): Change recognition settings during a call
+- [Observability](https://syrinx.asyncdot.com/reference/observability/): Events, metrics and latency fields
+- [Recording a call](https://syrinx.asyncdot.com/reference/recording/): Record to disk or R2
+- [Testing an agent](https://syrinx.asyncdot.com/reference/testing/): Packet tests, media evaluation and the CLI
+- [Browser client](https://syrinx.asyncdot.com/reference/browser-client/): Microphone, playback, messages and session views
+- [Usage and pricing](https://syrinx.asyncdot.com/reference/usage-and-pricing/): Usage counts, cost estimates and spend limits
+
+## Repository
+
+- [Source code](https://github.com/kuralle/syrinx): The pnpm monorepo
+- [Contributing](https://github.com/kuralle/syrinx/blob/main/CONTRIBUTING.md): Set up, build, test and release
+- [Provider testing](https://github.com/kuralle/syrinx/blob/main/PROVIDER-TESTING.md): From local tests to live calls
+- [Changelog](https://github.com/kuralle/syrinx/blob/main/CHANGELOG.md): Changes in each release
+
+## Optional
+
+- [Full documentation in one file](https://syrinx.asyncdot.com/llms-full.txt): Every page as plain text
+- [Shorter version](https://syrinx.asyncdot.com/llms-small.txt): The same pages, compressed

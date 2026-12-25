@@ -1,159 +1,106 @@
 ---
 title: Recording a call
-description: Write a time-aligned stereo conversation WAV — caller on the left, assistant on the right — plus per-speaker stems, an event log and a manifest.
+description: Record caller and agent audio to disk on Node.js, or to R2 on Cloudflare Workers.
 ---
 
-When someone says *"it talked over me"* or *"it cut me off"*, a transcript cannot settle
-it and a memory of the call is not evidence. `@kuralle-syrinx/recorder` writes the two
-speakers onto one timeline so overlap is visible.
+Syrinx records each speaker separately and also writes a stereo mix. The caller is on the left channel and the agent is on the right.
+
+Tell callers that you record them. Many countries require it.
+
+## Record on Node.js
 
 ```bash
 npm install @kuralle-syrinx/recorder
 ```
 
-## Attach it
-
 ```ts
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
 import { attachRecorder } from '@kuralle-syrinx/recorder';
 
-const session = new VoiceAgentSession({ plugins: { /* … */ } });
-const recording = attachRecorder(session, { outputDir: './recordings' });
-
-// … run the conversation …
-
-await session.close();
-console.log(recording.files?.conversationAudioPath);
+export function record(session: VoiceAgentSession, sessionId: string) {
+  return attachRecorder(session, { outputDir: './recordings', sessionId });
+}
 ```
 
-`files` is `null` until the session initializes the plugin, and final once it closes —
-so read it after `close()`, not before.
-
-## What you get
-
-From a real 11-second turn:
+Call it before `session.start()`. After `session.close()`, read the paths from `files` on the result.
 
 | File | Contents |
-| --- | --- |
-| `conversation.wav` | 2ch 16 kHz — **caller left, assistant right**, one timeline |
-| `user_audio.pcm` | caller stem, mono, at the negotiated uplink rate |
-| `assistant_audio.pcm` | assistant stem, mono, at the synthesis rate |
-| `events.jsonl` | every bus packet in order (993 on that turn) |
-| `manifest.json` | paths, sample rates, durations, byte counts |
+|---|---|
+| `conversation.wav` | Stereo mix, aligned to what the caller heard |
+| `user_audio.pcm` | Caller audio, mono PCM16 |
+| `assistant_audio.pcm` | Agent audio, mono PCM16 |
+| `events.jsonl` | One line for each packet |
+| `manifest.json` | Sample rates, sizes and durations |
 
-The stems keep each side's native rate; the conversation WAV resamples to a common one
-so the channels line up.
+The agent channel follows the playback clock. If the caller interrupted, the recording stops where the caller stopped hearing.
 
-## The alignment is the point
+### Check a recording
 
-Assistant audio is re-anchored onto the **playout clock** from `tts.playout_progress`,
-not the moment TTS generated it. Those are not the same instant — synthesis finishes
-well before the caller has heard the sentence. Positioning by generation time would
-draw the agent replying earlier than it actually spoke, which is exactly the error you
-are trying to detect when investigating an interruption.
+`validateVoiceSessionRecorderManifest(manifest)` returns a list of problems. An empty list means that the recording is complete.
 
-:::note[Headless runs position differently]
-With no paced transport wired — a fixture replay, for instance — no playout signal
-arrives, and generation-arrival positioning is kept instead. The manifest records which
-applied, so a recording never silently misrepresents its own timeline.
-:::
+## Record on Cloudflare Workers
 
-## Reading a recording
-
-A clean, non-overlapping turn looks like this when you measure the two channels:
-
-```
-LEFT  (caller)     peak 32767   non-silent 23.5%
-RIGHT (assistant)  peak 27686   non-silent 25.9%
-overlap             0.0%
-```
-
-Non-zero overlap means the two spoke at once. That is not automatically a bug — barge-in
-*should* produce overlap — but unexplained overlap on a turn where nobody interrupted is
-a real finding.
-
-### Transcribe each channel
-
-Levels prove a file is not empty; they cannot catch a channel swap or TTS speaking text
-the reasoner never produced. Transcribing each side with an **independent** STT can. On
-the recording above, whisper — which never saw the engine's output — returned:
-
-```
-LEFT  (caller)     "What's the application deadline for the computer science masters?"
-RIGHT (assistant)  "Please specify the University for the application deadline."
-```
-
-matching the engine's reported transcript and reply exactly. That is the check worth
-automating: it proves the caller landed left, the assistant landed right, and the voice
-spoke what the reasoner generated.
-
-`validateVoiceSessionRecorderManifest(manifest)` returns a list of problems, empty when
-the manifest is internally consistent. Worth running in CI: a recording that wrote zero
-bytes should fail a build rather than pass because the file exists.
-
-## Recording on Cloudflare
-
-On Workers the recorder is `R2EdgeRecorder`, which implements the same
-`EdgeRecorder` interface the edge host injects:
+Return an `R2EdgeRecorder` from the `recorder` option of `withVoice`:
 
 ```ts
 import { R2EdgeRecorder } from '@kuralle-syrinx/cf-agents/r2-recorder';
 
-const recorder = new R2EdgeRecorder({
-  bucket: env.RECORDINGS,          // R2 binding
-  sessionId,
-  startedAtMs: Date.now(),
-  storageClass: 'InfrequentAccess', // recordings are write-once, rarely read
-});
+interface Env {
+  RECORDINGS: R2Bucket;
+}
+
+export const recorder = (env: Env, { sessionId }: { sessionId: string }) =>
+  new R2EdgeRecorder({
+    bucket: env.RECORDINGS,
+    sessionId,
+    startedAtMs: Date.now(),
+  });
 ```
 
-Objects land at `recordings/<sessionId>/<startedAtMs>/` — `user.wav`,
-`assistant.wav`, `conversation.wav`, `manifest.json`.
+| Option | Default | Meaning |
+|---|---|---|
+| `bucket` | Required | R2 binding |
+| `sessionId` | Required | Used in the object key |
+| `startedAtMs` | Required | Used in the object key |
+| `keyPrefix` | `recordings` | First part of the key |
+| `storageClass` | Bucket default | R2 storage class |
+| `maxBytesPerStream` | No limit | Limit for each speaker |
 
-:::caution[Storage class is fixed at create]
-For a multipart upload the class is set at `createMultipartUpload`; setting it on the
-parts does nothing. Measured against a real bucket: with the class applied only to
-plain puts, every stem over 5 MiB silently stayed `Standard` while the small ones
-honoured it — so the large objects the setting exists for were the ones missing it.
-:::
+Files are saved under `recordings/<sessionId>/<startedAtMs>/` as `user.wav`, `assistant.wav`, `conversation.wav` and `manifest.json`.
 
-## Any S3-compatible bucket
-
-`S3ObjectStore` speaks the S3 REST API, so recordings can land in AWS S3, R2's S3
-endpoint, MinIO, Backblaze B2 or Wasabi:
+### Write to S3-compatible storage
 
 ```ts
 import { S3ObjectStore } from '@kuralle-syrinx/cf-agents/s3-store';
 
-const store = new S3ObjectStore({
-  bucket: 'recordings',
-  endpoint: 'https://<account-id>.r2.cloudflarestorage.com', // or s3.<region>.amazonaws.com
-  accessKeyId: env.S3_ACCESS_KEY_ID,
-  secretAccessKey: env.S3_SECRET_ACCESS_KEY,
-  region: 'auto',        // R2 ignores it, SigV4 still signs one
-  forcePathStyle: true,  // required by R2 and MinIO
-});
+interface Env {
+  S3_ACCESS_KEY_ID: string;
+  S3_SECRET_ACCESS_KEY: string;
+}
+
+export const store = (env: Env) =>
+  new S3ObjectStore({
+    bucket: 'calls',
+    endpoint: 'https://s3.us-east-1.amazonaws.com',
+    region: 'us-east-1',
+    accessKeyId: env.S3_ACCESS_KEY_ID,
+    secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+  });
 ```
 
-It signs SigV4 over `fetch` rather than bundling an AWS SDK, because this runs inside
-a Worker where bundle size is the constraint.
+`S3ObjectStore` implements the `ObjectStore` interface: `put`, `createMultipart`, `uploadPart`, `completeMultipart` and `abortMultipart`. `R2EdgeRecorder` accepts only an R2 binding. To record to S3, write an `EdgeRecorder` that saves through this store.
 
-Both stores implement `ObjectStore` — five methods, no storage assumptions — so the
-timeline logic has exactly one implementation regardless of where bytes land.
+The class is unit-tested. It has not been verified against a live S3 service.
 
-:::note[Not yet verified against a live S3 endpoint]
-The S3 store's wire format is covered by tests against an injected `fetch`, but it has
-not been run against a real S3 server. The R2 binding path *has* been, and that run
-found a real bug a mocked bucket could not. Treat the S3 path as less proven until
-someone points it at a live bucket.
-:::
+## Effect on phone audio
 
-## Building the mix yourself
+A recorder needs PCM16, so it turns off [audio passthrough](/telephony/codecs-dtmf-transfer/#audio-passthrough). Keep STT on PCM16 in sessions that you record.
 
-The `./wav` subpath exports `interleaveStereoPcm16` and `pcm16ToWav` if you would rather
-assemble the stereo file from the stems on your own terms.
+## Record in the browser
 
-## Next
+`TurnAudioRecorder` from `@kuralle-syrinx/browser-client/turn-recorder` keeps the caller's last turns in memory. Use it to save a turn as a test fixture. See [Browser client](/reference/browser-client/).
 
-- [Background observer](/guides/background-observer/) — the other thing you attach to a
-  live session, for guardrails rather than evidence.
-- [Observability](/reference/observability/) — metrics and the packet stream.
+## Related pages
+
+- [Testing an agent](/reference/testing/)
+- [Deploy on Cloudflare Workers](/guides/deploy-on-cloudflare/)

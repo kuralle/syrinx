@@ -1,44 +1,67 @@
 # @kuralle-syrinx/test
 
-Scripted fake plugins used by **Syrinx's own unit tests**.
+Scripted plugins for testing [Syrinx](https://github.com/kuralle/syrinx) voice pipelines without providers, keys or a network.
 
-> Scripted fake STT/TTS/LLM plugins for testing Syrinx voice pipelines
+They prove that your wiring works. They cannot show whether the agent understands people, because you write the transcript yourself.
 
-## This is internal tooling, not the way to test your agent
-
-These fakes exist so the engine's own test suite can assert turn-taking,
-interruption and error handling deterministically, without a provider. They are
-published because the workspace depends on them across package boundaries — not
-because they are a supported way to test an agent you are building.
-
-If you are testing your own voice agent, use fixtures instead. That path is real,
-end-to-end, and asserts the thing you actually care about:
+## Install
 
 ```bash
-# 1. Talk to your agent in the Studio, then "Save as fixture" on the turn.
-#    You get a WAV plus a sidecar carrying the expected transcript AND the
-#    capture config (sample rate, encoding) — a fixture without its config
-#    silently misleads on replay.
-
-# 2. Replay it. Exits non-zero when the transcript drifts.
-syrinx turn --in ./fixtures/my-turn.json --agent ./src/agent.ts#createAgent --json
+npm install --save-dev @kuralle-syrinx/test @kuralle-syrinx/core
 ```
 
-That runs your real pipeline against real providers and compares against a
-transcript a real caller produced — which a scripted fake, by construction, cannot
-tell you anything about.
+## Use
 
-See [Recording a call](https://syrinx.asyncdot.com/reference/recording/) and
-[Testing an agent](https://syrinx.asyncdot.com/reference/testing/).
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { FakeBridge, FakeSTT, FakeTTS } from '@kuralle-syrinx/test';
 
-## What is in here
+const stt = new FakeSTT();
+const session = new VoiceAgentSession({
+  plugins: {
+    stt: {
+      scriptedEvents: [
+        { kind: 'final', text: 'When is the deadline?', confidence: 0.95, ts: Date.now() },
+      ],
+    },
+    bridge: {
+      scriptedEvents: [{ kind: 'text', delta: 'It is March 1.' }, { kind: 'done' }],
+    },
+    tts: { scriptedAudioBatches: [] },
+  },
+});
+session.registerPlugin('stt', stt);
+session.registerPlugin('bridge', new FakeBridge());
+session.registerPlugin('tts', new FakeTTS());
 
-`FakeSTT`, `FakeTTS`, `FakeBridge`, `FakeVAD` — each a `VoicePlugin` whose script
-arrives through the session's `plugins` config (`scriptedEvents`,
-`scriptedAudioBatches`, `scriptedSpeechProbabilities`), like any other plugin's
-config. They take no constructor arguments.
+const reply = new Promise<string>((resolve) => {
+  session.on('agent_text_delta', ({ delta }) => resolve(delta));
+});
+await session.start();
+await stt.emitScripted('turn-1');
+console.log(await reply);
+await session.close();
+```
 
-Read `packages/cli/src/turn-runner.test.ts` in the repository for a working wiring.
+This prints `It is March 1.` In a plain script, end with `process.exit(0)`, because a timer can keep Node.js running after `close()`.
+
+## Plugins
+
+| Class | Script key | Behaviour |
+|---|---|---|
+| `FakeSTT` | `scriptedEvents` | Emits transcripts when you call `emitScripted(contextId)` |
+| `FakeBridge` | `scriptedEvents` | Replies when a turn ends |
+| `FakeTTS` | `scriptedAudioBatches` | Emits audio when it receives text |
+| `FakeVAD` | `scriptedSpeechProbabilities` | Emits speech events when you call `processFrame(contextId)` |
+
+`FakeBridge` events can be `text`, `tool_call`, `tool_result` or `done`.
+
+To test one plugin alone, use `pushPacket` and `collectPackets` from `@kuralle-syrinx/core/testing`.
+
+## Documentation
+
+- [Testing an agent](https://syrinx.asyncdot.com/reference/testing/)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/test)
 
 ## License
 

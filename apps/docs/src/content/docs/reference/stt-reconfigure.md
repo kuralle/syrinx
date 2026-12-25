@@ -1,39 +1,56 @@
 ---
-title: STT reconfigure
-description: Mid-call keyterm / endpointing / language biasing via the vendor-agnostic reconfigure seam.
+title: Reconfigure STT
+description: Change key terms, end-of-turn thresholds or language on a live Deepgram STT connection with the stt.reconfigure packet.
 ---
 
-Syrinx exposes a vendor-agnostic seam to reconfigure a streaming STT provider **mid-call**, without tearing down the session — the mechanism behind conversation-state-driven biasing.
+You can change speech recognition settings during a call. For example, add product names when the caller reaches the ordering step.
 
-## The seam
+## Send a change
 
-`SttReconfigurePartial` (in `@kuralle-syrinx/core`) is the vendor-neutral shape a provider applies what it can from and ignores the rest:
+Push an `stt.reconfigure` packet. Put the changes in `partial`. Fields you leave out stay as they are.
 
 ```ts
-interface SttReconfigurePartial {
-  keyterms?: readonly string[];        // bias recognition toward domain terms
-  eotThreshold?: number;               // end-of-turn thresholds (Flux)
-  eagerEotThreshold?: number;
-  eotTimeoutMs?: number;
-  endpointingMs?: number;              // silence endpointing (Nova)
-  vadThreshold?: number;
-  languageHints?: readonly string[];   // soft language bias
-  language?: string;                   // HARD language switch (e.g. "es-ES", or Nova-3 "multi")
-  contextText?: string;                // AssemblyAI-style agent-context biasing
+import { Route, type VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function expectOrderNumbers(session: VoiceAgentSession): void {
+  session.bus.push(Route.Main, {
+    kind: 'stt.reconfigure',
+    contextId: session.currentContextId,
+    timestampMs: Date.now(),
+    partial: { keyterms: ['order number', 'refund'], eotTimeoutMs: 8000 },
+  });
 }
 ```
 
-A `stt.reconfigure` bus packet routes through `VoiceAgentSession` to the plugin's `sttReconfigure.reconfigure(partial)`.
+## Fields
 
-## `languageHints` vs `language`
+| Field | Type | Meaning |
+|---|---|---|
+| `keyterms` | `string[]` | Words to favour |
+| `eotThreshold` | `number` | Confidence needed to end a turn |
+| `eagerEotThreshold` | `number` | Lower confidence that starts a reply early |
+| `eotTimeoutMs` | `number` | Silence that always ends a turn |
+| `endpointingMs` | `number` | Silence before an utterance ends |
+| `vadThreshold` | `number` | Speech detection threshold |
+| `languageHints` | `string[]` | Likely languages |
+| `language` | `string` | Switch to this language |
+| `contextText` | `string` | Text that helps recognition |
 
-- **`languageHints`** (soft) — weight the recognizer toward one or more languages while it still auto-detects. Applied **in-band** by Deepgram Flux via its `Configure` message (no reconnect).
-- **`language`** (hard) — change the recognition language outright, e.g. `"en-US" → "es-ES"`, or Nova-3 `"multi"` for code-switch. Deepgram Nova applies it on **reconnect** (rebuilt URL) and re-stamps `stt.result.language`; Flux is model-fixed (`flux-general-en`) and ignores it, relying on `languageHints`.
+A provider applies the fields it understands and ignores the rest.
 
 ## Provider support
 
-The seam is provider-agnostic, but only **Deepgram Nova** (reconnect) and **Deepgram Flux** (in-band `Configure`) implement `sttReconfigure` today. Grok, Google, and ElevenLabs STT don't yet — a reconfigure is a no-op there (warned). Adding it to another provider is the Nova reconnect pattern via `stt-core`'s `StreamingSttSession.reset()`.
+| Provider | How it applies a change |
+|---|---|
+| Deepgram Flux | Sends a message on the open connection |
+| Deepgram Nova | Reconnects with the new settings |
+| ElevenLabs, Google, Grok | Not supported. Syrinx logs a warning and continues |
 
-:::tip
-A common pattern is to drive `reconfigure()` from your conversation state. When the agent asks for an account number, bias keyterms toward digits and tighten endpointing; when you detect a code-switch in `stt.result.language`, re-bias the language and swap in that language's keyterms for the next turn.
-:::
+With Nova, send a change between turns, not while the caller speaks. Reconnecting takes time.
+
+Flux does not switch `language`. Use `languageHints` with a multilingual Flux model.
+
+## Related pages
+
+- [Speech-to-text](/providers/stt/)
+- [Packets](/reference/packets/)

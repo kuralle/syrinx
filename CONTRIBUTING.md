@@ -1,138 +1,270 @@
 # Contributing to Syrinx
 
-> Orientation for anyone new to the codebase — agent or human. Read it top to
-> bottom once and you'll know what Syrinx is, what to read in what order, how to
-> run it, and the bar a change clears before it ships.
+## Purpose and scope
 
-## What Syrinx is (30 seconds)
+This guide has four procedures: set up the repository, change code, rebuild WebAssembly and release to npm. For using Syrinx in your own project, read the [documentation](https://syrinx.asyncdot.com/introduction/).
 
-Syrinx is the self-hostable **voice / media-transport engine** behind
-[Kuralle](https://github.com/kuralle) — the open alternative to closed "voice
-agent API" platforms. It keeps provider and client quirks at the transport edge
-and hands the agent runtime a clean stream of mono PCM16 audio. It runs on Node
-**and** Cloudflare Workers (one hibernatable Durable Object per conversation).
+Everyone who takes part follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
 
-Full pitch + edge-deploy + env config: [`README.md`](./README.md). Don't
-duplicate it here — start there.
+## Prerequisites
 
-## Orientation — read in this order
+- Node.js 22.
+- pnpm 11. The repository pins `pnpm@11.4.0`, and `corepack enable` selects it.
+- Git.
+- Provider keys, for live checks only. See [Provider testing](./PROVIDER-TESTING.md).
+- Rust, for WebAssembly changes only. See [Rebuild WebAssembly](#rebuild-webassembly).
 
-1. **[`README.md`](./README.md)** — what it is, what it provides, how to deploy
-   to the edge, which env keys it reads.
-2. **[`packages/server-websocket/README.md`](./packages/server-websocket/README.md)**: the host for
-   browsers and carriers. The wire format is `syrinx.audio.v2`, defined in
-   `packages/core/src/audio-envelope.ts`.
-3. **[`examples/02-hello-voice-headless/`](./examples/02-hello-voice-headless)** —
-   run it (see [Run it locally](#run-it-locally)). One turn, Deepgram STT →
-   OpenAI → Cartesia TTS, driven through a WAV fixture. The fastest way to feel
-   the pipeline end to end.
-4. **The architecture seam** — [`packages/core/README.md`](./packages/core/README.md)
-   (the **Reasoner seam**: how the audio pipeline hands off to *any* LLM/agent
-   backend) + [`docs/reasoner-bridge.md`](./docs/reasoner-bridge.md)
-   (how AI SDK and Mastra agents plug in via `@kuralle-syrinx/aisdk` / `mastra`).
-5. **Go deeper, by interest:**
-   - Deployment: [`docs/guides/deploy-on-cloudflare.md`](./docs/guides/deploy-on-cloudflare.md)
-   - Providers: [`PROVIDER-TESTING.md`](./PROVIDER-TESTING.md)
+## Set up the repository
 
-## The package map
+1. Clone it.
 
-All packages are scoped `@kuralle-syrinx/*` under `packages/`:
+   ```bash
+   git clone https://github.com/kuralle/syrinx.git
+   ```
 
-| Area | Packages |
+2. Enter it.
+
+   ```bash
+   cd syrinx
+   ```
+
+3. Install dependencies.
+
+   ```bash
+   pnpm install
+   ```
+
+4. Check types.
+
+   ```bash
+   pnpm -r typecheck
+   ```
+
+5. Run the tests. They need no keys.
+
+   ```bash
+   pnpm -r test
+   ```
+
+**Expected result:** both commands exit with code 0.
+
+## Find your way around
+
+| Path | Contents |
 |---|---|
-| Core | `core` (session, packets, media plane, Reasoner seam) · `media-wasm` (Rust DSP kernel and Opus) |
-| Transport | `ws` (outbound provider sockets) · `server-websocket` (browser, Twilio, Telnyx, SmartPBX and WebRTC hosts for Node and Workers) |
-| Edge runtime | `cf-agents` (`withVoice(Agent)`) · `server-workers` · `server-workers-mastra` |
-| Browser and capture | `browser-client` · `recorder` |
-| Provider engines | `stt-core` · `tts-core` · `realtime` |
-| Providers | `deepgram` · `cartesia` · `elevenlabs` · `google` · `gemini` · `grok` · `openai-tts` |
-| Turn-taking | `silero-vad` · `pipecat-smart-turn` · `vap` |
-| Reasoner bridges | `aisdk` · `kuralle` · `mastra` |
-| Tools | `cli` · `create-syrinx-agent` · `test` (fake providers for tests) |
+| `packages/core` | Session, packet bus, media plane and `Reasoner` |
+| `packages/media-wasm`, `packages/silero-vad` | Rust sources and compiled WebAssembly |
+| `packages/stt-core`, `packages/tts-core`, `packages/realtime` | Engines that provider plugins share |
+| `packages/server-websocket`, `packages/cf-agents` | Hosts for Node.js and Cloudflare Workers |
+| `apps/docs` | Documentation site |
+| `apps/studio` | Browser test UI |
+| `examples` | Runnable agents |
 
-Each provider/bridge package has (or will have) its own `README.md` with the
-plugin's config keys.
+Read the [architecture reference](https://syrinx.asyncdot.com/reference/architecture/) for the layers and rules.
 
-## Run it locally
+## Change code
 
-Prereqs: **Node 22**, **pnpm 11** (the repo pins `pnpm@11.4.0` via
-`packageManager`; `corepack enable` will honor it).
+1. Create a branch.
 
-```bash
-pnpm install                      # links the workspace
+   ```bash
+   git switch -c fix/short-description
+   ```
 
-# Provider keys: copy your keys into a local .env (gitignored, never committed).
-# The full key list is in README.md → Configuration
-# (OPENAI_API_KEY, DEEPGRAM_API_KEY, CARTESIA_API_KEY, GEMINI_API_KEY, ...).
+2. Write a test that fails for the reason you expect.
+3. Make the smallest change that passes it.
+4. Test the package you changed. Replace `core` with its name.
 
-# Drive one full turn through a WAV fixture (needs Deepgram + OpenAI + Cartesia keys):
-pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless turn
-```
+   ```bash
+   pnpm --filter @kuralle-syrinx/core test
+   ```
 
-Edge deploy (Cloudflare Workers, runs the full engine in a Durable Object):
+5. Check types across the workspace.
 
-```bash
-pnpm --filter @kuralle-syrinx/server-workers exec wrangler deploy
-```
+   ```bash
+   pnpm -r typecheck
+   ```
 
-See `README.md` for the deployed endpoints (`/ws`, `/health`, `/recordings`)
-and R2 recording setup.
+6. Run every test.
 
-## Verify your change (the bar)
+   ```bash
+   pnpm -r test
+   ```
 
-Unit/integration tests are mocked and need **no** API keys:
+7. If the change can run on Workers, check the edge bundle.
 
-```bash
-pnpm -r typecheck                              # type-check the whole workspace
-pnpm -r test                                   # run every package's vitest suite
-pnpm --filter @kuralle-syrinx/<pkg> test       # one package
-```
+   ```bash
+   pnpm --filter @kuralle-syrinx/server-workers run verify:edge-bundle
+   ```
 
-Live checks need keys and cost money. [`PROVIDER-TESTING.md`](./PROVIDER-TESTING.md) lists them.
-Run one when a change touches a provider or the live audio path.
+8. If the change touches the audio path, measure it. Run this before and after your change.
 
-A change is "done" when its test exists, the whole-workspace suite is still
-green, and — for anything on the audio path — you've observed it end to end
-(run the example, not just the unit tests).
+   ```bash
+   pnpm dlx tsx scripts/bench-media-plane.ts
+   ```
 
-## Conventions
+9. If the change touches a provider or live audio, run a live turn. See [Provider testing](./PROVIDER-TESTING.md).
+10. If users will notice the change, update the page in `apps/docs/src/content/docs` and add a [CHANGELOG](./CHANGELOG.md) entry.
+11. Open a pull request against `main`.
 
-- **Monorepo**: pnpm workspace, `packages/*` + `examples/*`. TypeScript, ESM
-  (`"type": "module"`), tested with **vitest**.
-- **Naming**: scope `@kuralle-syrinx/*`, short package names (no `voice-`
-  prefix); providers are grouped by vendor (e.g. `deepgram` ships both STT and
-  TTS, via `./stt` and `./tts` subpaths).
-- **Commits**: conventional-ish prefixes (`feat:` / `refactor:` / `fix:` /
-  `chore:` / `docs:`), atomic — one logical change per commit. Name files when
-  staging; never `git add -A` blind. Never commit `.env` or secrets.
-- **Don't** add speculative abstractions, flags, or config that nothing asks for.
-  Keep changes surgical.
+### Verification checks
 
-## Where deeper material lives
+- `verify:edge-bundle` prints a line that starts with `edge bundle clean:`.
+- The benchmark reports microseconds per frame. Compare the two runs on the same machine.
+- CI repeats the package type checks, builds and tests on Node.js 22.
 
-- **Reasoner bridge design**: `docs/reasoner-bridge.md`.
-- **Research & internal reviews** (prior-art notes, bug-hunt reports, the
-  production checklist) live in the **private** repo
-  `octalpixel/kuralle-syrinx-research` — ask a maintainer for access. They are
-  intentionally **not** in this public repo.
+### Code conventions
 
-## If you're an AI agent picking this up
+- Write no comments in `.ts` and `.tsx` files. Use clear names, types and tests.
+- Test what a caller can observe, not private functions.
+- Keep each provider's quirks in its own package.
+- Do not add options or abstractions that nothing uses yet.
+- Name commits by type, such as `fix:`, `feat:` or `docs:`. Keep one change in each commit.
+- Stage files by name. Never commit `.env`, `.dev.vars` or keys.
 
-Suggested Claude Code skills for common tasks in this repo:
+## Change the documentation
 
-- **`/run`** — launch the example app to see a change working.
-- **`/verify`** — confirm a fix actually works by running it, not just the tests.
-- **`/tdd`** — test-first for new features / bug fixes (red → green → refactor).
-- **`/code-review`** — review the diff for bugs + simplification before a PR.
+1. Edit pages in `apps/docs/src/content/docs`.
+2. If you add a page, add it to `sidebar` in `apps/docs/astro.config.mjs` and to `llms.txt`.
+3. Copy `llms.txt` to the site.
 
-Before touching transport, read `packages/core/src/audio-envelope.ts` and the
-`*-protocol.ts` files in `packages/server-websocket/src` first.
+   ```bash
+   cp llms.txt apps/docs/public/llms.txt
+   ```
 
----
+4. Build the site.
 
-**TL;DR for a newcomer:** read [`README.md`](./README.md) →
-[`PROVIDER-TESTING.md`](./PROVIDER-TESTING.md) → run
-`examples/02-hello-voice-headless`
-(`pnpm --filter @kuralle-syrinx-example/02-hello-voice-headless turn`) → then
-[`packages/core/README.md`](./packages/core/README.md) +
-[`docs/reasoner-bridge.md`](./docs/reasoner-bridge.md) for how agents plug in.
+   ```bash
+   pnpm --filter @kuralle-syrinx/docs build
+   ```
+
+**Expected result:** the build ends with `[build] Complete!`.
+
+## Rebuild WebAssembly
+
+The compiled `.wasm` files are committed, so you need this only after you change Rust code.
+
+1. Install [Rust](https://rustup.rs) and [Binaryen](https://github.com/WebAssembly/binaryen), which provides `wasm-opt`.
+2. Add the WebAssembly target.
+
+   ```bash
+   rustup target add wasm32-unknown-unknown
+   ```
+
+3. Rebuild the audio kernel, after a change to resampling, G.711, G.722 or mixing.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/media-wasm build:wasm
+   ```
+
+4. Rebuild Opus, after a change to the Opus codec.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/media-wasm build:opus
+   ```
+
+5. Rebuild the voice activity detector, after a change to Silero VAD.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/silero-vad build:wasm
+   ```
+
+6. Test both packages.
+
+   ```bash
+   pnpm --filter @kuralle-syrinx/media-wasm --filter @kuralle-syrinx/silero-vad test
+   ```
+
+7. Commit the new `.wasm` files with the Rust change.
+
+## Release to npm
+
+Maintainers only. All 28 packages share one version and are published together. CI does not publish.
+
+### Before you start
+
+- `npm whoami` shows an account that can publish to the `@kuralle-syrinx` scope.
+- The `main` branch is clean and CI is green.
+- You ran a live turn for each provider that changed.
+
+### Steps
+
+1. Set the new version in every `packages/*/package.json`.
+2. Set the same version in `packages/server-workers/src/placement.ts`. The `/health` route reports it.
+3. Update the version ranges that `packages/create-syrinx-agent` writes into new projects.
+4. Add the version to [CHANGELOG.md](./CHANGELOG.md).
+5. Build every package.
+
+   ```bash
+   pnpm -r build
+   ```
+
+6. Check types.
+
+   ```bash
+   pnpm -r typecheck
+   ```
+
+7. Run the tests.
+
+   ```bash
+   pnpm -r test
+   ```
+
+8. Pack the packages into an empty folder.
+
+   ```bash
+   pnpm -r --filter "./packages/*" pack --pack-destination /tmp/syrinx-pack
+   ```
+
+9. Inspect the archives. Each needs `dist`, a `README.md` and no `workspace:` version ranges.
+10. Publish.
+
+    ```bash
+    pnpm -r --filter "./packages/*" publish --access public --no-git-checks --config.embed-readme=true
+    ```
+
+    Keep `--config.embed-readme=true`. Without it, the npm page for each package has no README.
+
+11. Commit the version change, then tag it.
+
+    ```bash
+    git tag v6.0.0
+    ```
+
+12. Push the branch and the tag, then create a GitHub release from the changelog entry.
+
+### Verification checks
+
+1. Check the version of a package. Repeat for all 28.
+
+   ```bash
+   npm view @kuralle-syrinx/core version
+   ```
+
+2. Check that its README was published.
+
+   ```bash
+   npm view @kuralle-syrinx/core readme
+   ```
+
+3. Create a project from the published scaffolder in an empty folder.
+
+   ```bash
+   npx create-syrinx-agent@latest smoke-test --preset phone
+   ```
+
+**Expected result:** the new version, the README text, and a project that installs without errors.
+
+### Troubleshooting and recovery
+
+| Symptom | Cause | Action |
+|---|---|---|
+| `E409 Cannot publish over previously staged version` | npm accepted the package but reported a conflict | Run `npm view <package>@<version> version`. If it prints the version, the package is live |
+| Only some packages were published | The command stopped part way | Publish again with one `--filter` for each missing package |
+| The npm page has no README | `--config.embed-readme=true` was missing | Release a patch version. A published version cannot be changed |
+| `EOTP` or `E401` | The npm login expired | Run `npm login` and publish again |
+| A broken version is live | — | Run `npm deprecate` with a message, then release a fixed patch version |
+
+## Get help
+
+Open an [issue](https://github.com/kuralle/syrinx/issues). Include the package version, the runtime, and the error or packet log. Remove keys and personal data first.
