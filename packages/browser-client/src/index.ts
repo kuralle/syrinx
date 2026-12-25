@@ -1,16 +1,19 @@
-// SPDX-License-Identifier: MIT
-
 export {
+  BrowserAudioResampler,
   decodeBrowserAssistantAudio,
   encodeBrowserAudioEnvelopeFrame,
   encodeBrowserAudioFrame,
   float32ToPcm16,
   pcm16FrameSampleCount,
-  resampleFloat32Linear,
+  type BrowserAudioFrameOptions,
   type EncodeBrowserAudioOptions,
-  type ResampleFloat32Options,
   type SyrinxAudioJsonFrame,
 } from "./audio.js";
+export {
+  createAudioWorkletCapture,
+  type AudioCaptureHandle,
+  type AudioWorkletCaptureOptions,
+} from "./worklet-capture.js";
 
 import {
   createBrowserOpusCodec,
@@ -22,18 +25,12 @@ import {
   type BrowserWireCodec,
 } from "./browser-opus.js";
 import { BROWSER_OPUS_SAMPLE_RATE_HZ } from "./browser-opus.js";
-import {
-  pcm16BytesToSamples,
-  pcm16SamplesToBytes,
-  resamplePcm16Streaming,
-  type StreamingPcm16Resampler,
-} from "@kuralle-syrinx/core/audio";
+import { pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
+import { initMediaKernel } from "@kuralle-syrinx/media-wasm/browser";
 import type { TurnEndOwner, TurnEndReason } from "@kuralle-syrinx/core";
 import {
+  BrowserAudioResampler,
   decodeBrowserAssistantAudio,
-  encodeBrowserAudioEnvelopeFrame,
-  float32ToPcm16,
-  resampleFloat32Linear,
   AudioJitterBuffer,
   type BrowserAssistantAudio,
   type EncodeBrowserAudioOptions,
@@ -69,7 +66,6 @@ export type SyrinxStudioMessage =
         readonly encoding: "pcm_s16le" | "opus";
         readonly supportedInputCodecs?: readonly string[];
         readonly channels: 1;
-        /** Node states this; the Workers/DO host does not. Optional for that reason. */
         readonly targetFrameDurationMs?: number;
         readonly binaryEnvelope?: "syrinx.audio.v1";
         readonly rawBinaryInput?: boolean;
@@ -82,13 +78,7 @@ export type SyrinxStudioMessage =
   | { readonly type: "agent_chunk"; readonly turnId?: string; readonly text: string }
   | { readonly type: "agent_tool_call"; readonly turnId?: string; readonly id?: string; readonly name: string; readonly args?: unknown }
   | { readonly type: "agent_tool_result"; readonly turnId?: string; readonly id?: string; readonly result?: unknown }
-  // A tool-authored payload for the UI (a card, a link, a form) — data, not speech.
-  // The wire form of a reasoner `client-message` part; ordered against `agent_chunk`
-  // for the same turn.
   | { readonly type: "client_message"; readonly turnId?: string; readonly payload: unknown }
-  // G3 typed preamble/filler lifecycle (RFC bimodel-delegate-seam): the standard
-  // "thinking" cue. started = the front invoked a tool (arm an earcon/indicator);
-  // delayed = still working after afterMs; complete/failed = stop the cue.
   | { readonly type: "tool_call_started"; readonly turnId?: string; readonly toolId?: string; readonly toolName?: string }
   | { readonly type: "tool_call_delayed"; readonly turnId?: string; readonly toolId?: string; readonly toolName?: string; readonly afterMs?: number }
   | { readonly type: "tool_call_complete"; readonly turnId?: string; readonly toolId?: string; readonly toolName?: string }
@@ -112,7 +102,6 @@ export type SyrinxStudioMessage =
       readonly type: "metrics";
       readonly turnId?: string;
       readonly correlationId?: string;
-      // ---- copied from the session's turn_latency event, same names, same anchor ----
       readonly ttfaMs?: number;
       readonly anchor?: "speech_end" | "eos";
       readonly unattributedMs?: number;
@@ -124,16 +113,13 @@ export type SyrinxStudioMessage =
       readonly llmCallCount?: number;
       readonly fillerUsed?: boolean;
       readonly backchannelUsed?: boolean;
-      // ---- transport-only: absolute marks and playout ----
       readonly speechEndMs?: number;
       readonly textReadyMs?: number;
       readonly firstAudioByteMs?: number;
       readonly firstAudioPlayedMs?: number;
       readonly lastAudioPlayedMs?: number;
       readonly ttfaPlayedMs?: number;
-      /** Which owner decided the turn ended. Omitted when the backend did not say. */
       readonly endpointingOwner?: TurnEndOwner;
-      /** Why the turn ended. Omitted when the backend did not say. */
       readonly endpointingReason?: TurnEndReason;
     }
   | { readonly type: "error"; readonly component?: string; readonly category?: string; readonly message: string };
@@ -155,48 +141,20 @@ export type SyrinxBrowserClientHandler = (event: SyrinxBrowserClientEvent) => vo
 export interface SyrinxBrowserClientOptions {
   readonly url: string;
   readonly protocols?: string | readonly string[];
-  /** Injectable transport seam (default: WebSocket). Future: WebRTC / WebTransport. */
   readonly transport?: ClientTransport;
-  /**
-   * Auto-reconnect on unexpected close. Set false to disable entirely.
-   * Defaults to enabled with 10 attempts, 1 s base delay, 30 s cap.
-   */
   readonly reconnect?: false | {
     readonly maxAttempts?: number;
     readonly baseDelayMs?: number;
     readonly maxDelayMs?: number;
-    /** A reconnect that opens then dies within this window counts as a quick failure. Default 5000 ms. */
     readonly minStableMs?: number;
-    /** Consecutive quick failures (open-then-die) before giving up — backoff can't fix a flapping peer. Default 3. */
     readonly maxQuickFailures?: number;
   };
-  /**
-   * Interval (ms) for periodic {type:"ping"} keepalives. Set false to disable.
-   * Default: 10 000 ms — below typical proxy idle-kill thresholds.
-   */
   readonly keepaliveIntervalMs?: number | false;
-  /**
-   * AudioContext for audio playback scheduling. If provided, enables jitter buffering.
-   * If not provided, audio events are emitted directly without buffering.
-   */
   readonly audioContext?: AudioContext;
-  /**
-   * Jitter buffer configuration. Only used when audioContext is provided.
-   */
   readonly jitterBuffer?: Omit<AudioJitterBufferOptions, "sampleRateHz">;
-  /**
-   * Local barge-in: while assistant audio is playing out, sustained mic energy on
-   * the uplink sends {type:"client_interrupt"} so the server stops the agent at
-   * local-VAD speed instead of waiting for provider STT evidence. Provider-agnostic
-   * (pure PCM energy; works with any STT/TTS). Requires audioContext (playout
-   * knowledge) and benefits from getUserMedia echoCancellation. Set false to disable.
-   */
   readonly bargeIn?: false | {
-    /** Sustained speech required before interrupting. Default 280 ms (mirrors the server gate). */
     readonly minSpeechMs?: number;
-    /** Speech threshold as a multiple of the rolling noise floor. Default 3. */
     readonly thresholdFactor?: number;
-    /** Absolute RMS floor (0..1 full scale) below which audio is never speech. Default 0.015. */
     readonly minRms?: number;
   };
 }
@@ -208,8 +166,6 @@ const RECONNECT_MIN_STABLE_MS = 5_000;
 const RECONNECT_MAX_QUICK_FAILURES = 3;
 const KEEPALIVE_INTERVAL_MS = 10_000;
 
-// Endpointing decision values carried on the `metrics` message. Forward-compatible:
-// an unknown value (a newer backend) is ignored rather than dropping the message.
 const ENDPOINTING_OWNERS = new Set<string>(["provider_stt", "smart_turn", "timer", "text"]);
 const ENDPOINTING_REASONS = new Set<string>(["end_of_speech", "force_finalized", "typed"]);
 const ANCHORS = new Set<string>(["speech_end", "eos"]);
@@ -236,7 +192,9 @@ export class SyrinxBrowserClient {
   private codecNegotiation: Promise<void> | null = null;
   private uplinkCodecDecided = false;
   private pendingUplink: Array<() => void> = [];
-  private readonly streamingResamplers = new Map<string, StreamingPcm16Resampler>();
+  private readonly micResamplers = new Map<string, BrowserAudioResampler>();
+  private readonly uplinkResamplers = new Map<string, BrowserAudioResampler>();
+  private readonly downlinkResamplers = new Map<string, BrowserAudioResampler>();
   private bargeInNoiseFloorRms = 0.005;
   private bargeInSpeechMs = 0;
   private bargeInInterruptSent = false;
@@ -262,7 +220,6 @@ export class SyrinxBrowserClient {
     return this.transport.connected;
   }
 
-  /** The sessionId received from the server's last `ready` message. Used to resume on reconnect. */
   get sessionId(): string | null {
     return this.currentSessionId;
   }
@@ -279,6 +236,9 @@ export class SyrinxBrowserClient {
     this.cleanClose = false;
     this.cancelReconnect();
     void loadBrowserOpusModule().catch(() => undefined);
+    void initMediaKernel().catch((error: unknown) => {
+      console.warn("SyrinxBrowserClient: WebAssembly audio kernel unavailable, resampling in JavaScript", error);
+    });
     this.openTransport();
   }
 
@@ -287,6 +247,10 @@ export class SyrinxBrowserClient {
     this.cancelReconnect();
     this.stopKeepalive();
     this.jitterBuffer?.clear();
+    for (const resamplers of [this.micResamplers, this.uplinkResamplers, this.downlinkResamplers]) {
+      for (const resampler of resamplers.values()) resampler.close();
+      resamplers.clear();
+    }
     this.transport.disconnect(code, reason);
   }
 
@@ -329,35 +293,15 @@ export class SyrinxBrowserClient {
     if (options.sequence !== undefined) {
       this.assertAudioSequenceCanAdvance(options.sequence);
     }
-    this.observeUplinkForBargeIn(rmsFromFloat32(input), (input.length / options.fromSampleRateHz) * 1000);
-    if (this.wireCodec === "opus" && this.opusCodec) {
-      const targetRate = readPositiveSampleRate(options.toSampleRateHz);
-      const resampled = resampleFloat32Linear(input, options);
-      const pcm = float32ToPcm16(resampled);
-      const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-      this.scheduleUplink(() => {
-        for (const frame of this.encodeUplinkPcm(bytes, targetRate, options)) {
-          this.requireOpenTransport().sendAudio(frame);
-        }
-      });
-      return;
-    }
-    const sequence = this.nextAudioSequence(options.sequence);
-    this.scheduleUplink(() => {
-      this.requireOpenTransport().sendAudio(
-        encodeBrowserAudioEnvelopeFrame(input, { ...options, sequence }) as Uint8Array<ArrayBuffer>,
-      );
-    });
+    const pcm = resamplerFor(this.micResamplers, options.fromSampleRateHz, options.toSampleRateHz).process(input);
+    if (pcm.length === 0) return;
+    this.sendAudioPcm(pcm, options.toSampleRateHz, options);
   }
 
   sendText(text: string): void {
     this.sendJson({ type: "text", text });
   }
 
-  // Local barge-in: pure-energy speech detection on the uplink, gated on the
-  // jitter buffer's playout clock (G12: never the generation clock). One
-  // client_interrupt per assistant playout; the noise floor adapts while the
-  // mic is below threshold so a hot mic doesn't pin the gate open.
   private observeUplinkForBargeIn(rms: number, durationMs: number): void {
     const config = this.options.bargeIn;
     if (config === false) return;
@@ -445,10 +389,6 @@ export class SyrinxBrowserClient {
     const minStableMs = opts?.minStableMs ?? RECONNECT_MIN_STABLE_MS;
     const maxQuickFailures = opts?.maxQuickFailures ?? RECONNECT_MAX_QUICK_FAILURES;
 
-    // Quick-failure guard: a socket that opens then dies within minStableMs,
-    // repeatedly, won't be fixed by backoff (a flapping/half-broken peer mid-deploy,
-    // a bad token accepted-then-rejected). Distinct from a never-opening peer, which
-    // the maxAttempts cap handles. A genuinely stable connection resets the count.
     const opened = this.openedAt > 0;
     const stable = opened && Date.now() - this.openedAt >= minStableMs;
     this.openedAt = 0;
@@ -522,11 +462,6 @@ export class SyrinxBrowserClient {
     }
   }
 
-  // The browser is the playout clock on the WebSocket media path: report how many
-  // ms of the current assistant turn have actually reached the speaker, so the
-  // server can truncate conversation history to what the user HEARD on barge-in
-  // (B2) instead of falling back to a stale 0. ~200ms cadence matches the server
-  // emitter's throttle; a final complete:true is sent when a turn finishes playing.
   private startPlayoutProgressReporting(): void {
     this.stopPlayoutProgressReporting();
     if (!this.jitterBuffer) return;
@@ -563,10 +498,6 @@ export class SyrinxBrowserClient {
     if (typeof data !== "string") return;
     try {
       const parsed = JSON.parse(data) as unknown;
-      // Cloudflare Agents SDK control frames (cf_agent_state, cf_agent_mcp_servers, …) are
-      // broadcast by the Agent base class on the same socket a cf-agents `withVoice` worker
-      // uses for voice. They are not part of the Syrinx voice protocol — ignore them rather
-      // than throwing (which surfaced a spurious `error` event → a false "Error" badge).
       if (isRecord(parsed) && typeof parsed["type"] === "string" && parsed["type"].startsWith("cf_agent")) {
         return;
       }
@@ -614,7 +545,7 @@ export class SyrinxBrowserClient {
       if (wireRate !== undefined && wireRate !== this.outputSampleRateHz) {
         const samples = pcm16BytesToSamples(new Uint8Array(pcmData));
         const resampled = pcm16SamplesToBytes(
-          resamplePcm16Streaming(this.streamingResamplers, samples, wireRate, this.outputSampleRateHz),
+          resamplerFor(this.downlinkResamplers, wireRate, this.outputSampleRateHz).processPcm16(samples),
         );
         const copy = new Uint8Array(resampled.byteLength);
         copy.set(resampled);
@@ -662,10 +593,6 @@ export class SyrinxBrowserClient {
   }
 
   private reportDownlinkCodecCapability(): void {
-    // The socket can drop during async codec negotiation (opus load) — e.g. a forced
-    // reconnect. The capability advert is re-sent on the next `ready` after reconnect,
-    // so skip it on a closed socket rather than throwing (which would crash the
-    // negotiation promise as an unhandled rejection).
     if (!this.transport.connected) return;
     const downlinkEncoding = this.opusCodec ? "opus" : "pcm_s16le";
     this.sendJson({ type: "codec_capability", downlinkEncoding });
@@ -682,7 +609,7 @@ export class SyrinxBrowserClient {
       const samples = pcm16BytesToSamples(bytes);
       const wireSamples = sampleRateHz === this.opusCodec.sampleRateHz
         ? samples
-        : resamplePcm16Streaming(this.streamingResamplers, samples, sampleRateHz, this.opusCodec.sampleRateHz);
+        : resamplerFor(this.uplinkResamplers, sampleRateHz, this.opusCodec.sampleRateHz).processPcm16(samples);
       for (const opus of this.opusCodec.encodePcm16Frame(wireSamples, true)) {
         const sequence = this.nextAudioSequence(seq);
         frames.push(encodeBrowserOpusEnvelope(opus, this.opusCodec.sampleRateHz, { ...options, sequence }));
@@ -725,10 +652,8 @@ export class SyrinxBrowserClient {
 
   private handleAudioData(data: ArrayBuffer, metadata?: BrowserAssistantAudio["metadata"]): void {
     if (this.jitterBuffer) {
-      // Use jitter buffer for scheduled playback
       this.jitterBuffer.enqueue(data, metadata?.contextId);
     }
-    // Always emit the audio event for applications that want raw access
     this.emit({ type: "audio", data, metadata });
   }
 
@@ -944,18 +869,21 @@ function rmsFromPcm16Bytes(bytes: Uint8Array): number {
   return Math.sqrt(sumSquares / sampleCount);
 }
 
-function rmsFromFloat32(samples: Float32Array): number {
-  if (samples.length === 0) return 0;
-  let sumSquares = 0;
-  for (const sample of samples) {
-    sumSquares += sample * sample;
+function resamplerFor(
+  cache: Map<string, BrowserAudioResampler>,
+  fromSampleRateHz: number,
+  toSampleRateHz: number,
+): BrowserAudioResampler {
+  const key = `${String(fromSampleRateHz)}:${String(toSampleRateHz)}`;
+  let resampler = cache.get(key);
+  if (!resampler) {
+    resampler = new BrowserAudioResampler(fromSampleRateHz, toSampleRateHz);
+    cache.set(key, resampler);
   }
-  return Math.sqrt(sumSquares / samples.length);
+  return resampler;
 }
 
 function optionalString(value: unknown, name: string): string | undefined {
-  // An optional field that arrives empty/null carries no value — treat as absent rather than
-  // throwing. (Servers may emit e.g. `tts_end.turnId: ""` when a turn has no context id.)
   if (value === undefined || value === null || value === "") return undefined;
   return requiredString(value, name);
 }
@@ -987,8 +915,6 @@ function optionalBoolean(value: unknown, name: string): boolean | undefined {
 }
 
 function optionalEndpointingEnum<T extends string>(value: unknown, allowed: ReadonlySet<string>): T | undefined {
-  // Forward-compatible: an unknown value is treated as absent, not an error, so a
-  // newer backend adding an enum member does not break an older client's message.
   return typeof value === "string" && allowed.has(value) ? (value as T) : undefined;
 }
 

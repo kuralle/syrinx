@@ -1,102 +1,121 @@
-// SPDX-License-Identifier: MIT
-
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { encodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
+import { initMediaKernel, setMediaKernel } from "@kuralle-syrinx/media-wasm/browser";
 import {
+  BrowserAudioResampler,
   decodeBrowserAssistantAudio,
   encodeBrowserAudioEnvelopeFrame,
   encodeBrowserAudioFrame,
   float32ToPcm16,
   pcm16FrameSampleCount,
-  resampleFloat32Linear,
 } from "./audio.js";
 
-describe("browser audio utilities", () => {
-  it("resamples 48 kHz microphone input to 16 kHz PCM without trusting AudioContext rate", () => {
-    const input = new Float32Array(480);
-    for (let i = 0; i < input.length; i += 1) input[i] = i / input.length;
+function tone(frequencyHz: number, sampleRateHz: number, length: number, amplitude = 0.5): Float32Array {
+  return Float32Array.from({ length }, (_, i) => amplitude * Math.sin((2 * Math.PI * frequencyHz * i) / sampleRateHz));
+}
 
-    const output = resampleFloat32Linear(input, {
-      fromSampleRateHz: 48000,
-      toSampleRateHz: 16000,
-    });
+function rms(samples: Int16Array): number {
+  return Math.sqrt(samples.reduce((total, sample) => total + sample * sample, 0) / samples.length);
+}
 
-    expect(output.length).toBe(160);
-    expect(output[0]).toBeCloseTo(0);
-    expect(output[1]).toBeCloseTo(input[3]!);
-    expect(output.at(-1)).toBeCloseTo(input[477]!);
+function inBlocks(resampler: BrowserAudioResampler, input: Float32Array, sizes: readonly number[]): number[] {
+  const output: number[] = [];
+  for (let offset = 0, block = 0; offset < input.length; block += 1) {
+    const size = sizes[block % sizes.length]!;
+    for (const sample of resampler.process(input.subarray(offset, offset + size))) output.push(sample);
+    offset += size;
+  }
+  return output;
+}
+
+describe.each([
+  ["JavaScript fallback", async () => setMediaKernel(null)],
+  ["WebAssembly kernel", async () => void (await initMediaKernel())],
+])("BrowserAudioResampler on the %s", (_backend, prepare) => {
+  beforeAll(prepare);
+
+  it.each([
+    [48_000, 16_000],
+    [44_100, 16_000],
+    [48_000, 8_000],
+    [16_000, 48_000],
+  ])("turns %i Hz blocks into exactly one second of %i Hz audio", (from, to) => {
+    const output = inBlocks(new BrowserAudioResampler(from, to), new Float32Array(from), [128]);
+    expect(output).toHaveLength(to);
   });
 
-  it("resamples 44.1 kHz microphone input to 16 kHz with stable frame sizing", () => {
-    const input = new Float32Array(441);
-    input.fill(0.25);
-
-    const output = resampleFloat32Linear(input, {
-      fromSampleRateHz: 44100,
-      toSampleRateHz: 16000,
-    });
-
-    expect(output.length).toBe(160);
-    expect(pcm16FrameSampleCount(16000)).toBe(320);
-    expect(output.every((sample) => Math.abs(sample - 0.25) < 0.0001)).toBe(true);
+  it.each([
+    [48_000, 16_000],
+    [44_100, 16_000],
+    [16_000, 48_000],
+  ])("produces the same %i to %i Hz samples however the input is split", (from, to) => {
+    const input = tone(440, from, 4_000);
+    const whole = Array.from(new BrowserAudioResampler(from, to).process(input));
+    expect(inBlocks(new BrowserAudioResampler(from, to), input, [1, 7, 128, 3, 311])).toEqual(whole);
   });
 
-  it("encodes browser Float32 audio as turn-scoped 16 kHz PCM16 JSON frames", () => {
-    const frame = encodeBrowserAudioFrame(new Float32Array([-2, -1, 0, 0.5, 1, 2]), {
-      fromSampleRateHz: 48000,
-      toSampleRateHz: 16000,
+  it("keeps speech-band tones and removes content above the target Nyquist", () => {
+    const passed = new BrowserAudioResampler(48_000, 16_000).process(tone(1_000, 48_000, 48_000)).subarray(320);
+    const aliased = new BrowserAudioResampler(48_000, 16_000).process(tone(12_000, 48_000, 48_000)).subarray(320);
+
+    expect(rms(passed)).toBeGreaterThan(11_500);
+    expect(rms(passed)).toBeLessThan(11_700);
+    expect(rms(aliased)).toBeLessThan(40);
+  });
+
+  it("saturates out-of-range input instead of wrapping", () => {
+    const high = new BrowserAudioResampler(48_000, 16_000).process(new Float32Array(960).fill(1.5));
+    const low = new BrowserAudioResampler(48_000, 16_000).process(new Float32Array(960).fill(-1.5));
+
+    expect(new Set(high.subarray(64))).toEqual(new Set([32_767]));
+    expect(new Set(low.subarray(64))).toEqual(new Set([-32_768]));
+  });
+
+  it("forgets earlier audio after reset", () => {
+    const resampler = new BrowserAudioResampler(48_000, 16_000);
+    resampler.process(new Float32Array(960).fill(0.9));
+    resampler.reset();
+
+    expect(new Set(resampler.process(new Float32Array(960)))).toEqual(new Set([0]));
+  });
+});
+
+describe("browser audio frames", () => {
+  it("rejects sample rates that are not positive integers", () => {
+    expect(() => new BrowserAudioResampler(0, 16_000)).toThrow("fromSampleRateHz must be a positive sample rate");
+    expect(() => new BrowserAudioResampler(48_000, 16_000.5)).toThrow("toSampleRateHz must be a positive sample rate");
+  });
+
+  it("encodes turn-scoped PCM16 JSON frames at the resampler's target rate", () => {
+    const frame = encodeBrowserAudioFrame(new Float32Array(960).fill(0.25), new BrowserAudioResampler(48_000, 16_000), {
       contextId: "review-turn",
+      sequence: 17,
     });
     const bytes = Buffer.from(frame.audio, "base64");
-    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
 
-    expect(frame).toMatchObject({
-      type: "audio",
-      contextId: "review-turn",
-      sequence: undefined,
-      sampleRateHz: 16000,
-    });
-    expect(Array.from(pcm)).toEqual([-32768, 16384]);
+    expect(frame).toMatchObject({ type: "audio", contextId: "review-turn", sequence: 17, sampleRateHz: 16_000 });
+    expect(bytes.byteLength).toBe(pcm16FrameSampleCount(16_000) * 2);
+    expect(Math.abs(bytes.readInt16LE(bytes.byteLength - 2) - 8_192)).toBeLessThanOrEqual(2);
   });
 
-  it("preserves sequence metadata on encoded browser JSON audio frames", () => {
-    const frame = encodeBrowserAudioFrame(new Float32Array([0, 0.5, 1]), {
-      fromSampleRateHz: 48000,
-      toSampleRateHz: 16000,
-      contextId: "review-turn",
-      sequence: 17,
-    });
-
-    expect(frame).toMatchObject({
-      type: "audio",
-      contextId: "review-turn",
-      sampleRateHz: 16000,
-      sequence: 17,
-    });
-  });
-
-  it("encodes browser Float32 audio as turn-scoped binary envelope frames", () => {
-    const frame = encodeBrowserAudioEnvelopeFrame(new Float32Array([-2, -1, 0, 0.5, 1, 2]), {
-      fromSampleRateHz: 48000,
-      toSampleRateHz: 16000,
+  it("encodes turn-scoped binary envelope frames", () => {
+    const frame = encodeBrowserAudioEnvelopeFrame(new Float32Array(480), new BrowserAudioResampler(48_000, 16_000), {
       contextId: "review-turn",
       sequence: 9,
     });
-
     const decoded = decodeBrowserAssistantAudio(frame);
-    const bytes = new Uint8Array(decoded.data);
-    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
 
     expect(decoded.metadata).toMatchObject({
       type: "audio",
       contextId: "review-turn",
-      sampleRateHz: 16000,
+      sampleRateHz: 16_000,
       sequence: 9,
       encoding: "pcm_s16le",
       channels: 1,
-      byteLength: 4,
+      byteLength: 320,
+      durationMs: 10,
     });
-    expect(Array.from(pcm)).toEqual([-32768, 16384]);
+    expect(decoded.data.byteLength).toBe(320);
   });
 
   it("clamps Float32 samples before PCM16 conversion", () => {

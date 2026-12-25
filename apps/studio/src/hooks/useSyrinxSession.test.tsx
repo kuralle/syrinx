@@ -1,9 +1,3 @@
-// The mode switch is the one part of text mode that cannot be proven by a component
-// test: releasing the microphone is a side effect on a MediaStreamTrack, and "history
-// is continuous" is a claim about the socket *not* being torn down. Both are properties
-// of the hook, so the hook is what gets driven here — with a fake client standing in
-// for the WebSocket and fake Web Audio/getUserMedia standing in for the browser.
-
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,16 +7,27 @@ interface FakeClientShape {
   connected: boolean;
   closed: boolean;
   readonly sentText: string[];
+  readonly sentAudio: unknown[];
   emit: (event: unknown) => void;
 }
 
-const h = vi.hoisted(() => ({ instances: [] as FakeClientShape[] }));
+interface FakeCapture {
+  readonly options: { onFrame: (frame: Int16Array) => void; onError?: (error: Error) => void };
+  readonly stop: ReturnType<typeof vi.fn>;
+}
+
+const h = vi.hoisted(() => ({
+  instances: [] as FakeClientShape[],
+  captures: [] as FakeCapture[],
+  captureGate: undefined as Promise<void> | undefined,
+}));
 
 vi.mock("@kuralle-syrinx/browser-client", () => {
   class FakeClient {
     connected = false;
     closed = false;
     readonly sentText: string[] = [];
+    readonly sentAudio: unknown[] = [];
     private handlers: ((event: unknown) => void)[] = [];
 
     constructor(_options: unknown) {
@@ -52,12 +57,23 @@ vi.mock("@kuralle-syrinx/browser-client", () => {
 
     sendFloat32Audio(): void {}
 
+    sendAudioPcm(frame: Int16Array, sampleRateHz: number, options: { contextId?: string }): void {
+      this.sentAudio.push({ frame, sampleRateHz, contextId: options.contextId });
+    }
+
     emit(event: unknown): void {
       for (const handler of [...this.handlers]) handler(event);
     }
   }
 
-  return { SyrinxBrowserClient: FakeClient };
+  const createAudioWorkletCapture = async (options: FakeCapture["options"]) => {
+    const capture = { options, stop: vi.fn() };
+    h.captures.push(capture);
+    await h.captureGate;
+    return { analyser: {}, sampleRateHz: 16000, stop: capture.stop };
+  };
+
+  return { SyrinxBrowserClient: FakeClient, createAudioWorkletCapture };
 });
 
 let micTracks: { stop: ReturnType<typeof vi.fn> }[] = [];
@@ -70,15 +86,12 @@ class FakeAudioContext {
   close = vi.fn(async () => undefined);
   createMediaStreamSource = () => ({ connect: () => undefined, disconnect: () => undefined });
   createAnalyser = () => ({ fftSize: 0, connect: () => undefined, disconnect: () => undefined });
-  createScriptProcessor = () => ({
-    onaudioprocess: null,
-    connect: () => undefined,
-    disconnect: () => undefined,
-  });
 }
 
 beforeEach(() => {
   h.instances.length = 0;
+  h.captures.length = 0;
+  h.captureGate = undefined;
   micTracks = [];
   getUserMedia = vi.fn(async () => {
     const track = { stop: vi.fn() };
@@ -121,6 +134,45 @@ async function connected(mode: "voice" | "text" = "voice") {
 }
 
 describe("useSyrinxSession — conversation mode", () => {
+  it("sends captured frames on the current turn and stops capture with the microphone", async () => {
+    const { result } = await connected();
+    await waitFor(() => expect(result.current.micActive).toBe(true));
+    const frame = new Int16Array(320);
+
+    act(() => h.captures[0]!.options.onFrame(frame));
+
+    expect(client().sentAudio).toEqual([{ frame, sampleRateHz: 16000, contextId: expect.stringMatching(/.+/) }]);
+    act(() => result.current.setMode("text"));
+    expect(h.captures[0]!.stop).toHaveBeenCalled();
+  });
+
+  it("releases a microphone that finishes starting after the switch to text", async () => {
+    let finish = (): void => undefined;
+    h.captureGate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { result } = await connected();
+    await waitFor(() => expect(h.captures).toHaveLength(1));
+
+    act(() => result.current.setMode("text"));
+    await act(async () => finish());
+
+    expect(micTracks[0]?.stop).toHaveBeenCalled();
+    expect(h.captures[0]!.stop).toHaveBeenCalled();
+    expect(result.current.micActive).toBe(false);
+  });
+
+  it("releases the microphone and names the problem when capture crashes", async () => {
+    const { result } = await connected();
+    await waitFor(() => expect(result.current.micActive).toBe(true));
+
+    act(() => h.captures[0]!.options.onError?.(new Error("audio capture worklet failed")));
+
+    expect(micTracks[0]?.stop).toHaveBeenCalled();
+    expect(result.current.micActive).toBe(false);
+    expect(result.current.micFailure?.detail).toBe("audio capture worklet failed");
+  });
+
   it("releases the microphone track when switching to text", async () => {
     const { result } = await connected();
     await waitFor(() => expect(result.current.micActive).toBe(true));
@@ -144,7 +196,6 @@ describe("useSyrinxSession — conversation mode", () => {
 
     act(() => result.current.setMode("text"));
 
-    // Same socket, same record: nothing was reconnected and nothing was cleared.
     expect(client().closed).toBe(false);
     expect(h.instances).toHaveLength(before);
     expect(result.current.status).toBe("connected");
@@ -192,7 +243,6 @@ describe("useSyrinxSession — conversation mode", () => {
     message({ type: "stt_output", turnId: "t1", transcript: "spoken" });
 
     act(() => result.current.setMode("text"));
-    // t1's tail lands after the switch — it is still a voice turn.
     message({ type: "agent_chunk", turnId: "t1", text: "…" });
     message({ type: "stt_output", turnId: "t2", transcript: "typed" });
 
@@ -200,15 +250,12 @@ describe("useSyrinxSession — conversation mode", () => {
   });
 
   it("keeps the session usable when the browser refuses the microphone", async () => {
-    // The failure this prevents: a denied microphone used to flip the whole session
-    // to "error", leaving nothing usable even though the socket and agent were fine.
     getUserMedia.mockRejectedValueOnce(new DOMException("Permission denied", "NotAllowedError"));
     const { result } = await connected();
 
     await waitFor(() => expect(result.current.micFailure).toBeDefined());
     expect(result.current.micFailure?.kind).toBe("denied");
     expect(result.current.micActive).toBe(false);
-    // Still connected, still a session, and text mode still works with no microphone.
     expect(result.current.status).toBe("connected");
     expect(result.current.failure).toBeUndefined();
 
@@ -216,7 +263,6 @@ describe("useSyrinxSession — conversation mode", () => {
     act(() => result.current.sendText("works with no microphone"));
 
     expect(client().sentText).toEqual(["works with no microphone"]);
-    // Text mode holds no microphone, so there is no microphone problem to report.
     expect(result.current.micFailure).toBeUndefined();
   });
 
@@ -229,8 +275,6 @@ describe("useSyrinxSession — conversation mode", () => {
   });
 
   it("keeps the session alive through an injected reasoner error, and keeps the error", async () => {
-    // LDT-13's done-condition at the hook: a recoverable llm.error must not end the
-    // session, and it must survive in the record rather than passing by.
     const { result } = await connected();
     message({ type: "stt_output", turnId: "t1", transcript: "hello" });
 
@@ -241,19 +285,13 @@ describe("useSyrinxSession — conversation mode", () => {
     expect(result.current.record.turns[0]?.errors).toEqual([
       { atMs: expect.any(Number), component: "llm.error", category: "rate_limit", message: "429" },
     ]);
-    // The turn is still there, and still usable.
     expect(result.current.record.turns[0]?.userTranscript).toBe("hello");
 
-    // A second error does not replace the first — the older one is usually the one
-    // that explains the failure.
     message({ type: "error", turnId: "t1", component: "tts.error", category: "network_timeout", message: "timeout" });
     expect(result.current.record.turns[0]?.errors).toHaveLength(2);
   });
 
   it("does not call a blip on a running session a failed start", async () => {
-    // A transport error after `ready` is a blip on a connection that already proved
-    // the address, the route and the agent. Naming it agent-init-failed would send
-    // the reader to look for a startup bug that does not exist.
     const { result } = await connected();
     await waitFor(() => expect(result.current.micActive).toBe(true));
 

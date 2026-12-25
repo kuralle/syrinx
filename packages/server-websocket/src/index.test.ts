@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { createServer } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -15,7 +13,7 @@ import {
   type VoicePlugin,
 } from "@kuralle-syrinx/core";
 import { Decoder as OpusDecoder, Encoder as OpusEncoder } from "@evan/opus";
-import { pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
+import { pcm16BytesToSamples, pcm16SamplesToBytes, StreamingPcm16Resampler } from "@kuralle-syrinx/core/audio";
 import {
   createSmartPbxMediaStreamServer,
   createTelnyxMediaStreamServer,
@@ -164,7 +162,6 @@ describe("createVoiceWebSocketServer", () => {
     const [client, ready] = await openBrowserClientAndReadReady(websocketUrl(port));
     expect(ready).toMatchObject({ type: "ready", turnId: "turn-test", resumed: false });
     expect(ready.audio.rawBinaryInput).toBe(false);
-    // Ready frame advertises the target output frame duration so clients can size playout. (VE-01.3)
     expect(ready.audio.targetFrameDurationMs).toBe(20);
     const errorMessage = new Promise<any>((resolve) => {
       client.on("message", (data, isBinary) => {
@@ -572,7 +569,7 @@ describe("createVoiceWebSocketServer", () => {
       type: "tts_chunk",
       turnId: "turn-2",
       sequence: 1,
-      sampleRateHz: 48000, // opus frames are labeled at the 48 kHz codec rate
+      sampleRateHz: 48000,
       encoding: "opus",
       channels: 1,
     });
@@ -834,8 +831,7 @@ describe("createVoiceWebSocketServer", () => {
         contextId: "turn-resample",
       }),
     ]);
-    // FIR-resampled output: 48k→16k on a 6-sample ramp gives these weighted sums.
-    expect(Buffer.from(received[0]!.audio)).toEqual(Buffer.from(new Int16Array([476, 10050]).buffer));
+    expect(received[0]!.audio).toEqual(pcm16SamplesToBytes(new StreamingPcm16Resampler(48000, 16000).process(samples48k)));
 
     client.close();
     await server.close();
@@ -1311,8 +1307,7 @@ describe("createVoiceWebSocketServer", () => {
         contextId: "turn-envelope",
       }),
     ]);
-    // FIR-resampled output: same algorithm as JSON path gives the same weighted sums.
-    expect(Buffer.from(received[0]!.audio)).toEqual(Buffer.from(new Int16Array([476, 10050]).buffer));
+    expect(received[0]!.audio).toEqual(pcm16SamplesToBytes(new StreamingPcm16Resampler(48000, 16000).process(samples48k)));
 
     client.close();
     await server.close();
@@ -1586,9 +1581,6 @@ describe("createVoiceWebSocketServer", () => {
     });
     expect(envelope.audio.byteLength).toBe(640);
 
-    // The PCM-only browser decoder rejects odd payloads and a durationMs that does not
-    // match round(bytes/2/rate*1000); the PCM downlink must satisfy both or playback
-    // throws "PCM16 payload must contain an even number of bytes" / "durationMs mismatch".
     expect(envelope.audio.byteLength % 2).toBe(0);
     const expectedDurationMs = Math.round((envelope.audio.byteLength / 2 / 16000) * 1000);
     expect(Math.abs((envelope.header.durationMs ?? -1) - expectedDurationMs)).toBeLessThanOrEqual(1);
@@ -1625,9 +1617,6 @@ describe("createVoiceWebSocketServer", () => {
     });
 
     const envelope = decodeTestBinaryAudioEnvelope(await binaryMessage);
-    // Opus frames are encoded at the codec rate (48 kHz) and MUST be labeled as such,
-    // so the client decodes then downsamples 48→16 kHz. Labeling them 16 kHz made the
-    // client skip the downsample and play assistant audio ~3× slow.
     expect(envelope.header).toMatchObject({
       type: "audio",
       contextId: "turn-tts",
@@ -1816,10 +1805,8 @@ describe("createVoiceWebSocketServer", () => {
     const [client] = await openBrowserClientAndReadReady(websocketUrl(port));
     const serverSocket = [...server.wsServer.clients][0]!;
 
-    // terminate() sets readyState to CLOSING synchronously; the 'close' event (and disposer cleanup) fires asynchronously
     serverSocket.terminate();
 
-    // Push tts.audio while the bus handler is still registered but socket is no longer OPEN — must not throw
     session.bus.push(Route.Media, {
       kind: "tts.audio",
       contextId: "turn-test",
@@ -1828,7 +1815,6 @@ describe("createVoiceWebSocketServer", () => {
       sampleRateHz: 16000,
     });
 
-    // Allow the close event to propagate
     await new Promise<void>((resolve) => client.once("close", resolve));
 
     expect(metrics.some((m) => m.name === "websocket.send_after_close")).toBe(true);
@@ -1911,9 +1897,6 @@ describe("createVoiceWebSocketServer", () => {
       timestampMs: speechEndMs + 500,
       text: "hi there.",
     });
-    // Let the Main-route llm.delta (which sets the session's internal firstLlmDeltaMs/
-    // firstTtsTextMs) land before the Media-route tts.audio below — Media drains on
-    // its own loop and can otherwise race ahead of a same-tick Main backlog.
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     const pcmFrame = pcm16SamplesToBytes(new Int16Array(640).fill(1000));
@@ -1941,8 +1924,6 @@ describe("createVoiceWebSocketServer", () => {
     expect(typeof (metrics as { ttfaMs?: number }).ttfaMs).toBe("number");
     expect((metrics as { firstAudioPlayedMs?: number }).firstAudioPlayedMs).toBeGreaterThan(0);
     expect((metrics as { lastAudioPlayedMs?: number }).lastAudioPlayedMs).toBeGreaterThan(0);
-    // LDT-18 parity: the Workers/DO edge path must emit this same core field set —
-    // see edge.test.ts "edge turn metrics (LDT-18 parity)".
     for (const field of CORE_METRICS_FIELDS) expect(metrics).toHaveProperty(field);
 
     client.close();

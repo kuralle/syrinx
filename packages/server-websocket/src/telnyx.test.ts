@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Route, VoiceAgentSession, dtmfSend, callTransfer, type ConversationMetricPacket, type RecordAssistantAudioPacket, type TextToSpeechPlayoutProgressPacket, type UserAudioReceivedPacket } from "@kuralle-syrinx/core";
@@ -11,7 +9,7 @@ import {
   encodePcm16ToALaw,
   encodePcm16ToMuLaw,
   pcm16SamplesToBytes,
-  resamplePcm16,
+  StreamingPcm16Resampler,
 } from "@kuralle-syrinx/core/audio";
 import {
   connectSocket,
@@ -81,7 +79,7 @@ describe("createTelnyxMediaStreamServer", () => {
     await waitForCondition(() => received.length === 1);
 
     const decoded = decodeMuLawToPcm16(ulaw);
-    const expected = pcm16SamplesToBytes(resamplePcm16(decoded, 8000, 16000));
+    const expected = pcm16SamplesToBytes(new StreamingPcm16Resampler(8000, 16000).process(decoded));
     expect(received).toEqual([
       expect.objectContaining({
         kind: "user.audio_received",
@@ -780,7 +778,6 @@ describe("createTelnyxMediaStreamServer", () => {
     client.send(JSON.stringify(telnyxStart()));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // 200ms of audio @ 16 kHz = 10 paced frames of 20ms.
     const samples = new Int16Array(3200);
     for (let i = 0; i < samples.length; i += 1) samples[i] = i % 2 === 0 ? 1200 : -1200;
     session.bus.push(Route.Media, {
@@ -795,8 +792,6 @@ describe("createTelnyxMediaStreamServer", () => {
       contextId: "telnyx-playout",
       timestampMs: Date.now(),
     });
-    // Wait until the paced drain actually reports completion (deterministic under
-    // suite load) instead of a fixed sleep that can slip past its real-time margin.
     await waitForCondition(() => progress.at(-1)?.complete === true);
 
     const last = progress.at(-1);
@@ -824,7 +819,6 @@ describe("createTelnyxMediaStreamServer", () => {
     client.send(JSON.stringify(telnyxStart()));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // 200ms @ 16 kHz = exactly 10 paced frames of 20ms; the playout clock must count all 10.
     const samples = new Int16Array(3200);
     for (let i = 0; i < samples.length; i += 1) samples[i] = i % 2 === 0 ? 1200 : -1200;
     session.bus.push(Route.Media, {
@@ -841,7 +835,6 @@ describe("createTelnyxMediaStreamServer", () => {
     });
     await waitForCondition(() => progress.at(-1)?.complete === true);
 
-    // BUG: the final frame was rebuilt without contextId, so its 20ms was dropped (reported 180, not 200).
     expect(progress.at(-1)?.playedOutMs).toBe(200);
 
     client.close();
@@ -1177,11 +1170,6 @@ describe("createTelnyxMediaStreamServer", () => {
         resolve({ code, reason: reason.toString() });
       });
     });
-    // Re-push until the outbound pipeline (which finishes wiring a few async ticks
-    // after connect — slower under full-suite CPU load) trips backpressure. Pushes
-    // before wiring are dropped (no streamId yet); the first that lands trips the
-    // 1013 close; pushes after the close are no-ops on the closed socket — so there
-    // is still exactly one backpressure event and the discarded-ms metric stays "20".
     await waitForCondition(() => {
       if (isClosed) return true;
       session.bus.push(Route.Media, {
@@ -1420,7 +1408,6 @@ describe("Telnyx PCMA / G722 media transcode", () => {
 
     await waitForCondition(() => received.length >= 1);
     expect(received[0]!.audio.byteLength).toBeGreaterThan(0);
-    // 8 kHz → 16 kHz engine: roughly 2× samples
     expect(received[0]!.sampleRateHz).toBe(16000);
 
     client.close();
@@ -1442,7 +1429,7 @@ describe("Telnyx PCMA / G722 media transcode", () => {
     const client = await openSocket(telnyxUrl(port));
     client.send(JSON.stringify(telnyxStart("G722", 16000)));
 
-    const samples16k = new Int16Array(320); // 20 ms @ 16 kHz
+    const samples16k = new Int16Array(320);
     for (let i = 0; i < samples16k.length; i += 1) {
       samples16k[i] = Math.round(5000 * Math.sin((2 * Math.PI * 1000 * i) / 16000));
     }
@@ -1456,9 +1443,7 @@ describe("Telnyx PCMA / G722 media transcode", () => {
     }));
 
     await waitForCondition(() => received.length >= 1);
-    // Engine stays at 16 kHz — G.722 wideband quality preserved for STT.
     expect(received[0]!.sampleRateHz).toBe(16000);
-    // ~320 samples * 2 bytes
     expect(received[0]!.audio.byteLength).toBeGreaterThanOrEqual(600);
 
     client.close();
@@ -1480,7 +1465,6 @@ describe("Telnyx dtmf.send / call.transfer bus wiring", () => {
 
     const client = await openSocket(telnyxUrl(port));
     client.send(JSON.stringify(telnyxStart("PCMU", 8000)));
-    // allow start to process
     await new Promise((r) => setTimeout(r, 50));
 
     session.bus.push(Route.Critical, dtmfSend("telnyx-call-control-test", Date.now(), "1w2"));

@@ -1,15 +1,11 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import { pcm16BytesToSamples, pcm16SamplesToBytes, bigEndianPcm16BytesToSamples, pcm16SamplesToBigEndianBytes } from "./pcm.js";
 import { decodeMuLawToPcm16, encodePcm16ToMuLaw } from "./mulaw.js";
-import { resamplePcm16, StreamingPcm16Resampler } from "./resample.js";
-
-// ── PCM byte ↔ sample conversions ──────────────────────────────────────────
+import { decodeALawToPcm16, encodePcm16ToALaw } from "./alaw.js";
+import { resamplePcm16, resamplePcm16Streaming, StreamingPcm16Resampler } from "./resample.js";
 
 describe("pcm16BytesToSamples (little-endian)", () => {
   it("decodes a known LE byte sequence", () => {
-    // [0x01, 0x00] = 1 in LE;  [0xFF, 0x7F] = 32767;  [0x00, 0x80] = -32768
     const bytes = new Uint8Array([0x01, 0x00, 0xff, 0x7f, 0x00, 0x80]);
     const samples = pcm16BytesToSamples(bytes);
     expect(samples[0]).toBe(1);
@@ -66,7 +62,6 @@ describe("pcm16SamplesToBytes (little-endian)", () => {
 
 describe("bigEndianPcm16BytesToSamples", () => {
   it("decodes a known BE byte sequence", () => {
-    // BE: [0x00, 0x01] = 1;  [0x7F, 0xFF] = 32767;  [0x80, 0x00] = -32768
     const bytes = new Uint8Array([0x00, 0x01, 0x7f, 0xff, 0x80, 0x00]);
     const samples = bigEndianPcm16BytesToSamples(bytes);
     expect(samples[0]).toBe(1);
@@ -88,7 +83,7 @@ describe("bigEndianPcm16BytesToSamples", () => {
 
 describe("LE vs BE byte order", () => {
   it("produces distinct byte sequences for the same samples", () => {
-    const samples = new Int16Array([256]); // LE: [0x00, 0x01], BE: [0x01, 0x00]
+    const samples = new Int16Array([256]);
     const le = pcm16SamplesToBytes(samples);
     const be = pcm16SamplesToBigEndianBytes(samples);
     expect(le[0]).not.toBe(be[0]);
@@ -98,24 +93,19 @@ describe("LE vs BE byte order", () => {
     const samples = new Int16Array([1000, -500]);
     const leBytes = pcm16SamplesToBytes(samples);
     const beBytes = pcm16SamplesToBigEndianBytes(samples);
-    // Cross-decode: LE bytes read as BE should NOT equal original
     const mismatch = bigEndianPcm16BytesToSamples(leBytes);
     expect(mismatch[0]).not.toBe(1000);
-    // BE bytes read as LE should NOT equal original
     const mismatch2 = pcm16BytesToSamples(beBytes);
     expect(mismatch2[0]).not.toBe(1000);
   });
 });
 
-// ── μ-law codec ─────────────────────────────────────────────────────────────
-
 describe("μ-law round-trip", () => {
-  it("round-trips silence exactly", () => {
+  it("round-trips silence to near zero", () => {
     const silence = new Int16Array(160);
     const encoded = encodePcm16ToMuLaw(silence);
     const decoded = decodeMuLawToPcm16(encoded);
     for (let i = 0; i < decoded.length; i += 1) {
-      // silence encodes to the mid-code and decodes back to near-zero
       expect(Math.abs(decoded[i]!)).toBeLessThanOrEqual(8);
     }
   });
@@ -129,7 +119,6 @@ describe("μ-law round-trip", () => {
     const encoded = encodePcm16ToMuLaw(input);
     expect(encoded.length).toBe(N);
     const decoded = decodeMuLawToPcm16(encoded);
-    // μ-law is lossy; allow ≤5% full-scale error (~1638 counts)
     for (let i = 0; i < N; i += 1) {
       expect(Math.abs(decoded[i]! - input[i]!)).toBeLessThanOrEqual(1638);
     }
@@ -145,254 +134,162 @@ describe("μ-law round-trip", () => {
   });
 });
 
-// ── Resampler ───────────────────────────────────────────────────────────────
+function tone(frequencyHz: number, sampleRateHz: number, length: number, amplitude = 10_000): Int16Array {
+  return Int16Array.from({ length }, (_, index) =>
+    Math.round(amplitude * Math.sin((2 * Math.PI * frequencyHz * index) / sampleRateHz)),
+  );
+}
 
-describe("resamplePcm16 — identity and length", () => {
-  it("returns the same reference when rates are equal", () => {
-    const input = new Int16Array([100, 200, 300]);
-    const output = resamplePcm16(input, 16000, 16000);
-    expect(output).toBe(input);
+function programme(length: number): Int16Array {
+  let state = 7;
+  return Int16Array.from({ length }, () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return (state >>> 17) - 16_384;
   });
+}
 
-  it("returns empty array for empty input", () => {
-    const output = resamplePcm16(new Int16Array(0), 16000, 8000);
-    expect(output.length).toBe(0);
-  });
-
-  it("produces correct output length for 2× upsample", () => {
-    const input = new Int16Array(80);
-    const output = resamplePcm16(input, 8000, 16000);
-    expect(output.length).toBe(160);
-  });
-
-  it("produces correct output length for 2× downsample", () => {
-    const input = new Int16Array(160);
-    const output = resamplePcm16(input, 16000, 8000);
-    expect(output.length).toBe(80);
-  });
-
-  it("produces correct output length for 3× downsample", () => {
-    const input = new Int16Array(240);
-    const output = resamplePcm16(input, 24000, 8000);
-    expect(output.length).toBe(80);
-  });
-
-  it("produces correct output length for 48k→16k (3× downsample)", () => {
-    const input = new Int16Array(480);
-    const output = resamplePcm16(input, 48000, 16000);
-    expect(output.length).toBe(160);
-  });
-});
-
-describe("resamplePcm16 — upsample fidelity", () => {
-  it("preserves a DC signal on upsample", () => {
-    // A constant signal should remain constant after upsampling.
-    const dc = 10000;
-    const input = new Int16Array(80).fill(dc);
-    const output = resamplePcm16(input, 8000, 16000);
-    for (let i = 0; i < output.length; i += 1) {
-      expect(output[i]).toBe(dc);
-    }
-  });
-});
-
-describe("resamplePcm16 — downsample fidelity", () => {
-  it("preserves a DC signal on downsample in the interior (no boundary effects)", () => {
-    // Use 640 input samples (40 ms @ 16 kHz) → 320 output samples @ 8 kHz.
-    // With a 127-tap centered FIR (halfTaps=63), both sides of the filter are
-    // fully populated for output indices m where:
-    //   n0 - halfTaps >= 0  → n0 >= 63 → m >= 32
-    //   n0 + halfTaps < 640 → n0 < 577 → m <= 288
-    // Check m=40..280 to leave a comfortable margin on both ends.
-    const dc = 10000;
-    const input = new Int16Array(640).fill(dc);
-    const output = resamplePcm16(input, 16000, 8000);
-    expect(output.length).toBe(320);
-    for (let i = 40; i <= 280; i += 1) {
-      expect(Math.abs(output[i]! - dc)).toBeLessThanOrEqual(10);
-    }
-  });
-});
-
-// ── Anti-alias spectral test (F3 regression lock) ───────────────────────────
-//
-// Strategy: synthesize a 7 kHz tone at 16 kHz. When decimated to 8 kHz without
-// a low-pass filter, 7 kHz aliases to 1 kHz (8000 − 7000). Compare the DFT
-// magnitude at 1 kHz between the naive linear-interp baseline and the
-// anti-aliased output. The spec requires ≥40 dB suppression of the alias.
-
-function dftMagnitudeAtBin(samples: Int16Array, binIndex: number): number {
-  // Compute a single DFT bin via direct evaluation (O(N)).
+function amplitudeAt(samples: Int16Array, frequencyHz: number, sampleRateHz: number): number {
   let re = 0;
   let im = 0;
-  const N = samples.length;
-  for (let n = 0; n < N; n += 1) {
-    const angle = (2 * Math.PI * binIndex * n) / N;
-    re += samples[n]! * Math.cos(angle);
-    im -= samples[n]! * Math.sin(angle);
+  for (let index = 0; index < samples.length; index += 1) {
+    const phase = (2 * Math.PI * frequencyHz * index) / sampleRateHz;
+    re += samples[index]! * Math.cos(phase);
+    im += samples[index]! * Math.sin(phase);
   }
-  return Math.sqrt(re * re + im * im);
+  return (2 * Math.hypot(re, im)) / samples.length;
 }
 
-function naiveDecimate16kTo8k(input: Int16Array): Int16Array {
-  // Pure linear interpolation decimation — the pre-existing buggy baseline.
-  const outputLength = Math.max(1, Math.round((input.length * 8000) / 16000));
-  const output = new Int16Array(outputLength);
-  const ratio = 2.0;
-  for (let i = 0; i < outputLength; i += 1) {
-    const pos = i * ratio;
-    const lo = Math.floor(pos);
-    const hi = Math.min(input.length - 1, lo + 1);
-    const frac = pos - lo;
-    output[i] = Math.round(input[lo]! * (1 - frac) + input[hi]! * frac);
-  }
-  return output;
-}
-
-describe("StreamingPcm16Resampler — chunk continuity", () => {
-  it("preserves constant-amplitude PCM across successive 20ms chunks (stateless path rings)", () => {
-    const chunkSamples = 320;
-    const value = 10_000;
-    const chunks = 10;
-    const stateful = new StreamingPcm16Resampler(16_000, 8_000);
-
-    for (let i = 0; i < chunks; i += 1) {
-      const chunk = new Int16Array(chunkSamples).fill(value);
-      const statefulOut = stateful.process(chunk);
-      const statelessOut = resamplePcm16(chunk, 16_000, 8_000);
-      if (i === 0) continue;
-
-      const statefulSwing = Math.max(...statefulOut) - Math.min(...statefulOut);
-      expect(statefulSwing).toBeLessThan(700);
-
-      const statelessSwing = Math.max(...statelessOut) - Math.min(...statelessOut);
-      expect(statelessSwing).toBeGreaterThan(3000);
-      expect(Math.min(...statelessOut)).toBeLessThan(8000);
-      expect(Math.max(...statelessOut)).toBeGreaterThan(10_000);
-    }
-  });
-});
-
-describe("resamplePcm16 — anti-alias spectral test (F3)", () => {
-  it("attenuates 7 kHz alias by ≥40 dB compared to naive linear-interp", () => {
-    // 100 ms of 7 kHz tone at 16 kHz (amplitude 20000).
-    const N_IN = 1600;
-    const AMPLITUDE = 20000;
-    const FREQ_HZ = 7000;
-    const SRC_RATE = 16000;
-    const DST_RATE = 8000;
-
-    const input = new Int16Array(N_IN);
-    for (let n = 0; n < N_IN; n += 1) {
-      input[n] = Math.round(AMPLITUDE * Math.sin((2 * Math.PI * FREQ_HZ * n) / SRC_RATE));
-    }
-
-    const naiveOutput = naiveDecimate16kTo8k(input);
-    const aaOutput = resamplePcm16(input, SRC_RATE, DST_RATE);
-
-    // 7 kHz aliases to 1 kHz (8000 - 7000) in the 8 kHz output.
-    // DFT bin for 1 kHz with 800 output samples at 8 kHz: bin = 800 * 1000/8000 = 100.
-    const aliasBin = Math.round((naiveOutput.length * 1000) / DST_RATE);
-
-    const naiveMag = dftMagnitudeAtBin(naiveOutput, aliasBin);
-    const aaMag = dftMagnitudeAtBin(aaOutput, aliasBin);
-
-    // Guard: naive must actually have a strong alias (sanity-check the test itself).
-    expect(naiveMag).toBeGreaterThan(AMPLITUDE * 100); // should be ~amplitude*N/2
-
-    // Anti-aliased output alias must be ≥40 dB below the naive alias.
-    const ratioDb = 20 * Math.log10(naiveMag / Math.max(1, aaMag));
-    expect(ratioDb).toBeGreaterThanOrEqual(40);
-  });
-});
-
-// ── Downsampling equals its definition ─────────────────────────────────────
-//
-// The production kernel folds the symmetric filter and skips work at chunk
-// boundaries. These tests compare it, sample for sample, with the plain
-// definition: one 127-tap Hann-windowed sinc, evaluated at every output position.
-
-function referenceFir(cutoffNormalized: number): Float64Array {
-  const taps = 127;
-  const order = taps - 1;
-  const h = new Float64Array(taps);
-  let sum = 0;
-  for (let n = 0; n < taps; n += 1) {
-    const delay = n - order / 2;
-    const sinc = delay === 0 ? 2 * cutoffNormalized : Math.sin(2 * Math.PI * cutoffNormalized * delay) / (Math.PI * delay);
-    h[n] = sinc * (0.5 - 0.5 * Math.cos((2 * Math.PI * n) / order));
-    sum += h[n]!;
-  }
-  return h.map((value) => value / sum);
-}
-
-function referenceDecimate(input: Int16Array, sourceHz: number, targetHz: number): Int16Array {
-  const fir = referenceFir((0.45 * targetHz) / sourceHz);
-  const ratio = sourceHz / targetHz;
-  const output = new Int16Array(Math.max(1, Math.round((input.length * targetHz) / sourceHz)));
-  for (let m = 0; m < output.length; m += 1) {
-    const center = Math.round(m * ratio);
-    let acc = 0;
-    for (let k = 0; k < fir.length; k += 1) {
-      const index = center - k + 63;
-      if (index >= 0 && index < input.length) acc += fir[k]! * input[index]!;
-    }
-    output[m] = Math.max(-32768, Math.min(32767, Math.round(acc)));
-  }
-  return output;
-}
-
-/** Streaming definition: filter the last 126 samples plus the new chunk, keep outputs centred in the new chunk. */
-function referenceStream(chunks: readonly Int16Array[], sourceHz: number, targetHz: number): number[] {
-  const ratio = sourceHz / targetHz;
-  let history = new Int16Array(0);
+function chunked(input: Int16Array, sizes: readonly number[], run: (chunk: Int16Array) => Int16Array): number[] {
   const output: number[] = [];
-  for (const chunk of chunks) {
-    const combined = new Int16Array(history.length + chunk.length);
-    combined.set(history, 0);
-    combined.set(chunk, history.length);
-    const filtered = referenceDecimate(combined, sourceHz, targetHz);
-    let first = 0;
-    while (history.length > 0 && first < filtered.length && Math.round(first * ratio) < history.length) first += 1;
-    output.push(...filtered.subarray(first));
-    history = combined.subarray(combined.length - Math.min(126, combined.length));
+  let offset = 0;
+  for (let turn = 0; offset < input.length; turn += 1) {
+    const end = Math.min(input.length, offset + sizes[turn % sizes.length]!);
+    output.push(...run(input.subarray(offset, end)));
+    offset = end;
   }
   return output;
 }
 
-function noise(length: number, seed: number): Int16Array {
-  const out = new Int16Array(length);
-  let state = seed >>> 0;
-  for (let i = 0; i < length; i += 1) {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    out[i] = (state >>> 16) - 32768;
-  }
-  return out;
-}
+describe("resamplePcm16", () => {
+  it("returns the same reference when rates are equal", () => {
+    const input = new Int16Array([100, 200, 300]);
+    expect(resamplePcm16(input, 16_000, 16_000)).toBe(input);
+  });
 
-const DOWNSAMPLE_PAIRS = [
-  [48_000, 16_000],
-  [24_000, 8_000],
-  [16_000, 8_000],
-  [48_000, 8_000],
-  [44_100, 16_000],
-  [24_000, 16_000],
-] as const;
+  it("returns an empty array for empty input", () => {
+    expect(resamplePcm16(new Int16Array(0), 16_000, 8_000).length).toBe(0);
+  });
 
-describe("downsampling equals the direct 127-tap definition", () => {
-  it.each(DOWNSAMPLE_PAIRS)("whole buffer, %i Hz to %i Hz", (sourceHz, targetHz) => {
-    for (const length of [1, 62, 63, 64, 127, 480, 2000]) {
-      const input = noise(length, length + sourceHz);
-      expect([...resamplePcm16(input, sourceHz, targetHz)]).toEqual([...referenceDecimate(input, sourceHz, targetHz)]);
+  it.each([
+    [80, 8_000, 16_000, 160],
+    [160, 16_000, 8_000, 80],
+    [240, 24_000, 8_000, 80],
+    [480, 48_000, 16_000, 160],
+    [441, 44_100, 16_000, 160],
+    [100, 16_000, 24_000, 150],
+    [1, 24_000, 8_000, 1],
+  ])("keeps duration: %i samples from %i Hz to %i Hz gives %i", (length, sourceHz, targetHz, expected) => {
+    expect(resamplePcm16(new Int16Array(length), sourceHz, targetHz).length).toBe(expected);
+  });
+
+  it.each([
+    [8_000, 16_000],
+    [16_000, 24_000],
+  ])("adds no delay to a one-shot %i -> %i conversion", (sourceHz, targetHz) => {
+    const output = resamplePcm16(tone(500, sourceHz, sourceHz / 10), sourceHz, targetHz);
+    const expected = tone(500, targetHz, output.length);
+    for (let index = 40; index < output.length - 40; index += 1) {
+      expect(Math.abs(output[index]! - expected[index]!)).toBeLessThanOrEqual(12);
     }
   });
 
-  it.each(DOWNSAMPLE_PAIRS)("streamed in uneven chunks, %i Hz to %i Hz", (sourceHz, targetHz) => {
-    const sizes = [480, 1, 7, 126, 127, 3, 960, 2000, 2, 480, 480];
-    const chunks = sizes.map((size, index) => noise(size, 1000 + index));
-    const resampler = new StreamingPcm16Resampler(sourceHz, targetHz);
-    const actual: number[] = [];
-    for (const chunk of chunks) actual.push(...resampler.process(chunk));
-    expect(actual).toEqual(referenceStream(chunks, sourceHz, targetHz));
+  it.each([
+    [8_000, 16_000],
+    [16_000, 8_000],
+    [24_000, 16_000],
+  ])("holds a DC level up to both edges for %i -> %i, so a looped bed has no seam", (sourceHz, targetHz) => {
+    for (const sample of resamplePcm16(new Int16Array(640).fill(10_000), sourceHz, targetHz)) {
+      expect(Math.abs(sample - 10_000)).toBeLessThanOrEqual(10);
+    }
+  });
+
+  it("attenuates a 7 kHz alias by at least 60 dB when decimating 16 kHz to 8 kHz", () => {
+    const output = resamplePcm16(tone(7_000, 16_000, 16_000, 20_000), 16_000, 8_000).subarray(2_000, 6_000);
+    expect(20 * Math.log10(20_000 / Math.max(1e-9, amplitudeAt(output, 1_000, 8_000)))).toBeGreaterThanOrEqual(60);
+  });
+});
+
+describe("StreamingPcm16Resampler", () => {
+  it.each([
+    [24_000, 8_000],
+    [8_000, 16_000],
+    [48_000, 16_000],
+    [24_000, 16_000],
+  ])("gives identical samples whole or in prime-sized chunks for %i -> %i (AUD-007)", (sourceHz, targetHz) => {
+    const input = programme(12_000);
+    const streaming = new StreamingPcm16Resampler(sourceHz, targetHz);
+    const pieces = chunked(input, [13, 37, 53, 97, 173, 29, 1, 2], (chunk) => streaming.process(chunk));
+    const whole = new StreamingPcm16Resampler(sourceHz, targetHz);
+    expect(pieces).toEqual(Array.from(whole.process(input)));
+    streaming.close();
+    whole.close();
+  });
+
+  it("drains the held tail on flush and then starts from silence", () => {
+    const resampler = new StreamingPcm16Resampler(24_000, 8_000);
+    const input = programme(480);
+    const first = resampler.process(input);
+    expect(resampler.flush().length).toBeGreaterThan(0);
+    expect(resampler.process(input)).toEqual(first);
+    resampler.close();
+  });
+
+  it("forgets its history on reset", () => {
+    const resampler = new StreamingPcm16Resampler(16_000, 8_000);
+    const input = programme(320);
+    const first = resampler.process(input);
+    expect(resampler.process(input)).not.toEqual(first);
+    resampler.reset();
+    expect(resampler.process(input)).toEqual(first);
+    resampler.close();
+  });
+
+  it("refuses use after close", () => {
+    const resampler = new StreamingPcm16Resampler(24_000, 8_000);
+    resampler.close();
+    expect(() => resampler.process(new Int16Array(480))).toThrow(/closed/);
+  });
+
+  it.each([
+    ["μ-law", encodePcm16ToMuLaw, decodeMuLawToPcm16],
+    ["A-law", encodePcm16ToALaw, decodeALawToPcm16],
+  ])("converts %s telephony frames the same as separate codec and resample steps", (law, encode, decode) => {
+    const frame = encode(programme(160));
+    const fused = new StreamingPcm16Resampler(8_000, 16_000);
+    const separate = new StreamingPcm16Resampler(8_000, 16_000);
+    const inbound = law === "μ-law" ? fused.fromMuLaw(frame) : fused.fromALaw(frame);
+    expect(inbound).toEqual(pcm16SamplesToBytes(separate.process(decode(frame))));
+
+    const wide = programme(480);
+    const fusedDown = new StreamingPcm16Resampler(24_000, 8_000);
+    const separateDown = new StreamingPcm16Resampler(24_000, 8_000);
+    const bytes = pcm16SamplesToBytes(wide);
+    const outbound = law === "μ-law" ? fusedDown.toMuLaw(bytes) : fusedDown.toALaw(bytes);
+    expect(outbound).toEqual(encode(separateDown.process(wide)));
+    for (const resampler of [fused, separate, fusedDown, separateDown]) resampler.close();
+  });
+});
+
+describe("resamplePcm16Streaming", () => {
+  it("keeps one continuous stream per rate pair", () => {
+    const resamplers = new Map<string, StreamingPcm16Resampler>();
+    const input = programme(960);
+    const split = [
+      ...resamplePcm16Streaming(resamplers, input.subarray(0, 480), 24_000, 8_000),
+      ...resamplePcm16Streaming(resamplers, input.subarray(480), 24_000, 8_000),
+    ];
+    resamplePcm16Streaming(resamplers, input, 16_000, 8_000);
+    expect(split).toEqual(Array.from(new StreamingPcm16Resampler(24_000, 8_000).process(input)));
+    expect([...resamplers.keys()]).toEqual(["24000->8000", "16000->8000"]);
   });
 });

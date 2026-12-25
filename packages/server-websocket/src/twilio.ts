@@ -1,15 +1,10 @@
-// SPDX-License-Identifier: MIT
-
 import type { IncomingMessage } from "node:http";
 import { createServer, type Server as HttpServer } from "node:http";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { Route, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import {
-  decodeMuLawToPcm16,
-  encodePcm16ToMuLaw,
-  pcm16BytesToSamples,
-  pcm16SamplesToBytes,
-  resamplePcm16Streaming,
+  closeStreamingResamplers,
+  streamingResampler,
   type StreamingPcm16Resampler,
 } from "@kuralle-syrinx/core/audio";
 import { sendJsonCapped } from "./websocket-close.js";
@@ -48,7 +43,6 @@ export interface TwilioMediaStreamServerOptions {
   readonly twilioSampleRateHz?: number;
   readonly outboundFrameDurationMs?: number;
   readonly maxQueuedOutputAudioMs?: number;
-  /** Ambient/thinking bed mixed (ducked) under assistant speech (see BackgroundAudioConfig). */
   readonly backgroundAudio?: BackgroundAudioConfig;
   readonly heartbeatIntervalMs?: number;
   readonly startupTimeoutMs?: number;
@@ -58,11 +52,6 @@ export interface TwilioMediaStreamServerOptions {
   readonly maxConcurrentSessions?: number;
   readonly maxConcurrentSessionsScope?: "path" | "server";
   readonly onTransportMetric?: (name: string) => void;
-  /**
-   * Injected REST credentials for dtmf.send / call.transfer dispatch.
-   * Workers: pass secrets from `env`. Never read from process.env here.
-   * Live dispatch unverified without credentials.
-   */
   readonly restCredentials?: TwilioRestCredentials;
   readonly restFetch?: FetchLike;
   readonly transferRedirectUrl?: string;
@@ -123,10 +112,6 @@ interface TwilioConnectionState {
 const DEFAULT_ENGINE_SAMPLE_RATE_HZ = 16000;
 const DEFAULT_TWILIO_SAMPLE_RATE_HZ = 8000;
 const DEFAULT_OUTBOUND_FRAME_DURATION_MS = 20;
-// Bounds queue memory + sanity only. TTS providers legitimately burst entire
-// replies ahead of realtime (Deepgram); the pacer drains at wire rate and
-// barge-in clear is O(1), so a generous cap is safe. A tiny cap turns every
-// long reply into dropped audio.
 const DEFAULT_MAX_QUEUED_OUTPUT_AUDIO_MS = 60_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
@@ -209,6 +194,7 @@ export async function createTwilioMediaStreamServer(
         if (sent) state.pendingEndMarkName = "";
       };
       state.onPlaybackMarkReceived = sendPendingEndMark;
+      disposers.push(() => closeStreamingResamplers(state.streamingResamplers));
 
       wireCarrierControl(session, disposers, {
         carrier: "twilio",
@@ -231,9 +217,7 @@ export async function createTwilioMediaStreamServer(
           getContextId: () => state.contextId,
           isActive: () => !state.stopped && !!state.streamSid,
           encodeFrames: (audio, sourceSampleRateHz, contextId) => {
-            const samples = pcm16BytesToSamples(audio);
-            const resampled = resamplePcm16Streaming(state.streamingResamplers, samples, sourceSampleRateHz, twilioSampleRateHz);
-            const encoded = encodePcm16ToMuLaw(resampled);
+            const encoded = streamingResampler(state.streamingResamplers, sourceSampleRateHz, twilioSampleRateHz).toMuLaw(audio);
             const frames = [];
             for (let offset = 0; offset < encoded.byteLength; offset += frameBytes) {
               const frame = encoded.subarray(offset, Math.min(encoded.byteLength, offset + frameBytes));
@@ -339,14 +323,13 @@ export async function createTwilioMediaStreamServer(
         if (!payload) throw new Error("Twilio media event is missing media.payload");
         rememberTwilioMediaChunk(session, state, message.media?.chunk);
         const ulaw = decodeStrictBase64(payload, "media.payload");
-        const pcm8k = decodeMuLawToPcm16(ulaw);
-        rememberTwilioMediaTimestamp(session, state, message.media?.timestamp, pcm8k.length, twilioSampleRateHz);
-        const pcm16k = resamplePcm16Streaming(state.streamingResamplers, pcm8k, twilioSampleRateHz, inputSampleRateHz);
+        rememberTwilioMediaTimestamp(session, state, message.media?.timestamp, ulaw.length, twilioSampleRateHz);
+        const pcm16k = streamingResampler(state.streamingResamplers, twilioSampleRateHz, inputSampleRateHz).fromMuLaw(ulaw);
         session.bus.push(Route.Media, {
           kind: "user.audio_received",
           contextId: state.contextId,
           timestampMs: Date.now(),
-          audio: pcm16SamplesToBytes(pcm16k),
+          audio: pcm16k,
           sampleRateHz: inputSampleRateHz,
         });
         return;

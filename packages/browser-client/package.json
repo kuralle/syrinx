@@ -43,7 +43,8 @@
   },
   "dependencies": {
     "@kuralle-syrinx/core": "workspace:*",
-    "@evan/opus": "1.0.3"
+    "@evan/opus": "1.0.3",
+    "@kuralle-syrinx/media-wasm": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

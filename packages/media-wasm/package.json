@@ -1,0 +1,99 @@
+{
+  "name": "@kuralle-syrinx/media-wasm",
+  "version": "5.0.0",
+  "private": false,
+  "description": "Syrinx media-plane DSP kernel: SIMD128 WebAssembly resampling, G.711 and loudness for Node, Workers and browsers",
+  "keywords": [
+    "voice",
+    "audio",
+    "resampling",
+    "g711",
+    "webassembly",
+    "simd",
+    "syrinx"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/kuralle/syrinx#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kuralle/syrinx.git",
+    "directory": "packages/media-wasm"
+  },
+  "bugs": {
+    "url": "https://github.com/kuralle/syrinx/issues"
+  },
+  "type": "module",
+  "main": "./src/node.ts",
+  "types": "./src/node.ts",
+  "exports": {
+    ".": {
+      "workerd": "./src/workers.ts",
+      "node": "./src/node.ts",
+      "browser": "./src/browser.ts",
+      "default": "./src/node.ts"
+    },
+    "./kernel": "./src/kernel.ts",
+    "./node": "./src/node.ts",
+    "./workers": "./src/workers.ts",
+    "./browser": "./src/browser.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "prepublishOnly": "tsc -p tsconfig.build.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.6"
+  },
+  "publishConfig": {
+    "main": "./dist/node.js",
+    "types": "./dist/node.d.ts",
+    "exports": {
+      ".": {
+        "workerd": {
+          "types": "./dist/workers.d.ts",
+          "default": "./dist/workers.js"
+        },
+        "node": {
+          "types": "./dist/node.d.ts",
+          "default": "./dist/node.js"
+        },
+        "browser": {
+          "types": "./dist/browser.d.ts",
+          "default": "./dist/browser.js"
+        },
+        "default": {
+          "types": "./dist/node.d.ts",
+          "default": "./dist/node.js"
+        }
+      },
+      "./kernel": {
+        "types": "./dist/kernel.d.ts",
+        "default": "./dist/kernel.js"
+      },
+      "./node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
+      "./workers": {
+        "types": "./dist/workers.d.ts",
+        "default": "./dist/workers.js"
+      },
+      "./browser": {
+        "types": "./dist/browser.d.ts",
+        "default": "./dist/browser.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "wasm",
+    "wasm.d.ts",
+    "README.md"
+  ]
+}

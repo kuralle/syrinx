@@ -1,10 +1,8 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Route, VoiceAgentSession, type ConversationMetricPacket, type RecordAssistantAudioPacket, type UserAudioReceivedPacket } from "@kuralle-syrinx/core";
 import { createTwilioMediaStreamServer } from "./twilio.js";
-import { decodeMuLawToPcm16, encodePcm16ToMuLaw, pcm16SamplesToBytes, resamplePcm16 } from "@kuralle-syrinx/core/audio";
+import { decodeMuLawToPcm16, encodePcm16ToMuLaw, pcm16SamplesToBytes, StreamingPcm16Resampler } from "@kuralle-syrinx/core/audio";
 import {
   connectSocket,
   startLoopbackTransportServer,
@@ -81,7 +79,7 @@ describe("createTwilioMediaStreamServer", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     const decoded = decodeMuLawToPcm16(ulaw);
-    const expected = pcm16SamplesToBytes(resamplePcm16(decoded, 8000, 16000));
+    const expected = pcm16SamplesToBytes(new StreamingPcm16Resampler(8000, 16000).process(decoded));
     expect(received).toEqual([
       expect.objectContaining({
         kind: "user.audio_received",
@@ -918,13 +916,6 @@ describe("createTwilioMediaStreamServer", () => {
     client.send(JSON.stringify(twilioStart()));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // A single burst whose duration (160ms) exceeds maxQueuedOutputAudioMs (100ms)
-    // overflows inside one enqueue() call — deterministic no matter how fast the
-    // paced-playout timer or bus drain loop happen to run. The previous version
-    // split this into two 80ms bursts separated by a fixed 10ms sleep, racing that
-    // sleep against the real pacer/drain-loop timers: under load the first burst
-    // could drain enough before the second arrived that the queue never overflowed,
-    // and the test then hung until the 5s waitForCondition timeout.
     session.bus.push(Route.Media, {
       kind: "tts.audio",
       contextId: "twilio-CA-test-call",

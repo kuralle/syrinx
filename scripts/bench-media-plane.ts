@@ -1,20 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Media-plane benchmark: processor time per 20 ms audio frame, with no provider calls.
-//
-// Measures:
-//   1. e2e_duplex_session: Full VoiceAgentSession + PipelineBus + PrimarySpeakerGate +
-//      InteractionCoordinator + SyrinxAudioEnvelope encode/decode over 5,000 duplex frames
-//      (100s of 20ms full-duplex audio: 16kHz inbound + 24kHz outbound).
-//   2. telephony_duplex: the Node Twilio transport's media path over 5,000 frames, using the
-//      same base64 calls as packages/server-websocket/src/twilio.ts
-//      (base64 -> mulaw decode -> 8k->16k resample -> bytes; bytes -> 24k->8k resample ->
-//       mulaw encode -> base64).
-//   3. Component microbenches for attribution (resampler, mulaw, envelope, pcm, gate).
-//
-// Usage:
-//   NODE_ENV=production tsx scripts/bench-media-plane.ts [--runs 5] [--frames 5000] [--profile] [--json]
-
 import os from "node:os";
 import { performance } from "node:perf_hooks";
 
@@ -38,10 +21,6 @@ import {
 } from "../packages/core/src/audio/index.js";
 import { decodeStrictBase64 } from "../packages/server-websocket/src/transport-helpers.js";
 
-// =============================================================================
-// CLI args
-// =============================================================================
-
 const args = process.argv.slice(2);
 function getNumArg(name: string, fallback: number): number {
   const idx = args.indexOf(name);
@@ -53,10 +32,6 @@ const RUNS = getNumArg("--runs", 5);
 const FRAMES = getNumArg("--frames", 5000);
 const PROFILE_MODE = args.includes("--profile");
 const JSON_MODE = args.includes("--json");
-
-// =============================================================================
-// Deterministic Audio Fixtures (20ms frames)
-// =============================================================================
 
 function makeSinePcm16(sampleRateHz: number, durationMs: number, freqHz: number, amp = 0.45): Uint8Array {
   const numSamples = Math.round((sampleRateHz * durationMs) / 1000);
@@ -74,9 +49,6 @@ function makeMuLawFixture(sampleRateHz: number, durationMs: number, freqHz: numb
   return encodePcm16ToMuLaw(pcm16BytesToSamples(pcm));
 }
 
-// Timed runs hash every 16th byte so that hashing does not dominate the measurement.
-// One extra untimed pass hashes every byte: that "Content" value is the one that proves
-// two builds produce the same audio.
 let hashEveryByte = false;
 
 function fnv1aUpdate(hash: number, bytes: Uint8Array): number {
@@ -89,20 +61,15 @@ function fnv1aUpdate(hash: number, bytes: Uint8Array): number {
   return h;
 }
 
-const INBOUND_16K_PCM = makeSinePcm16(16_000, 20, 310); // 640 bytes
-const OUTBOUND_24K_PCM = makeSinePcm16(24_000, 20, 440); // 960 bytes
-const INBOUND_8K_MULAW = makeMuLawFixture(8_000, 20, 310); // 160 bytes
+const INBOUND_16K_PCM = makeSinePcm16(16_000, 20, 310);
+const OUTBOUND_24K_PCM = makeSinePcm16(24_000, 20, 440);
+const INBOUND_8K_MULAW = makeMuLawFixture(8_000, 20, 310);
 const INBOUND_8K_MULAW_B64 = Buffer.from(INBOUND_8K_MULAW).toString("base64");
 
-// Pre-encoded inbound v1 envelopes (simulating client -> edge binary frames)
 const PRE_ENCODED_INBOUND_V1 = encodeSyrinxAudioEnvelope(
   { type: "audio", contextId: "turn-bench-1", sampleRateHz: 16_000, sequence: 1, encoding: "pcm_s16le", channels: 1 },
   INBOUND_16K_PCM,
 );
-
-// =============================================================================
-// Probes
-// =============================================================================
 
 interface ProbeResult {
   name: string;
@@ -167,7 +134,6 @@ async function runE2EDuplexSession(frames: number): Promise<ProbeResult> {
 
   await session.start();
 
-  // Drain in batches of 50 frames (1 second of duplex audio) so queue stays realistic
   const batchSize = 50;
   const t0 = performance.now();
   let seq = 0;
@@ -191,7 +157,6 @@ async function runE2EDuplexSession(frames: number): Promise<ProbeResult> {
         sampleRateHz: 24_000,
       });
     }
-    // Wait until batch finishes draining
     while (sttReceived < end || ttsReceived < end) {
       await new Promise((r) => setImmediate(r));
     }
@@ -214,17 +179,11 @@ async function runTelephonyDuplex(frames: number): Promise<ProbeResult> {
 
   const t0 = performance.now();
   for (let i = 0; i < frames; i += 1) {
-    // Inbound Twilio: base64 -> mulaw -> PCM16 8k -> resample 16k -> bytes
     const mulawIn = decodeStrictBase64(INBOUND_8K_MULAW_B64, "media.payload");
-    const pcm8k = decodeMuLawToPcm16(mulawIn);
-    const pcm16k = upResampler.process(pcm8k);
-    const bytes16k = pcm16SamplesToBytes(pcm16k);
+    const bytes16k = upResampler.fromMuLaw(mulawIn);
     checksum = fnv1aUpdate(checksum, bytes16k);
 
-    // Outbound Twilio: PCM16 24k bytes -> samples -> resample 8k -> mulaw -> base64
-    const pcm24k = pcm16BytesToSamples(OUTBOUND_24K_PCM);
-    const pcm8kOut = downResampler.process(pcm24k);
-    const mulawOut = encodePcm16ToMuLaw(pcm8kOut);
+    const mulawOut = downResampler.toMuLaw(OUTBOUND_24K_PCM);
     const b64Out = Buffer.from(mulawOut).toString("base64");
     checksum = fnv1aUpdate(checksum, mulawOut);
     checksum = (Math.imul(checksum ^ b64Out.length, 0x01000193) >>> 0);
@@ -297,10 +256,6 @@ async function runSpeakerGateMicro(frames: number): Promise<ProbeResult> {
   return { name: "micro_speaker_gate", durationMs, frames, checksum: checksum >>> 0, errors: 0 };
 }
 
-// =============================================================================
-// Runner
-// =============================================================================
-
 const PROBES: Array<{ name: string; fn: (frames: number) => Promise<ProbeResult> }> = [
   { name: "e2e_duplex_session", fn: runE2EDuplexSession },
   { name: "telephony_duplex", fn: runTelephonyDuplex },
@@ -328,7 +283,6 @@ async function main(): Promise<void> {
   };
 
   if (PROFILE_MODE) {
-    // Heavy single-pass profile mode for `node --cpu-prof`
     const profileFrames = Math.max(FRAMES, 10_000);
     await runE2EDuplexSession(profileFrames);
     await runTelephonyDuplex(profileFrames);
@@ -338,7 +292,6 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Warmup (discarded)
   for (const probe of PROBES) {
     await probe.fn(Math.min(200, FRAMES));
   }

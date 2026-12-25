@@ -1,18 +1,13 @@
-// SPDX-License-Identifier: MIT
-
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-// Import Node's URL explicitly: this file's tsconfig loads @cloudflare/workers-types,
-// whose global URL (as of 4.20260603) dropped the Node-style `new URL(path, base)` overload.
-// This is a Node-side test (spawns wrangler `unstable_dev`), so it uses Node's URL.
 import { fileURLToPath, URL } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { Miniflare } from "miniflare";
+import { Miniflare, type MiniflareOptions } from "miniflare";
 import { afterEach, describe, expect, it } from "vitest";
-import { decodeMuLawToPcm16, encodePcm16ToMuLaw } from "@kuralle-syrinx/core/audio";
+import { decodeMuLawToPcm16, encodePcm16ToMuLaw, resamplePcm16 } from "@kuralle-syrinx/core/audio";
 
 const execFileAsync = promisify(execFile);
 const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,9 +28,6 @@ const liveEnv = {
   VECTORIZE: {},
 };
 const hasLiveKeys = Boolean(liveEnv.DEEPGRAM_API_KEY && liveEnv.OPENAI_API_KEY);
-// The live turn hits paid, non-deterministic provider APIs, so it is opt-in
-// (SYRINX_LIVE_WORKER_TEST=1) rather than running on every `pnpm -r test`.
-// Run it with: pnpm --filter @kuralle-syrinx/server-workers test:live
 const liveTurnEnabled = hasLiveKeys && process.env["SYRINX_LIVE_WORKER_TEST"] === "1";
 
 const tempDirs: string[] = [];
@@ -43,21 +35,41 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function buildWorker(): Promise<string> {
-  const tmp = await mkdtemp(join(tmpdir(), "syrinx-worker-"));
-  tempDirs.push(tmp);
-  await execFileAsync(
-    "npx",
-    ["wrangler", "deploy", "--dry-run", "--outdir", tmp, "-c", "wrangler.jsonc"],
-    { cwd: PKG_ROOT },
-  );
-  return readFile(join(tmp, "worker.js"), "utf8");
+type WorkerModules = Array<{ type: "ESModule" | "CompiledWasm"; path: string; contents: string | Uint8Array }>;
+
+interface WorkerBuild {
+  readonly modulesRoot: string;
+  readonly modules: WorkerModules;
 }
 
-function newMiniflare(script: string, bindings: Record<string, unknown>): Miniflare {
+async function makeTempDir(): Promise<string> {
+  const tmp = await mkdtemp(join(tmpdir(), "syrinx-worker-"));
+  tempDirs.push(tmp);
+  return tmp;
+}
+
+async function buildWorker(config = "wrangler.jsonc"): Promise<WorkerBuild> {
+  const out = await makeTempDir();
+  await execFileAsync(
+    "npx",
+    ["wrangler", "deploy", "--dry-run", "--outdir", out, "-c", config],
+    { cwd: PKG_ROOT },
+  );
+  const files = await readdir(out);
+  const script = files.find((name) => name.endsWith(".js"))!;
+  const modules: WorkerModules = [
+    { type: "ESModule", path: join(out, script), contents: await readFile(join(out, script), "utf8") },
+  ];
+  for (const name of files.filter((file) => file.endsWith(".wasm"))) {
+    modules.push({ type: "CompiledWasm", path: join(out, name), contents: await readFile(join(out, name)) });
+  }
+  return { modulesRoot: out, modules };
+}
+
+function newMiniflare(build: WorkerBuild, bindings: Record<string, unknown>): Miniflare {
   return new Miniflare({
-    modules: true,
-    script,
+    modules: build.modules,
+    modulesRoot: build.modulesRoot,
     compatibilityDate: "2026-06-01",
     compatibilityFlags: ["nodejs_compat"],
     durableObjects: {
@@ -69,15 +81,52 @@ function newMiniflare(script: string, bindings: Record<string, unknown>): Minifl
       VECTORIZE: { dimensions: 1536, metric: "cosine", index_name: "kuralle-university-kb" },
     },
     bindings,
-  });
+  } as MiniflareOptions);
 }
 
+describe("audio kernel in workerd", () => {
+  it("resamples and compands exactly like the Node host", async () => {
+    const input = Int16Array.from({ length: 480 }, (_, i) => Math.round(12_000 * Math.sin((2 * Math.PI * i) / 24)));
+    const source = await makeTempDir();
+    const config = join(source, "wrangler.jsonc");
+    await writeFile(config, JSON.stringify({ name: "kernel-probe", main: "probe.ts", compatibility_date: "2026-06-01" }));
+    await writeFile(
+      join(source, "probe.ts"),
+      `import { encodePcm16ToMuLaw, resamplePcm16 } from ${JSON.stringify(join(REPO_ROOT, "packages/core/src/audio/index.ts"))};
+export default {
+  fetch() {
+    const input = Int16Array.from(${JSON.stringify(Array.from(input))});
+    return Response.json({
+      resampled: Array.from(resamplePcm16(input, 24000, 8000)),
+      muLaw: Array.from(encodePcm16ToMuLaw(input)),
+    });
+  },
+};
+`,
+    );
+    const build = await buildWorker(config);
+    expect(build.modules.map((module) => module.type)).toEqual(["ESModule", "CompiledWasm"]);
+    const mf = new Miniflare({
+      modules: build.modules,
+      modulesRoot: build.modulesRoot,
+      compatibilityDate: "2026-06-01",
+    } as MiniflareOptions);
+    try {
+      const response = await mf.dispatchFetch("http://localhost/");
+      expect(await response.json()).toEqual({
+        resampled: Array.from(resamplePcm16(input, 24_000, 8_000)),
+        muLaw: Array.from(encodePcm16ToMuLaw(input)),
+      });
+    } finally {
+      await mf.dispose();
+    }
+  }, 30_000);
+});
+
 describe("VoiceConversation worker runtime", () => {
-  // Deterministic, no provider keys: proves the edge bundle boots inside workerd
-  // and accepts a WebSocketPair upgrade before any provider session starts.
   it("boots in workerd and accepts a WebSocket upgrade", async () => {
-    const script = await buildWorker();
-    const mf = newMiniflare(script, {});
+    const build = await buildWorker();
+    const mf = newMiniflare(build, {});
     try {
       const health = await mf.dispatchFetch("http://localhost/health");
       expect(health.status).toBe(200);
@@ -96,15 +145,13 @@ describe("VoiceConversation worker runtime", () => {
     }
   }, 20_000);
 
-  // Live: drives a real STT -> LLM -> TTS turn through real providers inside
-  // workerd. Skipped when provider keys are absent so offline CI stays green.
   it.skipIf(!liveTurnEnabled)(
     "drives a real audio turn through Deepgram STT + kuralle + Deepgram TTS in workerd",
     async () => {
       expect(existsSync(TURN_DETECTION_FIXTURE)).toBe(true);
       const pcm16 = readWav16kMono(TURN_DETECTION_FIXTURE);
-      const script = await buildWorker();
-      const mf = newMiniflare(script, liveEnv);
+      const build = await buildWorker();
+      const mf = newMiniflare(build, liveEnv);
       try {
         const response = await mf.dispatchFetch("http://localhost/ws?sessionId=live-turn", {
           headers: { Upgrade: "websocket" },
@@ -119,17 +166,13 @@ describe("VoiceConversation worker runtime", () => {
         });
         ws!.accept();
 
-        // Wait for the session to come up (provider sockets connected) before audio.
-        // Surface a provider init error (e.g. bad key, unreachable socket) instead
-        // of a bare timeout.
         try {
           await waitFor(() => messages.some((m) => typeof m === "string" && m.includes('"type":"ready"')), 20_000);
         } catch {
           throw new Error(`session never became ready: ${firstSessionError(messages) ?? "no error reported"}`);
         }
 
-        // Stream the fixture as 20ms PCM16 frames, base64 JSON audio messages.
-        const frameSamples = (WORKER_INPUT_RATE_HZ / 1000) * 20; // 320 samples = 640 bytes
+        const frameSamples = (WORKER_INPUT_RATE_HZ / 1000) * 20;
         let sequence = 0;
         for (let offset = 0; offset < pcm16.length; offset += frameSamples) {
           const frame = pcm16.subarray(offset, Math.min(offset + frameSamples, pcm16.length));
@@ -143,12 +186,10 @@ describe("VoiceConversation worker runtime", () => {
           await sleep(20);
         }
 
-        // Real Deepgram transcript for the "reset password" utterance.
         await waitFor(
           () => messages.some((m) => typeof m === "string" && m.includes('"type":"stt_output"')),
           15_000,
         );
-        // Real Deepgram TTS audio frames back from the kuralle reply.
         await waitFor(
           () => messages.some((m) => typeof m === "string" && m.includes('"type":"tts_chunk"')),
           30_000,
@@ -158,7 +199,6 @@ describe("VoiceConversation worker runtime", () => {
         expect(transcript.length).toBeGreaterThan(0);
         expect(messages.some((m) => m instanceof ArrayBuffer && m.byteLength > 0)).toBe(true);
 
-        // eslint-disable-next-line no-console
         console.log(`[live-turn] STT transcript: ${JSON.stringify(transcript)}`);
         ws!.close();
       } finally {
@@ -170,12 +210,9 @@ describe("VoiceConversation worker runtime", () => {
 });
 
 describe("TwilioVoiceConversation worker runtime", () => {
-  // Deterministic, no keys: the Twilio Media Streams front accepts a WS upgrade at /twilio
-  // through withVoice(Agent, { transport: "twilio" }) — the cf-agents telephony front bundles
-  // and boots in workerd.
   it("accepts a Twilio Media Streams WebSocket upgrade at /twilio", async () => {
-    const script = await buildWorker();
-    const mf = newMiniflare(script, {});
+    const build = await buildWorker();
+    const mf = newMiniflare(build, {});
     try {
       const response = await mf.dispatchFetch("http://localhost/twilio?sessionId=twilio-boot", {
         headers: { Upgrade: "websocket" },
@@ -190,10 +227,9 @@ describe("TwilioVoiceConversation worker runtime", () => {
     }
   }, 20_000);
 
-  // Deterministic: the Twilio Voice webhook returns TwiML that bridges the call to /twilio.
   it("returns <Connect><Stream> TwiML from /incoming-call pointing at /twilio", async () => {
-    const script = await buildWorker();
-    const mf = newMiniflare(script, {});
+    const build = await buildWorker();
+    const mf = newMiniflare(build, {});
     try {
       const res = await mf.dispatchFetch("http://localhost/incoming-call", {
         method: "POST",
@@ -205,24 +241,20 @@ describe("TwilioVoiceConversation worker runtime", () => {
       const twiml = await res.text();
       expect(twiml).toContain("<Connect>");
       expect(twiml).toContain("<Stream");
-      // The Twilio CallSid becomes the /twilio sessionId.
       expect(twiml).toContain("/twilio?sessionId=CA0123456789abcdef");
     } finally {
       await mf.dispose();
     }
   }, 20_000);
 
-  // Live: EMULATE A PSTN CALL — speak the Twilio Media Streams protocol (connected/start/media
-  // as base64 μ-law 8 kHz) at /twilio and assert the agent answers with non-silent μ-law media
-  // frames on the phone leg. No carrier, no phone number — the protocol is just a WebSocket.
   it.skipIf(!liveTurnEnabled)(
     "answers an emulated Twilio Media Streams call end-to-end in workerd",
     async () => {
       expect(existsSync(TURN_DETECTION_FIXTURE)).toBe(true);
       const pcm16k = readWav16kMono(TURN_DETECTION_FIXTURE);
       const pcm8k = downsampleTo8k(pcm16k);
-      const script = await buildWorker();
-      const mf = newMiniflare(script, liveEnv);
+      const build = await buildWorker();
+      const mf = newMiniflare(build, liveEnv);
       try {
         const response = await mf.dispatchFetch("http://localhost/twilio?sessionId=twilio-live", {
           headers: { Upgrade: "websocket" },
@@ -267,7 +299,7 @@ describe("TwilioVoiceConversation worker runtime", () => {
           }));
         };
 
-        const frameSamples8k = 160; // 20ms at 8 kHz
+        const frameSamples8k = 160;
         for (let offset = 0; offset < pcm8k.length; offset += frameSamples8k) {
           const frame = new Int16Array(frameSamples8k);
           frame.set(pcm8k.subarray(offset, Math.min(offset + frameSamples8k, pcm8k.length)));
@@ -275,7 +307,6 @@ describe("TwilioVoiceConversation worker runtime", () => {
           await sleep(20);
         }
 
-        // Pad silence until the agent answers (Deepgram endpointing + kuralle + TTS).
         const deadline = Date.now() + 60_000;
         while (downlinkFrames === 0 && Date.now() < deadline) {
           sendMulaw(new Int16Array(frameSamples8k));
@@ -285,10 +316,9 @@ describe("TwilioVoiceConversation worker runtime", () => {
         ws!.send(JSON.stringify({ event: "stop", streamSid }));
         ws!.close();
 
-        // eslint-disable-next-line no-console
         console.log(`[twilio-live] downlink media frames=${downlinkFrames} peak=${downlinkPeak} clear=${clearReceived}`);
         expect(downlinkFrames).toBeGreaterThan(0);
-        expect(downlinkPeak).toBeGreaterThan(100); // non-silent answer on the phone leg
+        expect(downlinkPeak).toBeGreaterThan(100);
       } finally {
         await mf.dispose();
       }
@@ -298,12 +328,9 @@ describe("TwilioVoiceConversation worker runtime", () => {
 });
 
 describe("TelnyxVoiceConversation worker runtime", () => {
-  // Deterministic, no keys: the Telnyx Media Streaming front accepts a WS upgrade at /telnyx
-  // through withVoice(Agent, { transport: "telnyx" }) — the cf-agents telephony front bundles
-  // and boots in workerd.
   it("accepts a Telnyx Media Streaming WebSocket upgrade at /telnyx", async () => {
-    const script = await buildWorker();
-    const mf = newMiniflare(script, {});
+    const build = await buildWorker();
+    const mf = newMiniflare(build, {});
     try {
       const response = await mf.dispatchFetch("http://localhost/telnyx?sessionId=telnyx-boot", {
         headers: { Upgrade: "websocket" },
@@ -318,10 +345,9 @@ describe("TelnyxVoiceConversation worker runtime", () => {
     }
   }, 20_000);
 
-  // Deterministic: TeXML Stream helper points at /telnyx with the sessionId.
   it("returns TeXML <Stream> from /telnyx-stream-start pointing at /telnyx", async () => {
-    const script = await buildWorker();
-    const mf = newMiniflare(script, {});
+    const build = await buildWorker();
+    const mf = newMiniflare(build, {});
     try {
       const res = await mf.dispatchFetch(
         "http://localhost/telnyx-stream-start?sessionId=tx-session-1&codec=PCMA",
@@ -337,10 +363,9 @@ describe("TelnyxVoiceConversation worker runtime", () => {
     }
   }, 20_000);
 
-  // Deterministic: streaming_start JSON payload for Call Control (live dispatch carrier-gated).
   it("returns streaming_start JSON from /telnyx-stream-start?format=streaming_start", async () => {
-    const script = await buildWorker();
-    const mf = newMiniflare(script, {});
+    const build = await buildWorker();
+    const mf = newMiniflare(build, {});
     try {
       const res = await mf.dispatchFetch(
         "http://localhost/telnyx-stream-start?sessionId=tx-json-1&format=streaming_start&codec=G722",
@@ -385,7 +410,6 @@ function firstSessionError(messages: ReadonlyArray<string | ArrayBuffer>): strin
       const parsed = JSON.parse(m) as { type?: string; message?: string };
       if (parsed.type === "error" && typeof parsed.message === "string") return parsed.message;
     } catch {
-      // not JSON — ignore
     }
   }
   return null;
@@ -398,7 +422,6 @@ function extractTranscript(messages: ReadonlyArray<string | ArrayBuffer>): strin
       const parsed = JSON.parse(m) as { type?: string; transcript?: string };
       if (parsed.type === "stt_output" && typeof parsed.transcript === "string") return parsed.transcript;
     } catch {
-      // not JSON — ignore
     }
   }
   return "";
@@ -422,14 +445,13 @@ function int16ToBase64(samples: Int16Array): string {
   return Buffer.from(bytes).toString("base64");
 }
 
-/** Minimal PCM16 WAV reader that returns samples resampled to 16 kHz mono. */
 function readWav16kMono(path: string): Int16Array {
   const buf = readFileSync(path);
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   let sampleRate = 24000;
   let dataStart = -1;
   let dataLen = 0;
-  let pos = 12; // skip RIFF/WAVE header
+  let pos = 12;
   while (pos + 8 <= buf.byteLength) {
     const id = String.fromCharCode(buf[pos]!, buf[pos + 1]!, buf[pos + 2]!, buf[pos + 3]!);
     const size = view.getUint32(pos + 4, true);
@@ -462,7 +484,6 @@ function resampleLinear(src: Int16Array, fromHz: number, toHz: number): Int16Arr
   return out;
 }
 
-/** Load DEEPGRAM/OPENAI keys from the repo-root .env if not already set. */
 function loadRepoEnv(): void {
   const envPath = join(REPO_ROOT, ".env");
   if (!existsSync(envPath)) return;

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { IncomingMessage } from "node:http";
 import { createServer, type Server as HttpServer } from "node:http";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
@@ -8,6 +6,7 @@ import {
   createG722DecoderState,
   pcm16BytesToSamples,
   pcm16SamplesToBytes,
+  closeStreamingResamplers,
   resamplePcm16Streaming,
   type StreamingPcm16Resampler,
 } from "@kuralle-syrinx/core/audio";
@@ -59,11 +58,9 @@ export interface TelnyxMediaStreamServerOptions {
   readonly contextId?: (start: TelnyxStartPayload) => string;
   readonly inputSampleRateHz?: number;
   readonly outputSampleRateHz?: number;
-  /** Must match the `stream_bidirectional_codec` selected when starting the Telnyx call stream. */
   readonly bidirectionalCodec?: TelnyxCodec;
   readonly outboundFrameDurationMs?: number;
   readonly maxQueuedOutputAudioMs?: number;
-  /** Ambient/thinking bed mixed (ducked) under assistant speech (see BackgroundAudioConfig). */
   readonly backgroundAudio?: BackgroundAudioConfig;
   readonly maxInboundReorderFrames?: number;
   readonly heartbeatIntervalMs?: number;
@@ -74,11 +71,6 @@ export interface TelnyxMediaStreamServerOptions {
   readonly maxConcurrentSessions?: number;
   readonly maxConcurrentSessionsScope?: "path" | "server";
   readonly onTransportMetric?: (name: string) => void;
-  /**
-   * Injected Call Control credentials for dtmf.send / call.transfer dispatch.
-   * Workers: pass secrets from `env`. Never read from process.env here.
-   * Live dispatch unverified without credentials.
-   */
   readonly callControlCredentials?: TelnyxRestCredentials;
   readonly callControlFetch?: FetchLike;
   readonly callControlWebhookUrl?: string;
@@ -135,16 +127,11 @@ interface TelnyxConnectionState {
   onPlaybackMarkReceived?: () => void;
   clearPlayout: (reason: string) => void;
   readonly streamingResamplers: Map<string, StreamingPcm16Resampler>;
-  /** Stateful G.722 encoder/decoder (only used when codec is G722). */
   g722: TelnyxG722State;
 }
 
 const DEFAULT_ENGINE_SAMPLE_RATE_HZ = 16000;
 const DEFAULT_OUTBOUND_FRAME_DURATION_MS = 20;
-// Bounds queue memory + sanity only. TTS providers legitimately burst entire
-// replies ahead of realtime (Deepgram); the pacer drains at wire rate and
-// barge-in clear is O(1), so a generous cap is safe. A tiny cap turns every
-// long reply into dropped audio.
 const DEFAULT_MAX_QUEUED_OUTPUT_AUDIO_MS = 60_000;
 const DEFAULT_MAX_INBOUND_REORDER_FRAMES = 4;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -234,6 +221,7 @@ export async function createTelnyxMediaStreamServer(
         if (sent) state.pendingEndMarkName = "";
       };
       state.onPlaybackMarkReceived = sendPendingEndMark;
+      disposers.push(() => closeStreamingResamplers(state.streamingResamplers));
 
       wireCarrierControl(session, disposers, {
         carrier: "telnyx",
@@ -351,8 +339,6 @@ export async function createTelnyxMediaStreamServer(
         state.contextBase = state.contextId;
         state.inboundCodec = format.codec;
         state.inboundSampleRateHz = format.sampleRateHz;
-        // G.722 is stateful — reset decoder on each stream start. Keep 16 kHz
-        // for inbound (do NOT downsample before STT; that is the quality pitfall).
         if (format.codec === "G722") {
           state.g722.decoder = createG722DecoderState();
         }

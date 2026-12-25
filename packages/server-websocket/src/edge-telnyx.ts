@@ -1,17 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Telnyx Media Streaming ingress for the Workers edge: bridges Telnyx's WebSocket
-// protocol (base64 RTP-in-JSON, PCMU/PCMA/G722/L16) to a VoiceAgentSession, mirroring
-// the session-lease/heartbeat pattern of edge-twilio.ts. Provider-agnostic — the bridge
-// only speaks core packets (user.audio_received / tts.audio / interrupt.detected).
-//
-// Codec transcoding is shared with the Node host via telnyx-codec.ts (Workers-safe).
-// Live trunk negotiation (streaming_start → /telnyx) is carrier-gated / unit-tested only.
-//
-// Barge-in: interrupt.detected → Telnyx `clear` event. Playout-clock caveat: like the
-// browser/Twilio edge paths, turn-taking uses the estimate fallback (no paced transport
-// progress events on the edge yet).
-
 import {
   Route,
   TimerScheduler,
@@ -22,6 +8,7 @@ import {
 import {
   pcm16BytesToSamples,
   pcm16SamplesToBytes,
+  closeStreamingResamplers,
   resamplePcm16Streaming,
   type StreamingPcm16Resampler,
 } from "@kuralle-syrinx/core/audio";
@@ -58,20 +45,9 @@ export interface TelnyxEdgeWebSocketOptions {
   readonly sessionStore: SessionStore;
   readonly createSession: (request: Request) => VoiceAgentSession | Promise<VoiceAgentSession>;
   readonly scheduler?: Scheduler;
-  /** Engine-side PCM rate (default 16000). Wire rate follows the negotiated codec. */
   readonly engineSampleRateHz?: number;
-  /**
-   * Default bidirectional codec when `start.media_format` is absent (should match the
-   * `stream_bidirectional_codec` used when starting the Telnyx stream). @default "PCMU"
-   */
   readonly bidirectionalCodec?: TelnyxCodec;
-  /**
-   * Ambient/thinking bed: mixed (ducked) under assistant speech, and sent as
-   * comfort-noise frames between turns — pure digital silence on a phone line
-   * reads as "the call died". Thinking loop follows the G3 tool-call cues.
-   */
   readonly backgroundAudio?: BackgroundAudioConfig;
-  /** Cadence of idle comfort-noise frames (ms). @default 200 */
   readonly backgroundIdleFrameMs?: number;
   readonly resumeWindowMs?: number;
   readonly keepAliveIntervalMs?: number;
@@ -140,17 +116,12 @@ export async function runTelnyxEdgeWebSocketConnection(
     scheduler.cancel(KEEP_ALIVE_KEY);
     scheduler.cancel("voice.edge.telnyx.startup");
     for (const dispose of disposers.splice(0)) dispose();
+    closeStreamingResamplers(uplinkResamplers);
+    closeStreamingResamplers(downlinkResamplers);
     if (managed && sessionId) {
-      // Decrement the connection count BEFORE releasing (R1) — otherwise release
-      // early-returns while connectionCount > 0 and session.close() never runs, so
-      // Deepgram/TTS provider sockets + the reasoner leak until DO eviction. A
-      // caller-hangup (`stopped`) releases immediately (retain 0); a transient drop
-      // keeps the session warm for the resume window.
       managed.connectionCount = Math.max(0, managed.connectionCount - 1);
       void options.sessionStore.release(sessionId, stopped ? 0 : resumeWindowMs);
     } else if (pendingLease && sessionId) {
-      // Closed before the lease was adopted (e.g. startup-timeout race): tear the
-      // in-flight session down when it resolves so it is never orphaned in the store.
       const id = sessionId;
       void pendingLease
         .then((leased) => {
@@ -168,10 +139,6 @@ export async function runTelnyxEdgeWebSocketConnection(
     cleanup();
   });
 
-  // Telnyx sends connected/start (and media) immediately after the upgrade —
-  // before the session lease (provider sockets, kuralle init) resolves. Buffer
-  // until the handler is live or the start event is lost and the whole call
-  // streams into the void.
   const pendingMessages: Array<{ data: SocketData; isBinary: boolean }> = [];
   let pendingBytes = 0;
   let liveHandler: ((data: SocketData, isBinary: boolean) => void) | null = null;
@@ -182,7 +149,7 @@ export async function runTelnyxEdgeWebSocketConnection(
       return;
     }
     const byteLength = typeof data === "string" ? data.length : (data as ArrayBuffer | Uint8Array).byteLength;
-    if (pendingBytes + byteLength > 2 * 1024 * 1024) return; // cap startup buffering
+    if (pendingBytes + byteLength > 2 * 1024 * 1024) return;
     pendingBytes += byteLength;
     pendingMessages.push({ data, isBinary });
   });
@@ -216,17 +183,11 @@ export async function runTelnyxEdgeWebSocketConnection(
     managed = leased.managed;
     session = managed.session;
     if (closed) {
-      // The socket closed while the session was starting up — tear the just-started
-      // session down instead of orphaning it (decrement so release actually closes it).
       managed.connectionCount = Math.max(0, managed.connectionCount - 1);
       await options.sessionStore.release(sessionId, 0);
       return;
     }
 
-    // Background bed: ducked under speech in the tts.audio handler below, and
-    // sent as idle comfort-noise frames between turns — a phone line carrying
-    // pure digital silence reads as "the call died". Telnyx's `clear` on
-    // barge-in drops any queued bed audio; the ticker refills on the next tick.
     const backgroundAudio = options.backgroundAudio
       ? new BackgroundAudioMixer(options.backgroundAudio)
       : null;
@@ -244,7 +205,6 @@ export async function runTelnyxEdgeWebSocketConnection(
       disposers.push(() => clearInterval(idleTimer));
     }
 
-    // Downlink: engine PCM → wire codec media frames; barge-in → clear.
     disposers.push(
       session.bus.on("tts.audio", (pkt) => {
         if (!streamId || !started) return;
@@ -263,10 +223,6 @@ export async function runTelnyxEdgeWebSocketConnection(
         if (!streamId || !started) return;
         sendTelnyxJson({ event: "clear" });
       }),
-      // The phone mic streams continuously on one call, but the engine finishes a
-      // turn per contextId — rotate on turn_complete exactly like the browser
-      // client does, or only the first utterance is ever heard (the STT plugin
-      // drops transcripts for already-finalized contexts).
       session.bus.on("eos.turn_complete", () => {
         if (!contextBase) return;
         turnCounter += 1;
@@ -314,9 +270,6 @@ export async function runTelnyxEdgeWebSocketConnection(
             g722 = createTelnyxG722State(defaultCodec);
           }
         } catch {
-          // Malformed start: keep defaults so the call can still proceed with
-          // the configured bidirectional codec (unit path); live trunks always
-          // send media_format.
         }
         contextBase = defaultTelnyxContextId({
           ...start,

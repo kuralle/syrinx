@@ -1,15 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Twilio Media Streams ingress for the Workers edge: bridges Twilio's WebSocket
-// protocol (base64 μ-law 8 kHz both ways) to a VoiceAgentSession, mirroring the
-// session-lease/heartbeat pattern of edge.ts. Provider-agnostic — the bridge only
-// speaks core packets (user.audio_received / tts.audio / interrupt.detected).
-//
-// Barge-in: interrupt.detected → Twilio `clear` event, which drops Twilio's
-// buffered playout instantly (their barge-in mechanism). Playout-clock caveat:
-// like the browser edge path, turn-taking uses the estimate fallback (no paced
-// transport progress events on the edge yet).
-
 import {
   Route,
   TimerScheduler,
@@ -18,11 +6,10 @@ import {
   type TextToSpeechAudioPacket,
 } from "@kuralle-syrinx/core";
 import {
-  decodeMuLawToPcm16,
+  closeStreamingResamplers,
   encodePcm16ToMuLaw,
   pcm16BytesToSamples,
-  pcm16SamplesToBytes,
-  resamplePcm16Streaming,
+  streamingResampler,
   type StreamingPcm16Resampler,
 } from "@kuralle-syrinx/core/audio";
 import type { ManagedSocket, SocketData } from "@kuralle-syrinx/ws";
@@ -48,15 +35,8 @@ export interface TwilioEdgeWebSocketOptions {
   readonly sessionStore: SessionStore;
   readonly createSession: (request: Request) => VoiceAgentSession | Promise<VoiceAgentSession>;
   readonly scheduler?: Scheduler;
-  /** Engine-side PCM rate (default 16000). Twilio's leg is always 8 kHz μ-law. */
   readonly engineSampleRateHz?: number;
-  /**
-   * Ambient/thinking bed: mixed (ducked) under assistant speech, and sent as
-   * comfort-noise frames between turns — pure digital silence on a phone line
-   * reads as "the call died". Thinking loop follows the G3 tool-call cues.
-   */
   readonly backgroundAudio?: BackgroundAudioConfig;
-  /** Cadence of idle comfort-noise frames (ms). @default 200 */
   readonly backgroundIdleFrameMs?: number;
   readonly resumeWindowMs?: number;
   readonly keepAliveIntervalMs?: number;
@@ -117,17 +97,12 @@ export async function runTwilioEdgeWebSocketConnection(
     scheduler.cancel(KEEP_ALIVE_KEY);
     scheduler.cancel("voice.edge.twilio.startup");
     for (const dispose of disposers.splice(0)) dispose();
+    closeStreamingResamplers(uplinkResamplers);
+    closeStreamingResamplers(downlinkResamplers);
     if (managed && sessionId) {
-      // Decrement the connection count BEFORE releasing (R1) — otherwise release
-      // early-returns while connectionCount > 0 and session.close() never runs, so
-      // Deepgram/TTS provider sockets + the reasoner leak until DO eviction. A
-      // caller-hangup (`stopped`) releases immediately (retain 0); a transient drop
-      // keeps the session warm for the resume window.
       managed.connectionCount = Math.max(0, managed.connectionCount - 1);
       void options.sessionStore.release(sessionId, stopped ? 0 : resumeWindowMs);
     } else if (pendingLease && sessionId) {
-      // Closed before the lease was adopted (e.g. startup-timeout race): tear the
-      // in-flight session down when it resolves so it is never orphaned in the store.
       const id = sessionId;
       void pendingLease
         .then((leased) => {
@@ -145,10 +120,6 @@ export async function runTwilioEdgeWebSocketConnection(
     cleanup();
   });
 
-  // Twilio sends connected/start (and media) immediately after the upgrade —
-  // before the session lease (provider sockets, kuralle init) resolves. Buffer
-  // until the handler is live or the start event is lost and the whole call
-  // streams into the void.
   const pendingMessages: Array<{ data: SocketData; isBinary: boolean }> = [];
   let pendingBytes = 0;
   let liveHandler: ((data: SocketData, isBinary: boolean) => void) | null = null;
@@ -159,7 +130,7 @@ export async function runTwilioEdgeWebSocketConnection(
       return;
     }
     const byteLength = typeof data === "string" ? data.length : (data as ArrayBuffer | Uint8Array).byteLength;
-    if (pendingBytes + byteLength > 2 * 1024 * 1024) return; // cap startup buffering
+    if (pendingBytes + byteLength > 2 * 1024 * 1024) return;
     pendingBytes += byteLength;
     pendingMessages.push({ data, isBinary });
   });
@@ -193,17 +164,11 @@ export async function runTwilioEdgeWebSocketConnection(
     managed = leased.managed;
     session = managed.session;
     if (closed) {
-      // The socket closed while the session was starting up — tear the just-started
-      // session down instead of orphaning it (decrement so release actually closes it).
       managed.connectionCount = Math.max(0, managed.connectionCount - 1);
       await options.sessionStore.release(sessionId, 0);
       return;
     }
 
-    // Background bed: ducked under speech in the tts.audio handler below, and
-    // sent as idle comfort-noise frames between turns — a phone line carrying
-    // pure digital silence reads as "the call died". Twilio's `clear` on
-    // barge-in drops any queued bed audio; the ticker refills on the next tick.
     const backgroundAudio = options.backgroundAudio
       ? new BackgroundAudioMixer(options.backgroundAudio)
       : null;
@@ -220,16 +185,13 @@ export async function runTwilioEdgeWebSocketConnection(
       disposers.push(() => clearInterval(idleTimer));
     }
 
-    // Downlink: engine PCM → 8 kHz μ-law media frames; barge-in → clear.
     disposers.push(
       session.bus.on("tts.audio", (pkt) => {
         if (!streamSid) return;
         const audio = pkt as TextToSpeechAudioPacket;
         const sourceRate = audio.sampleRateHz ?? engineRate;
         const wireAudio = backgroundAudio ? backgroundAudio.mix(audio.audio, sourceRate) : audio.audio;
-        const samples = pcm16BytesToSamples(wireAudio);
-        const resampled = resamplePcm16Streaming(downlinkResamplers, samples, sourceRate, TWILIO_SAMPLE_RATE_HZ);
-        const mulaw = encodePcm16ToMuLaw(resampled);
+        const mulaw = streamingResampler(downlinkResamplers, sourceRate, TWILIO_SAMPLE_RATE_HZ).toMuLaw(wireAudio);
         sendTwilioJson({
           event: "media",
           streamSid,
@@ -240,10 +202,6 @@ export async function runTwilioEdgeWebSocketConnection(
         if (!streamSid) return;
         sendTwilioJson({ event: "clear", streamSid });
       }),
-      // The phone mic streams continuously on one call, but the engine finishes a
-      // turn per contextId — rotate on turn_complete exactly like the browser
-      // client does, or only the first utterance is ever heard (the STT plugin
-      // drops transcripts for already-finalized contexts).
       session.bus.on("eos.turn_complete", () => {
         if (!contextBase) return;
         turnCounter += 1;
@@ -289,13 +247,12 @@ export async function runTwilioEdgeWebSocketConnection(
         const payload = typeof media["payload"] === "string" ? media["payload"] : "";
         if (!payload || !contextId) return;
         const mulaw = base64ToBytes(payload);
-        const pcm8k = decodeMuLawToPcm16(mulaw);
-        const pcm16k = resamplePcm16Streaming(uplinkResamplers, pcm8k, TWILIO_SAMPLE_RATE_HZ, engineRate);
+        const pcm16k = streamingResampler(uplinkResamplers, TWILIO_SAMPLE_RATE_HZ, engineRate).fromMuLaw(mulaw);
         session.bus.push(Route.Media, {
           kind: "user.audio_received",
           contextId,
           timestampMs: Date.now(),
-          audio: pcm16SamplesToBytes(pcm16k),
+          audio: pcm16k,
           sampleRateHz: engineRate,
         });
         return;

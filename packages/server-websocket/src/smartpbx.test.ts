@@ -1,11 +1,9 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { Decoder as OpusDecoder, Encoder as OpusEncoder } from "@evan/opus";
 import { Route, VoiceAgentSession, type ConversationMetricPacket, type RecordAssistantAudioPacket, type UserAudioReceivedPacket } from "@kuralle-syrinx/core";
 import { createSmartPbxMediaStreamServer } from "./index.js";
-import { encodePcm16ToMuLaw, pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
+import { encodePcm16ToMuLaw, pcm16BytesToSamples, pcm16SamplesToBytes, StreamingPcm16Resampler } from "@kuralle-syrinx/core/audio";
 import {
   connectSocket,
   startLoopbackTransportServer,
@@ -163,9 +161,8 @@ describe("createSmartPbxMediaStreamServer", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(received[0]!.audio.byteLength).toBe(4);
-    // FIR anti-alias resampling (24k→16k) on a tiny 3-sample chunk is boundary-dominated;
-    // the center-tap weighted sum of [100, 200, 300] gives 93 for the first output sample.
-    expect(Buffer.from(received[0]!.audio).readInt16LE(0)).toBe(93);
+    const narrowed = new StreamingPcm16Resampler(24000, 16000).process(new Int16Array([100, 200, 300]));
+    expect(received[0]!.audio).toEqual(pcm16SamplesToBytes(narrowed));
 
     client.close();
     await server.close();
@@ -211,14 +208,6 @@ describe("createSmartPbxMediaStreamServer", () => {
     const client = await openSmartPbxSocket(smartPbxUrl(port));
 
     client.send(JSON.stringify(smartPbxStart("pcm16", 24000)));
-    // Prove the "start" event has actually been processed (state.started set) before
-    // pushing tts.audio directly onto session.bus, by round-tripping a silent inbound
-    // media frame and waiting for its user.audio_received echo: the transport rejects
-    // media before start, so seeing this packet guarantees start already landed. A fixed
-    // sleep here raced the WS round trip against the bus's own async drain loop — under
-    // load, Node can run the sleep's timer callback before the "start" frame's I/O
-    // callback in the same loop tick, so the sleep resolved before start was processed
-    // and the tts.audio push was silently dropped by isActive(), hanging the test.
     const started = new Promise<void>((resolve) => {
       const off = session.bus.on("user.audio_received", () => {
         off();
@@ -243,7 +232,9 @@ describe("createSmartPbxMediaStreamServer", () => {
     const bytes = Buffer.from(media.media.payload, "base64");
 
     expect(media).toMatchObject({ callId: "call-test", accountId: "account-test" });
-    expect(bytes.readInt16LE(0)).toBe(1000);
+    expect(Uint8Array.from(bytes)).toEqual(
+      pcm16SamplesToBytes(new StreamingPcm16Resampler(16000, 24000).process(new Int16Array([1000, -1000, 500, -500]))),
+    );
 
     client.close();
     await server.close();
