@@ -2,6 +2,7 @@ import {
   decodeSyrinxAudioEnvelope,
   encodeSyrinxAudioEnvelope,
   hasSyrinxAudioEnvelope,
+  type AudioMode,
   type SyrinxAudioEnvelopeHeader,
 } from "@kuralle-syrinx/core";
 import { pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
@@ -16,6 +17,7 @@ export interface BrowserAudioFrameOptions {
 }
 
 export interface BrowserEnvelopeOptions {
+  readonly audioMode?: AudioMode;
   readonly turnEpoch?: number;
   readonly sequence?: number;
 }
@@ -85,7 +87,12 @@ export function encodeBrowserAudioEnvelopeFrame(
 ): Uint8Array {
   const pcm = resampler.process(input);
   return encodeSyrinxAudioEnvelope(
-    { sampleRateHz: resampler.toSampleRateHz, sequence: options.sequence, turnEpoch: options.turnEpoch },
+    {
+      sampleRateHz: resampler.toSampleRateHz,
+      sequence: options.sequence,
+      turnEpoch: options.turnEpoch,
+      audioMode: options.audioMode,
+    },
     new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength),
   );
 }

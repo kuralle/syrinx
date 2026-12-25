@@ -1,16 +1,8 @@
-// SPDX-License-Identifier: MIT
-//
-// ElevenLabs Scribe v2 Realtime STT.
-// Wire protocol pinned from:
-//   https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime
-// Session lifecycle lives in @kuralle-syrinx/stt-core.
-
 import {
-  assertAudioFormat,
   optionalStringConfig,
   readProviderRetryConfig,
   requireStringConfig,
-  type AudioFormat,
+  type AudioCapabilities,
   type PipelineBus,
   type PluginConfig,
   type VoicePlugin,
@@ -22,6 +14,7 @@ import {
   type SttWireProtocol,
   type StreamingSttSession,
 } from "@kuralle-syrinx/stt-core";
+import { elevenLabsAudioFormat } from "./audio-format.js";
 import type { SocketData, SocketFactory } from "@kuralle-syrinx/ws";
 
 const DEFAULT_MODEL_ID = "scribe_v2_realtime";
@@ -35,7 +28,6 @@ class ElevenLabsSttWireProtocol implements SttWireProtocol {
   ) {}
 
   isReady(): boolean {
-    // Session is usable as soon as the socket is up; session_started is informative.
     return true;
   }
 
@@ -139,6 +131,8 @@ export class ElevenLabsSTTPlugin implements VoicePlugin {
 
   constructor(private readonly socketFactory?: SocketFactory) {}
 
+  audioCapabilities: AudioCapabilities = {};
+
   private session: StreamingSttSession | null = null;
 
   async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
@@ -156,16 +150,13 @@ export class ElevenLabsSTTPlugin implements VoicePlugin {
     const strategy = optionalStringConfig(config, "commit_strategy");
     const commitStrategy: "manual" | "vad" = strategy === "vad" ? "vad" : "manual";
     const emitEosOnFinal = (config["emit_eos_on_final"] as boolean) ?? true;
-    const audioFormat: AudioFormat = {
-      encoding: "pcm_s16le",
-      sampleRateHz: sampleRate,
-      channels: 1,
-    };
-    assertAudioFormat(audioFormat);
-    const audioFormatParam = pcmAudioFormatParam(sampleRate);
+    const audioFormatParam = optionalStringConfig(config, "audio_format") ?? `pcm_${sampleRate}`;
+    if (audioFormatParam.startsWith("alaw")) throw new Error("ElevenLabs STT does not accept A-law audio");
+    const audioFormat = elevenLabsAudioFormat(audioFormatParam);
+    this.audioCapabilities = { supportedInputFormats: [audioFormat] };
 
     this.session = await startStreamingSttSession(bus, {
-      protocol: new ElevenLabsSttWireProtocol(sampleRate, commitStrategy, language),
+      protocol: new ElevenLabsSttWireProtocol(audioFormat.sampleRateHz, commitStrategy, language),
       provider: { name: "elevenlabs", model, region: "global" },
       format: audioFormat,
       language: language || "en",
@@ -191,25 +182,6 @@ export class ElevenLabsSTTPlugin implements VoicePlugin {
   async close(): Promise<void> {
     await this.session?.dispose();
     this.session = null;
-  }
-}
-
-function pcmAudioFormatParam(sampleRate: number): string {
-  switch (sampleRate) {
-    case 8000:
-      return "pcm_8000";
-    case 16000:
-      return "pcm_16000";
-    case 22050:
-      return "pcm_22050";
-    case 24000:
-      return "pcm_24000";
-    case 44100:
-      return "pcm_44100";
-    case 48000:
-      return "pcm_48000";
-    default:
-      return `pcm_${sampleRate}`;
   }
 }
 

@@ -178,9 +178,12 @@ export class PipelineBusImpl implements PipelineBus {
     };
   }
 
+  subscriberCount(kind: string): number {
+    return this.handlers.get(kind)?.size ?? 0;
+  }
+
   hasSubscribers(kind: string): boolean {
-    const set = this.handlers.get(kind);
-    return set !== undefined && set.size > 0;
+    return this.subscriberCount(kind) > 0;
   }
 
   async start(): Promise<void> {

@@ -35,16 +35,27 @@
     "./kernel": "./src/kernel.ts",
     "./node": "./src/node.ts",
     "./workers": "./src/workers.ts",
-    "./browser": "./src/browser.ts"
+    "./browser": "./src/browser.ts",
+    "./opus": {
+      "workerd": "./src/opus-workers.ts",
+      "node": "./src/opus-node.ts",
+      "browser": "./src/opus-browser.ts",
+      "default": "./src/opus-node.ts"
+    },
+    "./opus/node": "./src/opus-node.ts",
+    "./opus/workers": "./src/opus-workers.ts",
+    "./opus/browser": "./src/opus-browser.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json",
     "build:wasm": "bash scripts/build-wasm.sh",
+    "build:opus": "bash scripts/copy-opus.sh",
     "prepublishOnly": "tsc -p tsconfig.build.json"
   },
   "devDependencies": {
+    "@evan/opus": "1.0.3",
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.2.6"
@@ -86,6 +97,36 @@
       "./browser": {
         "types": "./dist/browser.d.ts",
         "default": "./dist/browser.js"
+      },
+      "./opus": {
+        "workerd": {
+          "types": "./dist/opus-workers.d.ts",
+          "default": "./dist/opus-workers.js"
+        },
+        "node": {
+          "types": "./dist/opus-node.d.ts",
+          "default": "./dist/opus-node.js"
+        },
+        "browser": {
+          "types": "./dist/opus-browser.d.ts",
+          "default": "./dist/opus-browser.js"
+        },
+        "default": {
+          "types": "./dist/opus-node.d.ts",
+          "default": "./dist/opus-node.js"
+        }
+      },
+      "./opus/node": {
+        "types": "./dist/opus-node.d.ts",
+        "default": "./dist/opus-node.js"
+      },
+      "./opus/workers": {
+        "types": "./dist/opus-workers.d.ts",
+        "default": "./dist/opus-workers.js"
+      },
+      "./opus/browser": {
+        "types": "./dist/opus-browser.d.ts",
+        "default": "./dist/opus-browser.js"
       }
     }
   },

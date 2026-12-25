@@ -7,10 +7,12 @@ import {
   PrimarySpeakerGate,
   SYRINX_AUDIO_ENVELOPE_HEADER_BYTES,
   TurnEpochMap,
+  resolveMediaRoutePlan,
   createSyrinxAudioEnvelopeView,
   encodeSyrinxAudioEnvelope,
   encodeSyrinxAudioEnvelopeInto,
   decodeSyrinxAudioEnvelopeInto,
+  type AudioFormat,
   type PipelineBus,
   type VoicePlugin,
   type SpeechToTextAudioPacket,
@@ -69,6 +71,8 @@ const INBOUND_16K_PCM = makeSinePcm16(16_000, 20, 310);
 const OUTBOUND_24K_PCM = makeSinePcm16(24_000, 20, 440);
 const INBOUND_8K_MULAW = makeMuLawFixture(8_000, 20, 310);
 const INBOUND_8K_MULAW_B64 = Buffer.from(INBOUND_8K_MULAW).toString("base64");
+
+const MULAW_8K: AudioFormat = { encoding: "mulaw", sampleRateHz: 8_000, channels: 1 };
 
 const BENCH_TURN_ID = "turn-bench-1";
 const BENCH_TURN_EPOCH = 1;
@@ -206,6 +210,32 @@ async function runTelephonyDuplex(frames: number): Promise<ProbeResult> {
   return { name: "telephony_duplex", durationMs, frames, checksum: checksum >>> 0, errors };
 }
 
+async function runTelephonyPassthrough(frames: number): Promise<ProbeResult> {
+  let checksum = 0x811c9dc5;
+  let errors = 0;
+  const plan = resolveMediaRoutePlan({
+    transportInput: MULAW_8K,
+    transportOutput: MULAW_8K,
+    sttCapabilities: { supportedInputFormats: [MULAW_8K] },
+    ttsCapabilities: { supportedOutputFormats: [MULAW_8K] },
+    hasLocalPcm16InboundConsumer: false,
+    hasLocalPcm16OutboundConsumer: false,
+  });
+  if (!plan.inboundPassthrough || !plan.outboundPassthrough) errors += 1;
+
+  const t0 = performance.now();
+  for (let i = 0; i < frames; i += 1) {
+    const mulawIn = decodeStrictBase64(INBOUND_8K_MULAW_B64, "media.payload");
+    checksum = fnv1aUpdate(checksum, mulawIn);
+    for (let offset = 0; offset < INBOUND_8K_MULAW.byteLength; offset += 160) {
+      const frame = Buffer.from(INBOUND_8K_MULAW.subarray(offset, offset + 160));
+      checksum = (Math.imul(checksum ^ frame.toString("base64").length, 0x01000193) >>> 0);
+    }
+  }
+  const durationMs = performance.now() - t0;
+  return { name: "telephony_passthrough", durationMs, frames, checksum: checksum >>> 0, errors };
+}
+
 async function runResamplerMicro(frames: number): Promise<ProbeResult> {
   const resampler = new StreamingPcm16Resampler(24_000, 8_000);
   const samples = pcm16BytesToSamples(OUTBOUND_24K_PCM);
@@ -280,6 +310,7 @@ async function runSpeakerGateMicro(frames: number): Promise<ProbeResult> {
 const PROBES: Array<{ name: string; fn: (frames: number) => Promise<ProbeResult> }> = [
   { name: "e2e_duplex_session", fn: runE2EDuplexSession },
   { name: "telephony_duplex", fn: runTelephonyDuplex },
+  { name: "telephony_passthrough", fn: runTelephonyPassthrough },
   { name: "micro_resampler_24k_8k", fn: runResamplerMicro },
   { name: "micro_mulaw_roundtrip", fn: runMuLawMicro },
   { name: "micro_envelope_v2", fn: runEnvelopeMicro },

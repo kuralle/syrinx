@@ -1,3 +1,5 @@
+import type {} from "./webassembly.js";
+import { decodeBase64 } from "./base64.js";
 import { createMediaKernel, type MediaKernel } from "./kernel.js";
 import { installedMediaKernel, lazyMediaKernel, setMediaKernel } from "./registry.js";
 import { WASM_BASE64 } from "./wasm-bytes.js";
@@ -11,12 +13,7 @@ type WasmRuntime = {
 let pending: Promise<MediaKernel> | null = null;
 
 export function getWasmBytes(): Uint8Array {
-  const binary = atob(WASM_BASE64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
+  return decodeBase64(WASM_BASE64);
 }
 
 export function initMediaKernel(): Promise<MediaKernel> {

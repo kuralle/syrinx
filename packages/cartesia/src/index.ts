@@ -1,13 +1,3 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Cartesia TTS Plugin
-//
-// The streaming lifecycle lives in @kuralle-syrinx/tts-core. This file is the Cartesia wire
-// protocol: per-context attribution (the provider echoes `context_id`), the speak/flush/cancel
-// JSON frames, and the inbound decode of base64 audio + word timestamps + the `done` flag.
-// Cartesia ships whole PCM16 frames, so it validates alignment in `decode` (erroring on an
-// odd-length payload) rather than relying on the engine's streaming carry.
-
 import {
   Route,
   assertAudioFormat,
@@ -15,6 +5,8 @@ import {
   optionalStringConfig,
   readProviderRetryConfig,
   requireStringConfig,
+  type AudioCapabilities,
+  type AudioEncoding,
   type AudioFormat,
   type PipelineBus,
   type PluginConfig,
@@ -34,6 +26,11 @@ import {
 import type { SocketData, SocketFactory } from "@kuralle-syrinx/ws";
 
 const KEEP_ALIVE_INTERVAL_MS = 10_000;
+const OUTPUT_ENCODINGS = new Map<string, AudioEncoding>([
+  ["pcm_s16le", "pcm_s16le"],
+  ["pcm_mulaw", "mulaw"],
+  ["pcm_alaw", "alaw"],
+]);
 
 interface CartesiaWireConfig {
   readonly modelId: string;
@@ -47,7 +44,6 @@ interface CartesiaWireConfig {
   readonly generationConfig?: Record<string, unknown>;
 }
 
-/** Exported for unit tests that exercise encode without a live socket. */
 export class CartesiaWireProtocol implements WireProtocol {
   private readonly charactersByKey = new Map<AttributionKey, number>();
 
@@ -107,13 +103,12 @@ export class CartesiaWireProtocol implements WireProtocol {
   }
 
   decode(data: SocketData): WireEvent[] {
-    if (typeof data !== "string") return []; // Cartesia frames are JSON text
-    const msg = JSON.parse(data) as Record<string, unknown>; // parse failure → engine fails all contexts
+    if (typeof data !== "string") return [];
+    const msg = JSON.parse(data) as Record<string, unknown>;
     const contextId = typeof msg["context_id"] === "string" ? msg["context_id"] : "";
     const key = attributionKey(contextId);
 
     if (msg["type"] === "error" || isErrorStatusCode(msg["status_code"])) {
-      // A `done:true` error frame both reports the error AND ends the context.
       return [{ type: "error", key: contextId ? key : null, error: cartesiaProviderError(msg), endsContext: msg["done"] === true }];
     }
 
@@ -130,8 +125,6 @@ export class CartesiaWireProtocol implements WireProtocol {
         });
       }
     }
-    // Audio arrives as non-empty base64 `data`; control frames such as `flush_done` carry an
-    // empty `data` and must not be decoded as audio.
     if (typeof msg["data"] === "string" && msg["data"].length > 0) {
       try {
         const bytes = new Uint8Array(decodeStrictBase64(msg["data"], "Cartesia TTS provider audio data"));
@@ -144,7 +137,6 @@ export class CartesiaWireProtocol implements WireProtocol {
     if (msg["done"] === true) {
       const characters = this.charactersByKey.get(key) ?? 0;
       this.charactersByKey.delete(key);
-      // Sideband before context_end so the engine still has the key→context mapping.
       if (characters > 0) {
         const modelId = this.cfg.modelId;
         events.push({
@@ -169,9 +161,9 @@ export class CartesiaWireProtocol implements WireProtocol {
 }
 
 export class CartesiaTTSPlugin implements VoicePlugin {
-  // socketFactory is injectable so the same plugin runs on Node (default) or
-  // Cloudflare Workers (pass createWorkersSocket).
   constructor(private readonly socketFactory?: SocketFactory) {}
+
+  audioCapabilities: AudioCapabilities = {};
 
   private session: StreamingTtsSession | null = null;
 
@@ -186,10 +178,14 @@ export class CartesiaTTSPlugin implements VoicePlugin {
     const addTimestamps = config["add_timestamps"] === undefined ? true : config["add_timestamps"] === true;
     const outputContainer = optionalStringConfig(config, "output_container") ?? "raw";
     const outputEncoding = optionalStringConfig(config, "output_encoding") ?? "pcm_s16le";
-    // Optional provider-specific passthrough merged into generation frames (speed, volume, etc.).
     const generationConfig = readPlainObject(config["generation_config"]);
-    const audioFormat: AudioFormat = { encoding: "pcm_s16le", sampleRateHz: sampleRate, channels: 1 };
+    const encoding = OUTPUT_ENCODINGS.get(outputEncoding);
+    if (!encoding) {
+      throw new Error(`Cartesia output_encoding must be pcm_s16le, pcm_mulaw or pcm_alaw, got ${outputEncoding}`);
+    }
+    const audioFormat: AudioFormat = { encoding, sampleRateHz: sampleRate, channels: 1 };
     assertAudioFormat(audioFormat);
+    this.audioCapabilities = { supportedOutputFormats: [audioFormat] };
 
     this.session = await startStreamingTtsSession(bus, {
       protocol: new CartesiaWireProtocol({

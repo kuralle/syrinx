@@ -3,6 +3,7 @@ import {
   SYRINX_AUDIO_ENVELOPE_NAME,
   TurnEpochMap,
   encodeSyrinxAudioEnvelope,
+  type AudioMode,
   type TextToSpeechAudioPacket,
   type TextToSpeechEndPacket,
   type TextToSpeechPlayoutProgressPacket,
@@ -25,6 +26,13 @@ import {
   type WorkersInboundSocketController,
 } from "@kuralle-syrinx/ws/workers";
 import type { ManagedSocket, SocketData } from "@kuralle-syrinx/ws";
+import {
+  BROWSER_OPUS_FRAME_DURATION_MS,
+  BROWSER_OPUS_SAMPLE_RATE_HZ,
+  BrowserOpusLink,
+  parseCodecCapability,
+  type CodecCapabilityMessage,
+} from "./browser-opus.js";
 import { announceTurnEpoch, parseTurnChange, type TurnChangeMessage } from "./turn-epoch.js";
 import {
   type AudioSequenceState,
@@ -59,6 +67,8 @@ export interface VoiceEdgeWebSocketOptions {
   readonly keepAliveIntervalMs?: number;
   readonly idleTimeoutMs?: number;
   readonly rawBinaryInput?: boolean;
+  readonly browserOpusDownlink?: boolean;
+  readonly audioMode?: AudioMode;
   readonly backgroundAudio?: BackgroundAudioConfig;
   readonly sessionStore: SessionStore;
   readonly scheduler?: Scheduler;
@@ -75,7 +85,7 @@ type ClientMessage =
   | { readonly type: "audio"; readonly audio: string; readonly contextId?: string; readonly sampleRateHz: number; readonly sequence?: number }
   | { readonly type: "client_interrupt"; readonly assistantContextId?: string; readonly contextId?: string }
   | { readonly type: "playout_progress"; readonly contextId?: string; readonly playedOutMs: number; readonly complete?: boolean }
-  | { readonly type: "codec_capability"; readonly downlinkEncoding: "pcm_s16le" | "opus" }
+  | CodecCapabilityMessage
   | { readonly type: "ping" };
 
 interface EdgeConnectionState {
@@ -83,6 +93,7 @@ interface EdgeConnectionState {
   readonly initialContextId: string;
   readonly streamingResamplers: Map<string, StreamingPcm16Resampler>;
   readonly turnEpochs: TurnEpochMap;
+  readonly opus: BrowserOpusLink;
 }
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
@@ -132,8 +143,9 @@ export async function runVoiceEdgeWebSocketConnection(
     initialContextId: contextIdFn(),
     streamingResamplers: new Map(),
     turnEpochs: new TurnEpochMap("server"),
+    opus: new BrowserOpusLink(options.browserOpusDownlink ?? true, options.audioMode, false),
   };
-  const disposers: Array<() => void> = [];
+  const disposers: Array<() => void> = [() => state.opus.close()];
   const pendingMessages: Array<{ data: SocketData; isBinary: boolean; byteLength: number }> = [];
   let pendingMessageBytes = 0;
   let ready = false;
@@ -165,8 +177,7 @@ export async function runVoiceEdgeWebSocketConnection(
         rawBinaryInput,
         stored.contextSampleRates,
         stored.inputSequence,
-        state.streamingResamplers,
-        state.turnEpochs,
+        state,
       );
     });
   };
@@ -260,7 +271,7 @@ export async function runVoiceEdgeWebSocketConnection(
       disposers,
       outputSampleRateHz,
       leased.managed.turnMetricsTurns,
-      state.turnEpochs,
+      state,
       options.recorder,
       options.backgroundAudio ? new BackgroundAudioMixer(options.backgroundAudio) : undefined,
     );
@@ -316,7 +327,7 @@ export async function runVoiceEdgeWebSocketConnection(
         inputSampleRateHz,
         outputSampleRateHz,
         encoding: "pcm_s16le",
-        supportedInputCodecs: ["pcm_s16le"],
+        supportedInputCodecs: ["pcm_s16le", "opus"],
         channels: 1,
         binaryEnvelope: SYRINX_AUDIO_ENVELOPE_NAME,
         rawBinaryInput,
@@ -351,7 +362,7 @@ function wireEdgeSessionEvents(
   disposers: Array<() => void>,
   outputSampleRateHz: number,
   turnMetricsTurns: Map<string, TurnTimestampState>,
-  turnEpochs: TurnEpochMap,
+  { opus, streamingResamplers, turnEpochs }: EdgeConnectionState,
   recorder?: EdgeRecorder,
   backgroundAudio?: BackgroundAudioMixer,
 ): void {
@@ -396,36 +407,61 @@ function wireEdgeSessionEvents(
   });
 
   const ttsSequences = new Map<string, number>();
+  const sendAudio = (
+    contextId: string,
+    audio: Uint8Array,
+    encoding: "pcm_s16le" | "opus",
+    sampleRateHz: number,
+    durationMs: number,
+  ): void => {
+    const sequence = (ttsSequences.get(contextId) ?? 0) + 1;
+    ttsSequences.set(contextId, sequence);
+    announceTurnEpoch(turnEpochs, contextId, (message) => {
+      sendJson(socket, message);
+      return true;
+    });
+    sendJson(socket, {
+      type: "tts_chunk",
+      turnId: contextId,
+      sequence,
+      sampleRateHz,
+      encoding,
+      channels: 1,
+      byteLength: audio.byteLength,
+      durationMs,
+    });
+    socket.send(encodeSyrinxAudioEnvelope(
+      {
+        sequence,
+        turnEpoch: turnEpochs.epochFor(contextId),
+        sampleRateHz,
+        encoding,
+        durationMs,
+        audioMode: opus.audioMode,
+      },
+      audio,
+    ));
+  };
+  const sendOpus = (contextId: string, packets: readonly Uint8Array[]): void => {
+    for (const packet of packets) {
+      sendAudio(contextId, packet, "opus", BROWSER_OPUS_SAMPLE_RATE_HZ, BROWSER_OPUS_FRAME_DURATION_MS);
+    }
+  };
   disposers.push(
     session.bus.on("tts.audio", (pkt) => {
       const audio = pkt as TextToSpeechAudioPacket;
       const ttsSampleRate = requireTtsAudioSampleRate(audio.sampleRateHz) ?? outputSampleRateHz;
       recorder?.onAssistantAudio(audio.contextId, audio.audio, ttsSampleRate);
       const wireAudio = backgroundAudio ? backgroundAudio.mix(audio.audio, ttsSampleRate) : audio.audio;
-      const durationMs = pcm16DurationMs(wireAudio, ttsSampleRate);
-      const sequence = (ttsSequences.get(audio.contextId) ?? 0) + 1;
-      ttsSequences.set(audio.contextId, sequence);
-      announceTurnEpoch(turnEpochs, audio.contextId, (message) => {
-        sendJson(socket, message);
-        return true;
-      });
-      sendJson(socket, {
-        type: "tts_chunk",
-        turnId: audio.contextId,
-        sequence,
-        sampleRateHz: ttsSampleRate,
-        encoding: "pcm_s16le",
-        channels: 1,
-        byteLength: wireAudio.byteLength,
-        durationMs,
-      });
-      socket.send(encodeSyrinxAudioEnvelope(
-        { sequence, turnEpoch: turnEpochs.epochFor(audio.contextId), sampleRateHz: ttsSampleRate, durationMs },
-        wireAudio,
-      ));
+      if (opus.downlinkActive) {
+        sendOpus(audio.contextId, opus.encode(wireAudio, ttsSampleRate, streamingResamplers));
+        return;
+      }
+      sendAudio(audio.contextId, wireAudio, "pcm_s16le", ttsSampleRate, pcm16DurationMs(wireAudio, ttsSampleRate));
     }),
     session.bus.on("tts.end", (pkt) => {
       const end = pkt as TextToSpeechEndPacket;
+      sendOpus(end.contextId, opus.flush());
       ttsSequences.delete(end.contextId);
       sendJson(socket, { type: "tts_end", ...(end.contextId ? { turnId: end.contextId } : {}) });
     }),
@@ -443,6 +479,7 @@ function wireEdgeSessionEvents(
     session.bus.on("interrupt.detected", (pkt) => {
       const interrupt = pkt as { contextId: string };
       ttsSequences.delete(interrupt.contextId);
+      opus.reset();
       const committedAssistant = [...session.committedTranscript(interrupt.contextId)]
         .reverse()
         .find((message) => message.role === "assistant");
@@ -467,8 +504,7 @@ function handleClientMessage(
   rawBinaryInput: boolean,
   contextSampleRates: Map<string, number>,
   inputSequence: AudioSequenceState,
-  streamingResamplers: Map<string, StreamingPcm16Resampler>,
-  turnEpochs: TurnEpochMap,
+  { opus, streamingResamplers, turnEpochs }: EdgeConnectionState,
 ): string {
   if (isBinary) {
     const binaryAudio = decodeInboundBinaryAudio(
@@ -478,7 +514,7 @@ function handleClientMessage(
       turnEpochs,
       inputSampleRateHz,
       streamingResamplers,
-      null,
+      (wire, sampleRateHz) => opus.decode(wire, sampleRateHz),
     );
     const nextContextId = binaryAudio.contextId ?? currentContextId;
     if (nextContextId !== currentContextId) {
@@ -498,7 +534,10 @@ function handleClientMessage(
   }
   const message = parseClientMessage(JSON.parse(typeof data === "string" ? data : textDecoder.decode(data)));
   if (message.type === "ping") return currentContextId;
-  if (message.type === "codec_capability") return currentContextId;
+  if (message.type === "codec_capability") {
+    opus.negotiate(message.downlinkEncoding === "opus", message.audioMode);
+    return currentContextId;
+  }
   if (message.type === "turn_change") {
     turnEpochs.register(message.turnEpoch, message.turnId);
     return currentContextId;
@@ -559,10 +598,7 @@ function parseClientMessage(value: unknown): ClientMessage {
   if (!isRecord(value)) throw new Error("Websocket JSON message must be an object");
   if (value.type === "ping") return { type: "ping" };
   if (value.type === "turn_change") return parseTurnChange(value);
-  if (value.type === "codec_capability") {
-    const downlinkEncoding = value.downlinkEncoding === "opus" ? "opus" : "pcm_s16le";
-    return { type: "codec_capability", downlinkEncoding };
-  }
+  if (value.type === "codec_capability") return parseCodecCapability(value);
   if (value.type === "client_interrupt") {
     return {
       type: "client_interrupt",

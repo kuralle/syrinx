@@ -1,11 +1,9 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import {
-  PipelineBusImpl,
   Route,
+  SessionState,
+  VoiceAgentSession,
   type UserAudioReceivedPacket,
-  type VoiceAgentSession,
 } from "@kuralle-syrinx/core";
 import {
   decodeMuLawToPcm16,
@@ -55,24 +53,12 @@ class FakeSocket implements ManagedSocket {
   }
 }
 
-function fakeSession(received: UserAudioReceivedPacket[] = []): VoiceAgentSession {
-  const bus = new PipelineBusImpl();
-  bus.on("user.audio_received", (pkt) => {
+function engineSession(received: UserAudioReceivedPacket[] = []): VoiceAgentSession {
+  const session = new VoiceAgentSession({ plugins: {} });
+  session.bus.on("user.audio_received", (pkt) => {
     received.push(pkt as UserAudioReceivedPacket);
   });
-  return {
-    bus,
-    async start() {
-      void bus.start();
-    },
-    async close() {
-      bus.stop();
-    },
-    on() {},
-    off() {},
-    requestClientInterrupt() {},
-    noteSessionStart() {},
-  } as unknown as VoiceAgentSession;
+  return session;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -84,7 +70,7 @@ async function startConnection(
   extraOptions: Record<string, unknown> = {},
 ) {
   const socket = new FakeSocket();
-  const session = fakeSession(received);
+  const session = engineSession(received);
   await runTwilioEdgeWebSocketConnection(
     socket,
     new Request("https://edge.test/twilio?sessionId=tw1"),
@@ -109,7 +95,7 @@ describe("Twilio edge ingress", () => {
     const received: UserAudioReceivedPacket[] = [];
     const { socket } = await startConnection(received);
 
-    const samples8k = new Int16Array(160).fill(8000); // 20ms at 8k
+    const samples8k = new Int16Array(160).fill(8000);
     const payload = bytesToBase64(encodePcm16ToMuLaw(samples8k));
     socket.emit(JSON.stringify({ event: "media", streamSid: "MZ123", media: { payload } }));
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -117,14 +103,14 @@ describe("Twilio edge ingress", () => {
     expect(received).toHaveLength(1);
     expect(received[0]!.contextId).toBe("twilio-CA456");
     const pcm = pcm16BytesToSamples(received[0]!.audio);
-    expect(pcm.length).toBe(320); // 8k → 16k doubles the samples
-    expect(Math.abs(pcm[100]! - 8000)).toBeLessThan(600); // mu-law quantization tolerance
+    expect(pcm.length).toBe(320);
+    expect(Math.abs(pcm[100]! - 8000)).toBeLessThan(600);
   });
 
   it("encodes engine TTS PCM to 8k mu-law media frames for Twilio", async () => {
     const { socket, session } = await startConnection();
 
-    const pcm16k = new Int16Array(640).fill(6000); // 40ms at 16k
+    const pcm16k = new Int16Array(640).fill(6000);
     const bytes = new Uint8Array(pcm16k.buffer.slice(0));
     session.bus.push(Route.Critical, {
       kind: "tts.audio",
@@ -140,7 +126,7 @@ describe("Twilio edge ingress", () => {
     expect(media[0]!.streamSid).toBe("MZ123");
     const payload = (media[0]!.media as { payload: string }).payload;
     const decoded = decodeMuLawToPcm16(new Uint8Array(Buffer.from(payload, "base64")));
-    expect(decoded.length).toBe(320); // 16k → 8k halves the samples
+    expect(decoded.length).toBe(320);
     expect(Math.abs(decoded[100]! - 6000)).toBeLessThan(600);
   });
 
@@ -151,10 +137,10 @@ describe("Twilio edge ingress", () => {
         duckWhileSpeaking: 0.5,
         fadeMs: 0,
       },
-      backgroundIdleFrameMs: 10_000, // keep the idle ticker out of this test
+      backgroundIdleFrameMs: 10_000,
     });
 
-    const silence = new Uint8Array(new Int16Array(640).buffer.slice(0)); // 40ms @16k of silence
+    const silence = new Uint8Array(new Int16Array(640).buffer.slice(0));
     session.bus.push(Route.Critical, {
       kind: "tts.audio",
       contextId: "twilio-CA456",
@@ -168,8 +154,7 @@ describe("Twilio edge ingress", () => {
     expect(media).toHaveLength(1);
     const payload = (media[0]!.media as { payload: string }).payload;
     const decoded = decodeMuLawToPcm16(new Uint8Array(Buffer.from(payload, "base64")));
-    // ambient 4000 × gain 0.5 × duck 0.5 = 1000 under the silent speech
-    expect(Math.abs(decoded[100]! - 1000)).toBeLessThan(120); // mu-law quantization tolerance
+    expect(Math.abs(decoded[100]! - 1000)).toBeLessThan(120);
   });
 
   it("sends idle comfort-noise frames between turns", async () => {
@@ -184,12 +169,11 @@ describe("Twilio edge ingress", () => {
     await new Promise((resolve) => setTimeout(resolve, 120));
 
     const media = socket.json().filter((msg) => msg.event === "media");
-    expect(media.length).toBeGreaterThanOrEqual(2); // ticker fills the silence
+    expect(media.length).toBeGreaterThanOrEqual(2);
     const payload = (media[0]!.media as { payload: string }).payload;
     const decoded = decodeMuLawToPcm16(new Uint8Array(Buffer.from(payload, "base64")));
-    // full-gain bed between turns: 4000 × 0.5 = 2000
     expect(Math.abs(decoded[10]! - 2000)).toBeLessThan(220);
-    expect(decoded.length).toBe(200); // 25ms @ 8k
+    expect(decoded.length).toBe(200);
   });
 
   it("sends a clear event on interrupt.detected (barge-in)", async () => {
@@ -213,18 +197,8 @@ describe("Twilio edge ingress", () => {
   });
 
   it("actually closes the session on hangup (no provider-socket leak)", async () => {
-    // Regression for the R1 leak: cleanup released without decrementing
-    // connectionCount, so release early-returned and session.close() never ran —
-    // Deepgram/TTS sockets leaked until DO eviction on every phone call.
     const socket = new FakeSocket();
-    let closed = false;
-    const bus = new PipelineBusImpl();
-    const session = {
-      bus,
-      async start() { void bus.start(); },
-      async close() { closed = true; bus.stop(); },
-      on() {}, off() {}, requestClientInterrupt() {}, noteSessionStart() {},
-    } as unknown as VoiceAgentSession;
+    const session = engineSession();
 
     await runTwilioEdgeWebSocketConnection(
       socket,
@@ -235,7 +209,7 @@ describe("Twilio edge ingress", () => {
     socket.emit(JSON.stringify({ event: "stop", streamSid: "MZ9" }));
     await new Promise((r) => setTimeout(r, 10));
 
-    expect(closed).toBe(true);
+    expect(session.state).toBe(SessionState.Closed);
   });
 
   it("rotates the uplink contextId after each completed turn", async () => {
@@ -263,20 +237,19 @@ describe("Twilio edge ingress", () => {
   it("buffers start/media that arrive before the session lease resolves", async () => {
     const received: UserAudioReceivedPacket[] = [];
     const socket = new FakeSocket();
-    const session = fakeSession(received);
+    const session = engineSession(received);
     const run = runTwilioEdgeWebSocketConnection(
       socket,
       new Request("https://edge.test/twilio?sessionId=tw-early"),
       {
         sessionStore: new InMemorySessionStore(),
         createSession: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 30)); // slow startup
+          await new Promise((resolve) => setTimeout(resolve, 30));
           return session;
         },
         keepAliveIntervalMs: 0,
       },
     );
-    // Twilio talks immediately — before startup finishes.
     socket.emit(JSON.stringify({ event: "connected", protocol: "Call" }));
     socket.emit(JSON.stringify({
       event: "start",

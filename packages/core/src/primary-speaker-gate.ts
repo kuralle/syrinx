@@ -1,9 +1,7 @@
-// SPDX-License-Identifier: MIT
-//
-// VE-02 / G23 — lightweight primary-speaker gate for barge-in (FireRedChat pVAD direction).
-// Locks a spectral fingerprint from the first user turn; gates sustained barge-in on match.
-
+import { audioBytesPerSample } from "./audio-envelope.js";
+import { g711ToPcm16Bytes } from "./audio/g711.js";
 import { pcm16BytesToSamples } from "./audio/pcm.js";
+import type { AudioEncoding } from "./media-plane.js";
 
 const SAMPLE_RATE_HZ = 16000;
 const MIN_SAMPLES = 320;
@@ -43,9 +41,9 @@ export class PrimarySpeakerGate {
   private enrollFrames: SpeakerFingerprint[] = [];
   private bargeInFrames: SpeakerFingerprint[] = [];
   private assistantProfile: SpeakerFingerprint | null = null;
-  // Assistant audio that has no fingerprint yet. Length 0 means there is none.
-  private readonly pendingAssistantPcm = new Uint8Array(FINGERPRINT_WINDOW_BYTES);
-  private pendingAssistantPcmLength = 0;
+  private readonly pendingAssistantAudio = new Uint8Array(FINGERPRINT_WINDOW_BYTES);
+  private pendingAssistantLength = 0;
+  private pendingAssistantEncoding: AudioEncoding = "pcm_s16le";
 
   constructor(config: PrimarySpeakerGateConfig = {}) {
     this.enabled = config.enabled !== false;
@@ -84,21 +82,20 @@ export class PrimarySpeakerGate {
     if (frame) this.bargeInFrames.push(frame);
   }
 
-  observeAssistantPlayout(pcm: Uint8Array): void {
+  observeAssistantPlayout(audio: Uint8Array, encoding: AudioEncoding = "pcm_s16le"): void {
     if (!this.enabled) return;
-    // Only a barge-in decision reads the fingerprint, so keep the audio and compute it then.
-    // extractSpeakerFingerprint rejects these chunks; skip them so the previous chunk stays.
-    if (pcm.byteLength < MIN_SAMPLES * 2 || pcm.byteLength % 2 !== 0) return;
-    this.pendingAssistantPcmLength = Math.min(pcm.byteLength, FINGERPRINT_WINDOW_BYTES);
-    this.pendingAssistantPcm.set(pcm.subarray(0, this.pendingAssistantPcmLength));
+    const bytesPerSample = audioBytesPerSample(encoding);
+    if (audio.byteLength < MIN_SAMPLES * bytesPerSample || audio.byteLength % bytesPerSample !== 0) return;
+    this.pendingAssistantLength = Math.min(audio.byteLength, (FINGERPRINT_WINDOW_BYTES / 2) * bytesPerSample);
+    this.pendingAssistantEncoding = encoding;
+    this.pendingAssistantAudio.set(audio.subarray(0, this.pendingAssistantLength));
   }
 
   private resolveAssistantProfile(): SpeakerFingerprint | null {
-    if (this.pendingAssistantPcmLength > 0) {
-      this.assistantProfile = extractSpeakerFingerprint(
-        this.pendingAssistantPcm.subarray(0, this.pendingAssistantPcmLength),
-      );
-      this.pendingAssistantPcmLength = 0;
+    if (this.pendingAssistantLength > 0) {
+      const audio = this.pendingAssistantAudio.subarray(0, this.pendingAssistantLength);
+      this.assistantProfile = extractSpeakerFingerprint(g711ToPcm16Bytes(audio, this.pendingAssistantEncoding));
+      this.pendingAssistantLength = 0;
     }
     return this.assistantProfile;
   }

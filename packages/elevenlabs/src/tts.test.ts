@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -32,7 +30,7 @@ async function createLocalServer(
 ): Promise<string> {
   const server = await new Promise<WebSocketServer>((resolve) => {
     let nextServer: WebSocketServer;
-    nextServer = new WebSocketServer({ port: 0 }, () => {
+    nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => {
       resolve(nextServer);
     });
   });
@@ -68,7 +66,6 @@ describe("ElevenLabsWireProtocol", () => {
 
   it("encodes multi-stream text/flush/cancel/close frames", () => {
     const key = attributionKey("turn-1");
-    // First text for a context prepends the required init frame (voice_settings), then the text.
     expect(protocol.encodeText(key, "Hello ").map((f) => JSON.parse(String(f)))).toEqual([
       { text: " ", context_id: "turn-1", voice_settings: { stability: 0.5, similarity_boost: 0.75 } },
       { text: "Hello ", context_id: "turn-1" },
@@ -88,8 +85,6 @@ describe("ElevenLabsWireProtocol", () => {
     const key = attributionKey("turn-a");
     protocol.encodeText(key, "Hi");
     const pcm = new Uint8Array([1, 2, 3, 4]);
-    // EL streams audio with isFinal:null and may send no isFinal:true final — so usage rides the
-    // audio frame (real synthesis), not the final. A rejected empty final must not be billed.
     const events = protocol.decode(
       JSON.stringify({ audio: Buffer.from(pcm).toString("base64"), contextId: "turn-a" }),
       false,
@@ -109,11 +104,9 @@ describe("ElevenLabsWireProtocol", () => {
       }),
     );
 
-    // A second audio frame does NOT double-bill.
     const again = protocol.decode(JSON.stringify({ audio: Buffer.from(pcm).toString("base64"), contextId: "turn-a" }), false);
     expect(again).toEqual([expect.objectContaining({ type: "audio", key, pcm })]);
 
-    // The final frame emits context_end only (no second sideband).
     const done = protocol.decode(JSON.stringify({ isFinal: true, contextId: "turn-a" }), false);
     expect(done).toEqual([expect.objectContaining({ type: "context_end", key })]);
   });
@@ -122,7 +115,7 @@ describe("ElevenLabsWireProtocol", () => {
     const key = attributionKey("turn-reject");
     protocol.encodeText(key, "rejected");
     const done = protocol.decode(JSON.stringify({ audio: null, isFinal: true, contextId: "turn-reject" }), false);
-    expect(done).toEqual([expect.objectContaining({ type: "context_end", key })]); // NO sideband
+    expect(done).toEqual([expect.objectContaining({ type: "context_end", key })]);
   });
 
   it("does not bill cancelled contexts", () => {
@@ -135,6 +128,45 @@ describe("ElevenLabsWireProtocol", () => {
 });
 
 describe("ElevenLabsTTSPlugin", () => {
+  it.each([
+    ["ulaw_8000", "mulaw"],
+    ["alaw_8000", "alaw"],
+  ] as const)("declares %s output as %s and forwards odd-length frames untouched", async (wire, encoding) => {
+    const urls: string[] = [];
+    const endpointUrl = await createLocalServer((socket, requestUrl) => {
+      urls.push(requestUrl);
+      socket.on("message", (data) => {
+        const msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        if (msg["text"] === "Hi.") socket.send(JSON.stringify({ audio: Buffer.from([1, 2, 3]).toString("base64"), contextId: msg["context_id"] }));
+      });
+    });
+    const bus = new PipelineBusImpl();
+    const started = startBus(bus);
+    const plugin = new ElevenLabsTTSPlugin();
+    const audio: TextToSpeechAudioPacket[] = [];
+    bus.on("tts.audio", (pkt) => {
+      audio.push(pkt as TextToSpeechAudioPacket);
+    });
+    await plugin.initialize(bus, { api_key: "test", voice_id: "voice", endpoint_url: endpointUrl, output_format: wire });
+    expect(plugin.audioCapabilities).toEqual({
+      supportedOutputFormats: [{ encoding, sampleRateHz: 8000, channels: 1 }],
+    });
+    bus.push(Route.Main, { kind: "tts.text", contextId: "turn-g711", timestampMs: Date.now(), text: "Hi." });
+    await waitForCondition(() => audio.length === 1);
+    expect(audio[0]).toMatchObject({ encoding, sampleRateHz: 8000 });
+    expect(Array.from(audio[0]!.audio)).toEqual([1, 2, 3]);
+    expect(urls[0]).toContain(`output_format=${wire}`);
+    await plugin.close();
+    bus.stop();
+    await started;
+  });
+
+  it("refuses a compressed output format", async () => {
+    await expect(
+      new ElevenLabsTTSPlugin().initialize(new PipelineBusImpl(), { api_key: "test", output_format: "mp3_44100_128" }),
+    ).rejects.toThrow(/got mp3_44100_128/);
+  });
+
   it("streams multi-context frames over xi-api-key auth and emits usage on final", async () => {
     const text = "Hello there.";
     const received: unknown[] = [];

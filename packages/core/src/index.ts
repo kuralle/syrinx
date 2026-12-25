@@ -201,6 +201,7 @@ export { runInitChain, runFinalizeChain, type InitStep, InitializationError } fr
 
 export {
   type VoicePlugin,
+  type AudioCapabilities,
   type PluginConfig,
   type EndpointingOwner,
   type EndpointingCapability,
@@ -231,6 +232,7 @@ export {
   TurnEpochMap,
   assertAudioFormat,
   assertAudioPayload,
+  audioBytesPerSample,
   encodeSyrinxAudioEnvelope,
   encodeSyrinxAudioEnvelopeInto,
   stampSyrinxAudioHeader,
@@ -251,6 +253,11 @@ export {
   type AudioProcessor,
   type SyncMediaSink,
 } from "./media-plane.js";
+export {
+  resolveMediaRoutePlan,
+  type MediaRouteInput,
+  type MediaRoutePlan,
+} from "./media-plan.js";
 
 export {
   StreamingPcm16Resampler,

@@ -2,6 +2,7 @@ import {
   RingBuffer,
   Route,
   assertAudioPayload,
+  audioBytesPerSample,
   categorizeSttError,
   isRecoverable,
   type AudioFormat,
@@ -396,14 +397,14 @@ class SttEngineImpl implements SttEngine {
       return;
     }
 
-    const sampleRate = this.deps.format?.sampleRateHz;
-    if (!sampleRate || sampleRate <= 0) return;
+    const format = this.deps.format;
+    if (!format || format.sampleRateHz <= 0) return;
     const sent = this.sentBytesByContextId.get(contextId) ?? 0;
     const billedBytes = this.billedBytesByContextId.get(contextId) ?? 0;
     const newBytes = sent - billedBytes;
     if (newBytes <= 0) return;
     this.billedBytesByContextId.set(contextId, sent);
-    const audioSeconds = newBytes / 2 / sampleRate;
+    const audioSeconds = newBytes / audioBytesPerSample(format.encoding) / format.sampleRateHz;
     this.deps.sink.push(Route.Background, {
       kind: "usage.recorded",
       contextId,

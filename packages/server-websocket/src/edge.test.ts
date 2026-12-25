@@ -4,6 +4,7 @@ import {
   PipelineBusImpl,
   Route,
   VoiceAgentSession as VoiceAgentSessionImpl,
+  decodeSyrinxAudioEnvelope,
   encodeSyrinxAudioEnvelope,
   type Scheduler,
   type ScheduledCallback,
@@ -12,7 +13,8 @@ import {
   type VoiceAgentSession,
   type VoiceAgentSessionEvents,
 } from "@kuralle-syrinx/core";
-import { pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
+import { pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
+import { createBrowserOpusCodec } from "@kuralle-syrinx/media-wasm/opus";
 import type { ManagedSocket, SocketData } from "@kuralle-syrinx/ws";
 import { InMemorySessionStore } from "./session-store.js";
 import { runVoiceEdgeWebSocketConnection, type EdgeRecorder } from "./edge.js";
@@ -252,6 +254,149 @@ describe("edge inbound binary audio envelopes", () => {
       category: "invalid_input",
       message: "Raw binary websocket audio is disabled; use syrinx.audio.v2 or JSON audio frames",
     });
+  });
+});
+
+describe("edge browser opus", () => {
+  type EdgeOptions = Pick<Parameters<typeof runVoiceEdgeWebSocketConnection>[2], "audioMode" | "browserOpusDownlink">;
+
+  function tone(frequencyHz: number, sampleRateHz: number, seconds: number): Int16Array {
+    return Int16Array.from({ length: sampleRateHz * seconds }, (_, i) =>
+      Math.round(12_000 * Math.sin((2 * Math.PI * frequencyHz * i) / sampleRateHz)),
+    );
+  }
+
+  function amplitudeAt(samples: Int16Array, frequencyHz: number, sampleRateHz: number): number {
+    let re = 0;
+    let im = 0;
+    samples.forEach((sample, i) => {
+      re += sample * Math.cos((2 * Math.PI * frequencyHz * i) / sampleRateHz);
+      im += sample * Math.sin((2 * Math.PI * frequencyHz * i) / sampleRateHz);
+    });
+    return (2 * Math.hypot(re, im)) / samples.length;
+  }
+
+  function join(chunks: readonly Int16Array[]): Int16Array {
+    return Int16Array.from(chunks.flatMap((chunk) => Array.from(chunk)));
+  }
+
+  async function openEdge(options: EdgeOptions = {}) {
+    const socket = new FakeSocket();
+    const received: UserAudioReceivedPacket[] = [];
+    const session = fakeSession(received);
+    await runVoiceEdgeWebSocketConnection(socket, new Request("https://edge.test/ws?sessionId=opus"), {
+      sessionStore: new InMemorySessionStore(),
+      scheduler: new ManualScheduler(),
+      createSession: () => session,
+      ...options,
+    });
+    waitForReady(socket);
+    return {
+      socket,
+      received,
+      negotiate: (audioMode?: string) =>
+        socket.emit(JSON.stringify({ type: "codec_capability", downlinkEncoding: "opus", audioMode })),
+      speak: async (audio: Int16Array, end = true) => {
+        session.bus.push(Route.Media, {
+          kind: "tts.audio",
+          contextId: "turn",
+          timestampMs: Date.now(),
+          audio: pcm16SamplesToBytes(audio),
+          sampleRateHz: 24_000,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (!end) return;
+        session.bus.push(Route.Main, { kind: "tts.end", contextId: "turn", timestampMs: Date.now() });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      },
+      downlink: () =>
+        socket.sent.filter((data): data is Uint8Array => data instanceof Uint8Array).map(decodeSyrinxAudioEnvelope),
+      errors: () => socket.json().filter((message) => message["type"] === "error"),
+    };
+  }
+
+  it.each(["speech", "music"] as const)("decodes a %s opus uplink into engine PCM16", async (mode) => {
+    const edge = await openEdge();
+    const client = createBrowserOpusCodec({ mode });
+    client.encodePcm16Frame(tone(440, 48_000, 1)).forEach((packet, i) => {
+      edge.socket.emit(
+        encodeSyrinxAudioEnvelope(
+          { sampleRateHz: 48_000, encoding: "opus", sequence: i + 1, durationMs: 20, audioMode: mode },
+          packet,
+        ),
+        true,
+      );
+    });
+    client.close();
+
+    expect(edge.errors()).toEqual([]);
+    expect(edge.received).toHaveLength(50);
+    const heard = join(edge.received.map((pkt) => pcm16BytesToSamples(pkt.audio)));
+    expect(amplitudeAt(heard.subarray(3_200, 12_800), 440, 16_000)).toBeGreaterThan(10_000);
+    expect(amplitudeAt(heard.subarray(3_200, 12_800), 440, 16_000)).toBeLessThan(14_000);
+  });
+
+  it.each([
+    ["speech", undefined, 440],
+    ["music", "music", 9_000],
+  ] as const)("sends agent speech as 48 kHz %s opus once the client asks for it", async (mode, requested, hz) => {
+    const edge = await openEdge();
+    edge.negotiate(requested);
+    await edge.speak(tone(hz, 24_000, 1));
+
+    const frames = edge.downlink();
+    expect(edge.errors()).toEqual([]);
+    expect(frames.length).toBeGreaterThanOrEqual(50);
+    for (const { header } of frames) {
+      expect(header).toMatchObject({ encoding: "opus", sampleRateHz: 48_000, durationMs: 20, audioMode: mode });
+    }
+    expect(edge.socket.json().filter((message) => message["type"] === "tts_chunk")).toHaveLength(frames.length);
+    const client = createBrowserOpusCodec({ mode });
+    const heard = join(frames.map(({ audio }) => client.decodeOpusFrame(audio)));
+    client.close();
+    expect(amplitudeAt(heard.subarray(9_600, 38_400), hz, 48_000)).toBeGreaterThan(8_000);
+  });
+
+  it("spends more bits on music than on speech", async () => {
+    const bytes = async (audioMode: "speech" | "music"): Promise<number> => {
+      const edge = await openEdge({ audioMode });
+      edge.negotiate();
+      await edge.speak(Int16Array.from({ length: 24_000 }, (_, i) => ((i * 7_919) % 8_191) - 4_095));
+      return edge.downlink().reduce((sum, { audio }) => sum + audio.byteLength, 0);
+    };
+    expect(await bytes("music")).toBeGreaterThan(2 * (await bytes("speech")));
+  });
+
+  it("holds a partial frame until the utterance ends, then pads it out", async () => {
+    const edge = await openEdge();
+    edge.negotiate();
+    await edge.speak(tone(440, 24_000, 0.01), false);
+    expect(edge.downlink()).toHaveLength(0);
+    await edge.speak(tone(440, 24_000, 0.005));
+    expect(edge.downlink()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the client never asks for opus", {}, false],
+    ["the host turns the opus downlink off", { browserOpusDownlink: false }, true],
+  ])("keeps the downlink PCM16 when %s", async (_label, options, asks) => {
+    const edge = await openEdge(options);
+    if (asks) edge.negotiate();
+    const audio = tone(440, 24_000, 0.02);
+    await edge.speak(audio);
+    expect(edge.downlink()).toMatchObject([{ header: { encoding: "pcm_s16le", sampleRateHz: 24_000 } }]);
+    expect(edge.downlink()[0]!.audio).toEqual(pcm16SamplesToBytes(audio));
+  });
+
+  it("reports a corrupt opus packet and an unknown audio mode without dropping the session", async () => {
+    const edge = await openEdge();
+    edge.socket.emit(
+      encodeSyrinxAudioEnvelope({ sampleRateHz: 48_000, encoding: "opus", durationMs: 20 }, new Uint8Array(3).fill(255)),
+      true,
+    );
+    edge.negotiate("stadium");
+    expect(edge.errors()).toHaveLength(2);
+    expect(edge.socket.disposed).toBe(false);
   });
 });
 

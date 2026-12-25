@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -29,15 +27,21 @@ afterEach(async () => {
   );
 });
 
-async function createLocalServer(onConnection: (socket: WebSocket) => void): Promise<string> {
+async function createLocalServer(
+  onConnection: (socket: WebSocket) => void,
+  onUrl: (url: string) => void = () => undefined,
+): Promise<string> {
   const server = await new Promise<WebSocketServer>((resolve) => {
     let nextServer: WebSocketServer;
-    nextServer = new WebSocketServer({ port: 0 }, () => {
+    nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => {
       resolve(nextServer);
     });
   });
   servers.push(server);
-  server.on("connection", onConnection);
+  server.on("connection", (socket, request) => {
+    onUrl(request.url ?? "");
+    onConnection(socket);
+  });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected TCP server address");
   return `ws://127.0.0.1:${address.port}/listen`;
@@ -62,6 +66,56 @@ async function waitForValue<T>(items: T[], value: T): Promise<void> {
 }
 
 describe("DeepgramSTTPlugin", () => {
+  it.each(["mulaw", "alaw"] as const)("declares and streams %s caller audio untouched", async (encoding) => {
+    const heard: Uint8Array[] = [];
+    const urls: string[] = [];
+    const endpointUrl = await createLocalServer((socket) => {
+      socket.on("message", (data, isBinary) => {
+        if (!isBinary) return;
+        heard.push(new Uint8Array(data as Buffer));
+        socket.send(JSON.stringify({
+          is_final: true,
+          speech_final: true,
+          channel: { alternatives: [{ transcript: "hi", confidence: 0.9 }] },
+        }));
+      });
+    }, (url) => urls.push(url));
+    const bus = new PipelineBusImpl();
+    const started = startBus(bus);
+    const plugin = new DeepgramSTTPlugin();
+    const usage: UsageRecordedPacket[] = [];
+    const metrics: ConversationMetricPacket[] = [];
+    bus.on("usage.recorded", (pkt) => {
+      usage.push(pkt as UsageRecordedPacket);
+    });
+    bus.on("metric.conversation", (pkt) => {
+      metrics.push(pkt as ConversationMetricPacket);
+    });
+    await plugin.initialize(bus, { api_key: "test", endpoint_url: endpointUrl, encoding, sample_rate: 8000 });
+    expect(plugin.audioCapabilities).toEqual({
+      supportedInputFormats: [{ encoding, sampleRateHz: 8000, channels: 1 }],
+    });
+    const audio = Uint8Array.from({ length: 159 }, (_, i) => i);
+    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-1", timestampMs: Date.now(), audio, encoding });
+    await waitFor(usage);
+    expect(urls[0]).toContain(`encoding=${encoding}&sample_rate=8000`);
+    expect(heard).toEqual([audio]);
+    expect(usage[0]?.audioSeconds).toBeCloseTo(159 / 8000, 6);
+    const durations = metrics
+      .filter((metric) => metric.value.includes('"durationMs"'))
+      .map((metric) => (JSON.parse(metric.value) as { durationMs: number }).durationMs);
+    expect(durations).toContain(20);
+    await plugin.close();
+    bus.stop();
+    await started;
+  });
+
+  it("refuses an encoding it cannot receive", async () => {
+    await expect(
+      new DeepgramSTTPlugin().initialize(new PipelineBusImpl(), { api_key: "test", encoding: "opus" }),
+    ).rejects.toThrow(/must be linear16, mulaw or alaw, got opus/);
+  });
+
   it("emits stt.partial with word timings alongside unchanged stt.interim", async () => {
     const endpointUrl = await createLocalServer((socket) => {
       socket.on("message", (data, isBinary) => {
@@ -243,14 +297,12 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("completes a wedged turn via UtteranceEnd when speech_final never fires (noisy-line backstop)", async () => {
-    // A noisy/continuous line: Deepgram sends an is_final segment but never
-    // speech_final. UtteranceEnd (gap-based) must complete the turn so it can't wedge.
     const endpointUrl = await createLocalServer((socket) => {
       socket.on("message", (data, isBinary) => {
         if (isBinary) {
           socket.send(JSON.stringify({
             is_final: true,
-            speech_final: false, // never speech_final on this noisy line
+            speech_final: false,
             channel: { alternatives: [{ transcript: "book a room", confidence: 0.9 }] },
           }));
           setTimeout(() => socket.send(JSON.stringify({ type: "UtteranceEnd", last_word_end: 1.2 })), 5);
@@ -302,7 +354,6 @@ describe("DeepgramSTTPlugin", () => {
       usage.push(pkt as UsageRecordedPacket);
     });
 
-    // 640 bytes pcm_s16le @ 16kHz = 640 / 2 / 16000 = 0.02 s
     const audio = new Uint8Array(640);
     await plugin.initialize(bus, {
       api_key: "test",
@@ -335,9 +386,6 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("emits usage.recorded even under smart-turn endpointing (emit_eos_on_final=false, no speech_final)", async () => {
-    // Regression: the flagship cascade sets endpointingOwner=smart_turn / emit_eos_on_final=false,
-    // so Deepgram never calls pushTurnComplete/pushFinal — the final goes out via pushResult alone.
-    // Billing hooked only on the turn-complete methods silently no-ops in this (production) mode.
     const endpointUrl = await createLocalServer((socket) => {
       socket.on("message", (data, isBinary) => {
         if (!isBinary) return;
@@ -356,7 +404,7 @@ describe("DeepgramSTTPlugin", () => {
       usage.push(pkt as UsageRecordedPacket);
     });
 
-    const audio = new Uint8Array(640); // 0.02s @ 16kHz pcm_s16le
+    const audio = new Uint8Array(640);
     await plugin.initialize(bus, {
       api_key: "test",
       endpoint_url: endpointUrl,
@@ -390,8 +438,6 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("bills each is_final segment's audio delta once (multi-segment turn sums, no double-count)", async () => {
-    // Two is_final segments in one turn: usage must sum the per-segment audio deltas, not
-    // re-bill the running total each time.
     let sent = 0;
     const endpointUrl = await createLocalServer((socket) => {
       socket.on("message", (data, isBinary) => {
@@ -419,7 +465,6 @@ describe("DeepgramSTTPlugin", () => {
       model: "nova-3",
       emit_eos_on_final: false,
     });
-    // 320 bytes then another 320 bytes = 0.01s + 0.01s = 0.02s total.
     bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-multi", timestampMs: Date.now(), audio: new Uint8Array(320) });
     await waitFor(usage);
     bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-multi", timestampMs: Date.now(), audio: new Uint8Array(320) });
@@ -724,11 +769,8 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("does not bill usage when no audio was successfully sent before finalize", async () => {
-    // No audio frames are delivered; finalize should still request provider Finalize with
-    // zero recorded audio-stats bytes (metrics), and no usage.recorded.
     const endpointUrl = await createLocalServer((socket) => {
       socket.on("message", () => {
-        // swallow Finalize — no provider confirmation needed for this metric assertion
       });
     });
     const bus = new PipelineBusImpl();
@@ -750,7 +792,6 @@ describe("DeepgramSTTPlugin", () => {
       provider_finalize_timeout_ms: 0,
       emit_eos_on_final: false,
     });
-    // Establish context without audio (turn.change only).
     bus.push(Route.Main, {
       kind: "turn.change",
       contextId: "turn-unsent",
@@ -972,9 +1013,6 @@ describe("DeepgramSTTPlugin", () => {
     expect(metrics).not.toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "stt_provider_finalize_timeout", contextId: "turn-old" }),
     ]));
-    // The trailing audio of turn-old (640B = 0.02s @ 16kHz) must be billed even though the
-    // from_finalize final arrives AFTER turn.change rotated the context. (Regression guard:
-    // retiring billing on turn.change would bill this as 0s.)
     expect(usage).toEqual([
       expect.objectContaining({ stage: "stt", contextId: "turn-old", audioSeconds: 0.02 }),
     ]);
@@ -1062,16 +1100,12 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("keeps the live connection after a single unconfirmed Finalize timeout", async () => {
-    // A lone slow finalize must NOT tear down the socket — the next turn has to stream
-    // on the same connection, otherwise a reconnect stall cascades into more timeouts.
     const connections: WebSocket[] = [];
     let lastAudioContext = "";
     const endpointUrl = await createLocalServer((socket) => {
       connections.push(socket);
       socket.on("message", (data, isBinary) => {
         if (isBinary) {
-          // Only the fresh turn gets final text; the stale turn's interim-only
-          // text is intentionally never confirmed so its Finalize times out.
           const forFreshTurn = lastAudioContext === "turn-fresh";
           socket.send(JSON.stringify({
             is_final: forFreshTurn,
@@ -1080,7 +1114,6 @@ describe("DeepgramSTTPlugin", () => {
           }));
           return;
         }
-        // Swallow Finalize for the stale turn (no from_finalize) → provider timeout.
       });
     });
     const bus = new PipelineBusImpl();
@@ -1104,12 +1137,10 @@ describe("DeepgramSTTPlugin", () => {
     plugin.forceFinalize("turn-stale");
     await waitFor(errors);
 
-    // The single timeout surfaced an error but the socket stayed up (no reconnect).
     expect(errors).toHaveLength(1);
     expect(connections).toHaveLength(1);
     expect(connections[0]?.readyState).toBe(connections[0]?.OPEN);
 
-    // Next turn streams on the SAME connection and completes normally.
     lastAudioContext = "turn-fresh";
     bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-fresh", timestampMs: Date.now(), audio: new Uint8Array(640) });
     await waitFor(finals);
@@ -1125,8 +1156,6 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("reconnects only after consecutive unconfirmed Finalize timeouts", async () => {
-    // Two finalize timeouts in a row with no confirmed final between them looks like a
-    // genuinely wedged stream → reconnect; the fresh socket then serves the next turn.
     const connections: WebSocket[] = [];
     const endpointUrl = await createLocalServer((socket) => {
       connections.push(socket);
@@ -1148,7 +1177,6 @@ describe("DeepgramSTTPlugin", () => {
           }
           return;
         }
-        // First connection never confirms any Finalize → repeated timeouts.
       });
     });
     const bus = new PipelineBusImpl();
@@ -1171,7 +1199,6 @@ describe("DeepgramSTTPlugin", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     plugin.forceFinalize("turn-1");
     await waitFor(errors, 1);
-    // First timeout: still one connection (no reconnect yet).
     expect(connections).toHaveLength(1);
 
     bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-2", timestampMs: Date.now(), audio: new Uint8Array(640) });
@@ -1180,7 +1207,6 @@ describe("DeepgramSTTPlugin", () => {
     await waitFor(errors, 2);
     await waitFor(connections, 2);
 
-    // Second consecutive timeout: now it reconnects and abandons the wedged socket.
     expect(connections[0]?.readyState).toBe(connections[0]?.CLOSED);
 
     bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-fresh", timestampMs: Date.now(), audio: new Uint8Array(640) });
@@ -1195,8 +1221,6 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("clears the consecutive-timeout counter across a real socket reconnect", async () => {
-    // A timeout (counter->1) followed by an unrelated socket-close reconnect must not leave
-    // the count stale: a single timeout after reconnecting should NOT force another reset.
     const connections: WebSocket[] = [];
     const endpointUrl = await createLocalServer((socket) => {
       connections.push(socket);
@@ -1228,27 +1252,22 @@ describe("DeepgramSTTPlugin", () => {
       finalize_reset_threshold: 2,
     });
 
-    // Turn 1: one finalize timeout → counter 1 (below threshold, no reset yet).
     bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-before-reconnect", timestampMs: Date.now(), audio: new Uint8Array(640) });
     await new Promise((resolve) => setTimeout(resolve, 20));
     plugin.forceFinalize("turn-before-reconnect");
     await waitFor(timeoutErrors, 1);
     expect(connections).toHaveLength(1);
 
-    // An unrelated socket-close reconnect happens.
     connections[0]!.close(1011, "NET-0000");
     await waitFor(connections, 2);
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    // Turn 2: a single post-reconnect timeout must NOT reconnect again — the counter was
-    // cleared on the reconnect, so it is 1 (< threshold 2), not a stale 2.
     bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-after-reconnect", timestampMs: Date.now(), audio: new Uint8Array(640) });
     await new Promise((resolve) => setTimeout(resolve, 20));
     plugin.forceFinalize("turn-after-reconnect");
     await waitFor(timeoutErrors, 2);
     await new Promise((resolve) => setTimeout(resolve, 60));
 
-    // Would be 3 without clearing the counter on reconnect.
     expect(connections).toHaveLength(2);
     expect(connections[1]?.readyState).toBe(connections[1]?.OPEN);
 
@@ -1258,12 +1277,9 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("completes a timed-out turn from buffered text when finalize_timeout_fallback is on", async () => {
-    // Provider sends a confirmed is_final segment but never speech_final/from_finalize, so the
-    // turn would normally time out and be dropped. With the fallback on it must still emit an
-    // stt.result (which drives the turn plugin → LLM) instead of a "Finalize timed out" error.
     const endpointUrl = await createLocalServer((socket) => {
       socket.on("message", (_data, isBinary) => {
-        if (!isBinary) return; // swallow Finalize → provider never confirms
+        if (!isBinary) return;
         socket.send(JSON.stringify({
           is_final: true,
           speech_final: false,
@@ -1307,8 +1323,6 @@ describe("DeepgramSTTPlugin", () => {
   });
 
   it("ignores the next late provider final after timeout-fallback promotion (ignoreNext dedupe)", async () => {
-    // Interim-only buffer so the finalize timeout path runs (not correlation-expiry).
-    // After fallback promotes, a late is_final must not double-emit (ignoreNext).
     let finalizeSeen = false;
     const endpointUrl = await createLocalServer((socket) => {
       socket.on("message", (data, isBinary) => {
@@ -1345,7 +1359,6 @@ describe("DeepgramSTTPlugin", () => {
       api_key: "test",
       endpoint_url: endpointUrl,
       sample_rate: 16000,
-      // true → timeout timer (not correlation-expiry-only when a final segment exists)
       emit_eos_on_final: true,
       finalize_on_speech_final: false,
       provider_finalize_timeout_ms: 15,
@@ -1381,7 +1394,6 @@ describe("DeepgramSTTPlugin", () => {
   it("discards a silence-only timed-out turn when finalize_timeout_fallback has no buffered text", async () => {
     const endpointUrl = await createLocalServer((socket) => {
       socket.on("message", () => {
-        // No transcripts at all — empty discard path.
       });
     });
     const bus = new PipelineBusImpl();
@@ -1540,7 +1552,7 @@ describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
     const connectionUrls: string[] = [];
     const server = await new Promise<WebSocketServer>((resolve) => {
       let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0 }, () => resolve(nextServer));
+      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
     });
     servers.push(server);
     server.on("connection", (_socket, req) => {
@@ -1573,7 +1585,7 @@ describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
     const connectionUrls: string[] = [];
     const server = await new Promise<WebSocketServer>((resolve) => {
       let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0 }, () => resolve(nextServer));
+      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
     });
     servers.push(server);
     server.on("connection", (_socket, req) => {
@@ -1603,7 +1615,7 @@ describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
     const connectionUrls: string[] = [];
     const server = await new Promise<WebSocketServer>((resolve) => {
       let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0 }, () => resolve(nextServer));
+      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
     });
     servers.push(server);
     server.on("connection", (_socket, req) => {
@@ -1630,7 +1642,6 @@ describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
     expect(connectionUrls[0]!).toContain("language=en-US");
 
     expect(plugin.sttReconfigure).toBe(plugin);
-    // Hard language switch (e.g. code-switch to Spanish, or Nova-3 "multi") + keyterms + endpointing.
     plugin.reconfigure({ keyterms: ["account number"], endpointingMs: 120, language: "es-ES" });
     await waitFor(connectionUrls, 2);
 
@@ -1650,7 +1661,7 @@ describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
     const connectionUrls: string[] = [];
     const server = await new Promise<WebSocketServer>((resolve) => {
       let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0 }, () => resolve(nextServer));
+      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
     });
     servers.push(server);
     server.on("connection", (_socket, req) => {
@@ -1673,7 +1684,6 @@ describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
     await waitFor(connectionUrls, 1);
 
     plugin.reconfigure({ eotThreshold: 0.95, eagerEotThreshold: 0.4, eotTimeoutMs: 2000, contextText: "noop" });
-    // Give reconnect a chance if it incorrectly fired.
     await new Promise((resolve) => setTimeout(resolve, 80));
 
     await plugin.close();
@@ -1692,7 +1702,7 @@ describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
     const connectionUrls: string[] = [];
     const server = await new Promise<WebSocketServer>((resolve) => {
       let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0 }, () => resolve(nextServer));
+      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
     });
     servers.push(server);
     server.on("connection", (_socket, req) => {
@@ -1745,7 +1755,7 @@ describe("DeepgramSTTPlugin provider speech-start (vad_events)", () => {
     const connectionUrls: string[] = [];
     const server = await new Promise<WebSocketServer>((resolve) => {
       let nextServer: WebSocketServer;
-      nextServer = new WebSocketServer({ port: 0 }, () => resolve(nextServer));
+      nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
     });
     servers.push(server);
     server.on("connection", (_socket, req) => {

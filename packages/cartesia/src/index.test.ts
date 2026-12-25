@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -32,7 +30,7 @@ afterEach(async () => {
 async function createLocalServer(onConnection: (socket: WebSocket, requestUrl: string, apiKeyHeader: string) => void): Promise<string> {
   const server = await new Promise<WebSocketServer>((resolve) => {
     let nextServer: WebSocketServer;
-    nextServer = new WebSocketServer({ port: 0 }, () => {
+    nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => {
       resolve(nextServer);
     });
   });
@@ -60,6 +58,45 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 1000): Pro
 }
 
 describe("CartesiaTTSPlugin", () => {
+  it.each([
+    ["pcm_mulaw", "mulaw"],
+    ["pcm_alaw", "alaw"],
+  ] as const)("declares %s output as %s and forwards odd-length frames untouched", async (wire, encoding) => {
+    const outgoing: Array<Record<string, unknown>> = [];
+    const endpointUrl = await createLocalServer((socket) => {
+      socket.on("message", (data) => {
+        const msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        outgoing.push(msg);
+        socket.send(JSON.stringify({ type: "chunk", context_id: msg["context_id"], data: Buffer.from([1, 2, 3]).toString("base64"), done: false }));
+      });
+    });
+    const bus = new PipelineBusImpl();
+    const started = startBus(bus);
+    const plugin = new CartesiaTTSPlugin();
+    const audio: TextToSpeechAudioPacket[] = [];
+    bus.on("tts.audio", (pkt) => {
+      audio.push(pkt as TextToSpeechAudioPacket);
+    });
+    await plugin.initialize(bus, { api_key: "test", voice_id: "voice", endpoint_url: endpointUrl, output_encoding: wire, sample_rate: 8000 });
+    expect(plugin.audioCapabilities).toEqual({
+      supportedOutputFormats: [{ encoding, sampleRateHz: 8000, channels: 1 }],
+    });
+    bus.push(Route.Main, { kind: "tts.text", contextId: "turn-g711", timestampMs: Date.now(), text: "Hi." });
+    await waitForCondition(() => audio.length === 1);
+    expect(audio[0]).toMatchObject({ encoding, sampleRateHz: 8000 });
+    expect(Array.from(audio[0]!.audio)).toEqual([1, 2, 3]);
+    expect(outgoing[0]?.["output_format"]).toEqual({ container: "raw", encoding: wire, sample_rate: 8000 });
+    await plugin.close();
+    bus.stop();
+    await started;
+  });
+
+  it("refuses an output encoding the media plane cannot carry", async () => {
+    await expect(
+      new CartesiaTTSPlugin().initialize(new PipelineBusImpl(), { api_key: "test", output_encoding: "pcm_f32le" }),
+    ).rejects.toThrow(/must be pcm_s16le, pcm_mulaw or pcm_alaw, got pcm_f32le/);
+  });
+
   it("emits usage.recorded with stage tts and characters equal to synthesized text length", async () => {
     const text = "Hello there.";
     const endpointUrl = await createLocalServer((socket) => {
@@ -657,8 +694,6 @@ describe("CartesiaTTSPlugin", () => {
           }));
         }
         if (msg.context_id === "turn-flush" && msg.continue === false) {
-          // Real Cartesia answers a flush request with a flush_done control frame
-          // that carries an empty `data` string before the terminal done frame.
           socket.send(JSON.stringify({
             type: "flush_done",
             context_id: "turn-flush",

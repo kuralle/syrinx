@@ -1,6 +1,6 @@
 import { resolveObjectURL } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAudioWorkletCapture } from "./index.js";
+import { createAudioWorkletCapture, openMicrophone } from "./index.js";
 
 interface Port {
   onmessage: ((event: { data: unknown }) => void) | null;
@@ -117,6 +117,30 @@ function renderTone(node: FakeWorkletNode, frequencyHz: number, sampleRateHz: nu
 function rms(frame: Int16Array): number {
   return Math.sqrt(frame.reduce((total, sample) => total + sample * sample, 0) / frame.length);
 }
+
+describe("openMicrophone", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [undefined, true],
+    ["speech", true],
+    ["music", false],
+  ] as const)("in %s mode sets echo cancellation and noise suppression to %s", async (audioMode, enabled) => {
+    const getUserMedia = vi.fn(async () => stream);
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+
+    expect(await openMicrophone({ audioMode, deviceId: "mic-1" })).toBe(stream);
+    expect(getUserMedia).toHaveBeenCalledWith({
+      audio: expect.objectContaining({
+        deviceId: { exact: "mic-1" },
+        echoCancellation: enabled,
+        noiseSuppression: enabled,
+      }),
+    });
+  });
+});
 
 describe("createAudioWorkletCapture", () => {
   beforeEach(() => {

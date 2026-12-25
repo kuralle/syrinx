@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { createServer, type Server as HttpServer } from "node:http";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
-import { Route, type VoiceAgentSession } from "@kuralle-syrinx/core";
+import { Route, type AudioEncoding, type UserAudioReceivedPacket, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import {
   createG722DecoderState,
   pcm16BytesToSamples,
@@ -38,7 +38,9 @@ import {
   decodeTelnyxInboundPayload,
   defaultTelnyxContextId,
   encodeTelnyxOutboundPayload,
+  negotiateTelnyxInboundPassthrough,
   splitTelnyxEncodedFrames,
+  telnyxWireEncoding,
   validateTelnyxStart,
   wireSampleRateForCodec,
   type TelnyxCodec,
@@ -102,7 +104,7 @@ interface TelnyxMediaMessage {
 interface PendingTelnyxMediaFrame {
   readonly chunk: number;
   readonly timestamp?: string;
-  readonly pcm: Int16Array;
+  readonly audio: Int16Array | Uint8Array;
 }
 
 interface TelnyxConnectionState {
@@ -113,6 +115,7 @@ interface TelnyxConnectionState {
   turnCounter: number;
   inboundCodec: TelnyxCodec;
   inboundSampleRateHz: number;
+  inboundPassthrough: boolean;
   readonly outboundCodec: TelnyxCodec;
   readonly outboundSampleRateHz: number;
   started: boolean;
@@ -177,6 +180,7 @@ export async function createTelnyxMediaStreamServer(
       turnCounter: 0,
       inboundCodec: "PCMU",
       inboundSampleRateHz: 8000,
+      inboundPassthrough: false,
       outboundCodec: bidirectionalCodec,
       outboundSampleRateHz,
       started: false,
@@ -243,8 +247,9 @@ export async function createTelnyxMediaStreamServer(
           carrierLabel: "telnyx",
           getContextId: () => state.contextId,
           isActive: () => !state.stopped && !!state.streamId,
-          encodeFrames: (audio, sourceSampleRateHz, contextId) => {
-            const frames: PacedPlayoutFrame[] = encodeOutboundPayload(audio, sourceSampleRateHz, state, outboundFrameDurationMs)
+          encodeFrames: (audio, sourceSampleRateHz, contextId, encoding) => {
+            const wire = encodeOutboundPayload(audio, sourceSampleRateHz, encoding, state, outboundFrameDurationMs);
+            const frames: PacedPlayoutFrame[] = wire
               .map((frame) => ({
                 contextId,
                 send: () => {
@@ -339,6 +344,12 @@ export async function createTelnyxMediaStreamServer(
         state.contextBase = state.contextId;
         state.inboundCodec = format.codec;
         state.inboundSampleRateHz = format.sampleRateHz;
+        state.inboundPassthrough = negotiateTelnyxInboundPassthrough(
+          session,
+          format.codec,
+          bidirectionalCodec,
+          options.backgroundAudio !== undefined,
+        );
         if (format.codec === "G722") {
           state.g722.decoder = createG722DecoderState();
         }
@@ -353,12 +364,12 @@ export async function createTelnyxMediaStreamServer(
         const payload = message.media?.payload;
         if (!payload) throw new Error("Telnyx media event is missing media.payload");
         const encoded = decodeStrictBase64(payload, "media.payload");
-        const pcm = decodeInboundPayload(encoded, state);
+        const audio = state.inboundPassthrough ? encoded : decodeInboundPayload(encoded, state);
         const chunk = optionalPositiveIntegerString(message.media?.chunk, "Telnyx media.chunk");
         if (chunk === undefined) {
-          emitTelnyxMediaFrame(session, state, { chunk: 0, timestamp: message.media?.timestamp, pcm }, inputSampleRateHz);
+          emitTelnyxMediaFrame(session, state, { chunk: 0, timestamp: message.media?.timestamp, audio }, inputSampleRateHz);
         } else {
-          rememberTelnyxMediaChunk(session, state, { chunk, timestamp: message.media?.timestamp, pcm }, inputSampleRateHz, maxInboundReorderFrames);
+          rememberTelnyxMediaChunk(session, state, { chunk, timestamp: message.media?.timestamp, audio }, inputSampleRateHz, maxInboundReorderFrames);
         }
         return;
       }
@@ -628,15 +639,21 @@ function emitTelnyxMediaFrame(
   frame: PendingTelnyxMediaFrame,
   inputSampleRateHz: number,
 ): void {
-  rememberTelnyxMediaTimestamp(session, state, frame.timestamp, frame.pcm.length, state.inboundSampleRateHz);
-  const resampled = resamplePcm16Streaming(state.streamingResamplers, frame.pcm, state.inboundSampleRateHz, inputSampleRateHz);
+  const { audio } = frame;
+  rememberTelnyxMediaTimestamp(session, state, frame.timestamp, audio.length, state.inboundSampleRateHz);
   session.bus.push(Route.Media, {
     kind: "user.audio_received",
     contextId: state.contextId,
     timestampMs: Date.now(),
-    audio: pcm16SamplesToBytes(resampled),
-    sampleRateHz: inputSampleRateHz,
-  });
+    ...(audio instanceof Uint8Array
+      ? { audio, encoding: telnyxWireEncoding(state.inboundCodec), sampleRateHz: state.inboundSampleRateHz }
+      : {
+          audio: pcm16SamplesToBytes(
+            resamplePcm16Streaming(state.streamingResamplers, audio, state.inboundSampleRateHz, inputSampleRateHz),
+          ),
+          sampleRateHz: inputSampleRateHz,
+        }),
+  } satisfies UserAudioReceivedPacket);
 }
 
 function rememberTelnyxMediaTimestamp(
@@ -679,9 +696,13 @@ function decodeInboundPayload(input: Uint8Array, state: TelnyxConnectionState): 
 function encodeOutboundPayload(
   audio: Uint8Array,
   sourceSampleRateHz: number,
+  encoding: AudioEncoding,
   state: TelnyxConnectionState,
   frameDurationMs: number,
 ): Uint8Array[] {
+  if (encoding !== "pcm_s16le") {
+    return splitTelnyxEncodedFrames(audio, state.outboundCodec, state.outboundSampleRateHz, frameDurationMs);
+  }
   const samples = pcm16BytesToSamples(audio);
   const resampled = resamplePcm16Streaming(state.streamingResamplers, samples, sourceSampleRateHz, state.outboundSampleRateHz);
   const encoded = encodeTelnyxOutboundPayload(resampled, state.outboundCodec, state.g722);

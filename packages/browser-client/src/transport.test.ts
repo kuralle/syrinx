@@ -93,7 +93,7 @@ describe("browser opus negotiation", () => {
   });
 
   it("produces opus frames and decodes them back to PCM16 samples", async () => {
-    const codec = await createBrowserOpusCodec(48000);
+    const codec = await createBrowserOpusCodec();
     const pcm = new Int16Array(960);
     pcm[0] = 1000;
     const wire = codec.encodePcm16Frame(pcm, true)[0]!;
@@ -201,6 +201,88 @@ describe("browser opus negotiation", () => {
 });
 
 describe("browser downlink codec capability", () => {
+  async function negotiated(audioMode?: "speech" | "music", supportedInputCodecs = ["pcm_s16le", "opus"]) {
+    const transport = new FakeTransport();
+    const client = new SyrinxBrowserClient({
+      url: "ws://unused/ws",
+      transport,
+      reconnect: false,
+      keepaliveIntervalMs: false,
+      ...(audioMode ? { audioMode } : {}),
+    });
+    const errors: unknown[] = [];
+    const heard: Array<{ data: ArrayBuffer; mode: string | undefined }> = [];
+    client.on((event) => {
+      if (event.type === "error") errors.push(event.error);
+      if (event.type === "audio") heard.push({ data: event.data, mode: event.metadata?.audioMode });
+    });
+    client.connect();
+    transport.emitMessage(JSON.stringify({
+      type: "ready",
+      audio: {
+        inputSampleRateHz: 16000,
+        outputSampleRateHz: 48000,
+        encoding: "pcm_s16le",
+        supportedInputCodecs,
+        channels: 1,
+      },
+    }));
+    const capability = (): Record<string, unknown> | undefined =>
+      transport.sent
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => JSON.parse(entry) as Record<string, unknown>)
+        .find((entry) => entry["type"] === "codec_capability");
+    await pollUntil(() => capability() !== undefined, 2_000, "codec_capability");
+    const uplink = () =>
+      transport.sent
+        .filter((entry): entry is Uint8Array => entry instanceof Uint8Array)
+        .map((entry) => decodeSyrinxAudioEnvelope(entry).header);
+    return { client, transport, capability, uplink, errors, heard };
+  }
+
+  it.each([
+    ["opus", ["pcm_s16le", "opus"]],
+    ["pcm_s16le", ["pcm_s16le"]],
+  ])("stamps music mode on %s uplink frames and announces it to the server", async (encoding, codecs) => {
+    const { client, capability, uplink } = await negotiated("music", codecs);
+    client.sendAudioPcm(new Uint8Array(1_920), 48_000);
+    await pollUntil(() => uplink().length > 0, 2_000, "uplink audio");
+    expect(uplink()[0]).toMatchObject({ encoding, audioMode: "music" });
+    expect(capability()).toEqual({ type: "codec_capability", downlinkEncoding: encoding, audioMode: "music" });
+    client.close();
+  });
+
+  it("sends speech frames and leaves the mode to the server unless one is chosen", async () => {
+    const { client, capability, uplink } = await negotiated();
+    client.sendAudioPcm(new Uint8Array(1_920), 48_000);
+    await pollUntil(() => uplink().length > 0, 2_000, "uplink audio");
+    expect(uplink()[0]).toMatchObject({ encoding: "opus", audioMode: "speech" });
+    expect(capability()).toEqual({ type: "codec_capability", downlinkEncoding: "opus" });
+    client.close();
+  });
+
+  it("plays an opus downlink announced by an opus tts_chunk", async () => {
+    const { client, transport, errors, heard } = await negotiated();
+    const server = await createBrowserOpusCodec();
+    const [packet] = server.encodePcm16Frame(new Int16Array(960).fill(1_000));
+    transport.emitMessage(JSON.stringify({
+      type: "tts_chunk",
+      sequence: 1,
+      sampleRateHz: 48_000,
+      encoding: "opus",
+      channels: 1,
+      byteLength: packet!.byteLength,
+      durationMs: 20,
+    }));
+    const frame = browserOpus.encodeBrowserOpusEnvelope(packet!, 48_000, { sequence: 1 });
+    transport.emitAudio(frame.slice().buffer);
+    expect(errors).toEqual([]);
+    expect(heard).toMatchObject([{ mode: "speech" }]);
+    expect(heard[0]!.data.byteLength).toBe(1_920);
+    server.close();
+    client.close();
+  });
+
   it("reports pcm downlink when opus load fails", async () => {
     vi.spyOn(browserOpus, "createBrowserOpusCodec").mockRejectedValue(new Error("opus unavailable"));
 

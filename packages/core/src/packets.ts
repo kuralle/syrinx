@@ -82,6 +82,7 @@ export interface AudioFormat {
 export interface UserAudioReceivedPacket extends VoicePacket {
   readonly kind: "user.audio_received";
   readonly audio: Uint8Array;
+  readonly encoding?: AudioEncoding;
   readonly sampleRateHz?: number;
 }
 
@@ -124,6 +125,7 @@ export interface VadSpeechActivityPacket extends VoicePacket, AsyncPacket {
 export interface SpeechToTextAudioPacket extends VoicePacket {
   readonly kind: "stt.audio";
   readonly audio: Uint8Array;
+  readonly encoding?: AudioEncoding;
 }
 
 export interface SttInterimPacket extends VoicePacket {
@@ -330,6 +332,7 @@ export interface TextToSpeechDonePacket extends VoicePacket {
 export interface TextToSpeechAudioPacket extends VoicePacket {
   readonly kind: "tts.audio";
   readonly audio: Uint8Array;
+  readonly encoding?: AudioEncoding;
   readonly sampleRateHz: number;
   readonly provider?: Record<string, unknown>;
 }

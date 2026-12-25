@@ -1,12 +1,4 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Packet Factories
-//
-// Typed constructors for the packets the session orchestrator pushes onto the
-// bus. Each returns a fully-typed packet, so the shape is checked at the factory
-// definition and call sites need no `as` assertion — illegal packet shapes are
-// unrepresentable at construction instead of asserted-valid by a cast (CR-05).
-
+import type { AudioEncoding } from "./media-plane.js";
 import type { WordTiming } from "./interaction-policy.js";
 import { ErrorCategory } from "./packets.js";
 import type {
@@ -78,7 +70,6 @@ export function dtmfReceived(
 
 const DTMF_SEND_CHARS = /^[0-9*#wW]+$/;
 
-/** Validate + build a `dtmf.send` packet. Throws on empty/invalid digit strings. */
 export function dtmfSend(contextId: string, timestampMs: number, digits: string): DtmfSendPacket {
   if (!digits || !DTMF_SEND_CHARS.test(digits)) {
     throw new Error(`Invalid dtmf.send digits: ${JSON.stringify(digits)} (expected [0-9*#wW]+)`);
@@ -86,7 +77,6 @@ export function dtmfSend(contextId: string, timestampMs: number, digits: string)
   return { kind: "dtmf.send", contextId, timestampMs, digits };
 }
 
-/** Build a `call.transfer` packet. */
 export function callTransfer(
   contextId: string,
   timestampMs: number,
@@ -198,8 +188,13 @@ export function vadAudio(contextId: string, timestampMs: number, audio: Uint8Arr
   return { kind: "vad.audio", contextId, timestampMs, audio };
 }
 
-export function sttAudio(contextId: string, timestampMs: number, audio: Uint8Array): SpeechToTextAudioPacket {
-  return { kind: "stt.audio", contextId, timestampMs, audio };
+export function sttAudio(
+  contextId: string,
+  timestampMs: number,
+  audio: Uint8Array,
+  encoding: AudioEncoding = "pcm_s16le",
+): SpeechToTextAudioPacket {
+  return { kind: "stt.audio", contextId, timestampMs, audio, ...(encoding === "pcm_s16le" ? {} : { encoding }) };
 }
 
 export function sttPartial(

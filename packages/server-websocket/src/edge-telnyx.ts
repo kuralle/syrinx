@@ -4,6 +4,7 @@ import {
   type Scheduler,
   type VoiceAgentSession,
   type TextToSpeechAudioPacket,
+  type UserAudioReceivedPacket,
 } from "@kuralle-syrinx/core";
 import {
   pcm16BytesToSamples,
@@ -28,6 +29,9 @@ import {
   decodeTelnyxInboundPayload,
   defaultTelnyxContextId,
   encodeTelnyxOutboundPayload,
+  negotiateTelnyxInboundPassthrough,
+  splitTelnyxEncodedFrames,
+  telnyxWireEncoding,
   validateTelnyxStart,
   wireSampleRateForCodec,
   type TelnyxCodec,
@@ -40,6 +44,7 @@ const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 15_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const KEEP_ALIVE_KEY = "voice.edge.telnyx.keep_alive";
+const WIRE_FRAME_MS = 20;
 
 export interface TelnyxEdgeWebSocketOptions {
   readonly sessionStore: SessionStore;
@@ -101,10 +106,15 @@ export async function runTelnyxEdgeWebSocketConnection(
   let wireSampleRateHz = wireSampleRateForCodec(defaultCodec);
   let g722: TelnyxG722State = createTelnyxG722State(defaultCodec);
   let started = false;
+  let inboundPassthrough = false;
 
   const sendTelnyxJson = (value: unknown): void => {
     if (!socket.isOpen) return;
     socket.send(JSON.stringify(value));
+  };
+
+  const sendMedia = (payload: Uint8Array): void => {
+    sendTelnyxJson({ event: "media", media: { payload: bytesToBase64(payload) } });
   };
 
   const encodeWirePayload = (samplesAtWireRate: Int16Array): Uint8Array =>
@@ -198,9 +208,7 @@ export async function runTelnyxEdgeWebSocketConnection(
         if (!streamId || !started || stopped || closed || !socket.isOpen) return;
         const frame = backgroundAudio.idleFrame(idleFrameMs, wireSampleRateHz);
         if (!frame) return;
-        const samples = pcm16BytesToSamples(frame);
-        const payload = encodeWirePayload(samples);
-        sendTelnyxJson({ event: "media", media: { payload: bytesToBase64(payload) } });
+        sendMedia(encodeWirePayload(pcm16BytesToSamples(frame)));
       }, idleFrameMs);
       disposers.push(() => clearInterval(idleTimer));
     }
@@ -209,15 +217,15 @@ export async function runTelnyxEdgeWebSocketConnection(
       session.bus.on("tts.audio", (pkt) => {
         if (!streamId || !started) return;
         const audio = pkt as TextToSpeechAudioPacket;
+        if (audio.encoding === "mulaw" || audio.encoding === "alaw") {
+          splitTelnyxEncodedFrames(audio.audio, wireCodec, wireSampleRateHz, WIRE_FRAME_MS).forEach(sendMedia);
+          return;
+        }
         const sourceRate = audio.sampleRateHz ?? engineRate;
         const wireAudio = backgroundAudio ? backgroundAudio.mix(audio.audio, sourceRate) : audio.audio;
         const samples = pcm16BytesToSamples(wireAudio);
         const resampled = resamplePcm16Streaming(downlinkResamplers, samples, sourceRate, wireSampleRateHz);
-        const payload = encodeWirePayload(resampled);
-        sendTelnyxJson({
-          event: "media",
-          media: { payload: bytesToBase64(payload) },
-        });
+        sendMedia(encodeWirePayload(resampled));
       }),
       session.bus.on("interrupt.detected", () => {
         if (!streamId || !started) return;
@@ -271,6 +279,12 @@ export async function runTelnyxEdgeWebSocketConnection(
           }
         } catch {
         }
+        inboundPassthrough = negotiateTelnyxInboundPassthrough(
+          session,
+          wireCodec,
+          wireCodec,
+          options.backgroundAudio !== undefined,
+        );
         contextBase = defaultTelnyxContextId({
           ...start,
           stream_id: streamId || start.stream_id,
@@ -284,15 +298,18 @@ export async function runTelnyxEdgeWebSocketConnection(
         const payload = typeof media["payload"] === "string" ? media["payload"] : "";
         if (!payload || !contextId || !started) return;
         const encoded = base64ToBytes(payload);
-        const pcmWire = decodeTelnyxInboundPayload(encoded, wireCodec, g722);
-        const pcmEngine = resamplePcm16Streaming(uplinkResamplers, pcmWire, wireSampleRateHz, engineRate);
+        const toEnginePcm = (): Uint8Array => {
+          const pcmWire = decodeTelnyxInboundPayload(encoded, wireCodec, g722);
+          return pcm16SamplesToBytes(resamplePcm16Streaming(uplinkResamplers, pcmWire, wireSampleRateHz, engineRate));
+        };
         session.bus.push(Route.Media, {
           kind: "user.audio_received",
           contextId,
           timestampMs: Date.now(),
-          audio: pcm16SamplesToBytes(pcmEngine),
-          sampleRateHz: engineRate,
-        });
+          ...(inboundPassthrough
+            ? { audio: encoded, encoding: telnyxWireEncoding(wireCodec), sampleRateHz: wireSampleRateHz }
+            : { audio: toEnginePcm(), sampleRateHz: engineRate }),
+        } satisfies UserAudioReceivedPacket);
         return;
       }
       if (event === "stop") {

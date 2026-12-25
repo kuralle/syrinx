@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -38,7 +36,7 @@ interface LocalServer {
 async function createLocalServer(): Promise<LocalServer> {
   const server = await new Promise<WebSocketServer>((resolve) => {
     let nextServer: WebSocketServer;
-    nextServer = new WebSocketServer({ port: 0 }, () => resolve(nextServer));
+    nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(nextServer));
   });
   servers.push(server);
   const state: LocalServer = { endpointUrl: "", connectionUrls: [], sockets: [] };
@@ -87,7 +85,6 @@ async function startPlugin(
     ...config,
   });
   await waitFor(local.sockets);
-  // Feed one audio packet so the plugin learns the current contextId.
   bus.push(Route.Media, {
     kind: "stt.audio",
     contextId: "turn-1",
@@ -273,7 +270,6 @@ describe("DeepgramFluxSTTPlugin", () => {
   it("emits usage.recorded with stage stt and audioSeconds on EndOfTurn", async () => {
     const local = await createLocalServer();
     const { bus, plugin, started } = await startPlugin(local);
-    // startPlugin already sent 320 bytes @ 16kHz → 320/2/16000 = 0.01 s
 
     const usage: UsageRecordedPacket[] = [];
     bus.on("usage.recorded", (pkt) => {
@@ -309,6 +305,10 @@ describe("DeepgramFluxSTTPlugin", () => {
     const local = await createLocalServer();
     const { bus, plugin, started } = await startPlugin(local, {
       encoding: "mulaw",
+      sample_rate: 8000,
+    });
+    expect(plugin.audioCapabilities).toEqual({
+      supportedInputFormats: [{ encoding: "mulaw", sampleRateHz: 8000, channels: 1 }],
     });
 
     await plugin.close();

@@ -1,17 +1,10 @@
-// SPDX-License-Identifier: MIT
-//
-// ElevenLabs multi-context WebSocket TTS.
-// Wire protocol pinned from:
-//   https://elevenlabs.io/docs/api-reference/text-to-speech/v-1-text-to-speech-voice-id-multi-stream-input
-// Lifecycle (reconnect/keepalive/finish-timeout) lives in tts-core.
-
 import {
   Route,
-  assertAudioFormat,
   assertAudioPayload,
   optionalStringConfig,
   readProviderRetryConfig,
   requireStringConfig,
+  type AudioCapabilities,
   type AudioFormat,
   type PipelineBus,
   type PluginConfig,
@@ -26,11 +19,10 @@ import {
   type WireEvent,
   type WireProtocol,
 } from "@kuralle-syrinx/tts-core";
+import { elevenLabsAudioFormat } from "./audio-format.js";
 import type { SocketData, SocketFactory } from "@kuralle-syrinx/ws";
 
 const KEEP_ALIVE_INTERVAL_MS = 10_000;
-// A premade voice in the default set — accessible to free API accounts. (Library voices like
-// Rachel 21m00Tcm4TlvDq8ikWAM require a paid plan: "cannot use library voices via the API".)
 const DEFAULT_VOICE_ID = "EXAVITQu4vr4xnSDxMaL";
 const DEFAULT_MODEL_ID = "eleven_flash_v2_5";
 const DEFAULT_VOICE_SETTINGS: Record<string, unknown> = { stability: 0.5, similarity_boost: 0.75 };
@@ -42,7 +34,6 @@ interface ElevenLabsWireConfig {
   readonly generationConfig?: Record<string, unknown>;
 }
 
-/** Exported for unit tests that exercise encode/decode without a live socket. */
 export class ElevenLabsWireProtocol implements WireProtocol {
   private readonly charactersByKey = new Map<AttributionKey, number>();
   private readonly initializedKeys = new Set<AttributionKey>();
@@ -57,8 +48,6 @@ export class ElevenLabsWireProtocol implements WireProtocol {
   encodeText(key: AttributionKey, text: string): SocketData[] {
     this.charactersByKey.set(key, (this.charactersByKey.get(key) ?? 0) + text.length);
     const frames: SocketData[] = [];
-    // Multi-stream requires initializing a context (voice_settings) before its first text —
-    // without it ElevenLabs accepts the text but generates NO audio (a final with no audio frames).
     if (!this.initializedKeys.has(key)) {
       this.initializedKeys.add(key);
       const init: Record<string, unknown> = { text: " ", context_id: key, voice_settings: this.cfg.voiceSettings };
@@ -104,10 +93,6 @@ export class ElevenLabsWireProtocol implements WireProtocol {
           const bytes = new Uint8Array(decodeStrictBase64(audioB64, "ElevenLabs TTS provider audio"));
           assertAudioPayload(this.cfg.audioFormat, bytes);
           events.push({ type: "audio", key, pcm: bytes });
-          // Bill on real audio, once per context — NOT on isFinal. EL streams audio with
-          // isFinal:null and may not send a separate isFinal:true final (the socket close is the
-          // real end), and a rejected generation returns an empty final with no audio that must
-          // NOT be billed. Audio-received is the correct "synthesis happened" signal.
           const characters = this.charactersByKey.get(key) ?? 0;
           if (!this.billedKeys.has(key) && characters > 0) {
             this.billedKeys.add(key);
@@ -146,6 +131,8 @@ export class ElevenLabsWireProtocol implements WireProtocol {
 export class ElevenLabsTTSPlugin implements VoicePlugin {
   constructor(private readonly socketFactory?: SocketFactory) {}
 
+  audioCapabilities: AudioCapabilities = {};
+
   private session: StreamingTtsSession | null = null;
 
   async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
@@ -158,19 +145,16 @@ export class ElevenLabsTTSPlugin implements VoicePlugin {
     const baseUrl =
       optionalStringConfig(config, "endpoint_url") ??
       `wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/multi-stream-input`;
-    const audioFormat: AudioFormat = { encoding: "pcm_s16le", sampleRateHz: sampleRate, channels: 1 };
-    assertAudioFormat(audioFormat);
-    // Derive a sensible default from sample_rate, but let the dev override (mp3, ulaw_8000 for
-    // telephony, etc.) — never hard-pin the provider's own format knob.
-    const outputFormat = optionalStringConfig(config, "output_format") ?? pcmOutputFormat(sampleRate);
-    // Optional provider-specific passthrough for the multi-stream context-init frame.
+    const outputFormat = optionalStringConfig(config, "output_format") ?? `pcm_${sampleRate}`;
+    const audioFormat = elevenLabsAudioFormat(outputFormat);
+    this.audioCapabilities = { supportedOutputFormats: [audioFormat] };
     const generationConfig = config["generation_config"] as Record<string, unknown> | undefined;
 
     this.session = await startStreamingTtsSession(bus, {
       protocol: new ElevenLabsWireProtocol({ modelId, audioFormat, voiceSettings, generationConfig }),
       provider: { name: "elevenlabs", model: modelId, region: "global" },
       format: audioFormat,
-      sampleRateHz: sampleRate,
+      sampleRateHz: audioFormat.sampleRateHz,
       url: () => {
         const params = new URLSearchParams({
           model_id: modelId,
@@ -193,23 +177,6 @@ export class ElevenLabsTTSPlugin implements VoicePlugin {
   async close(): Promise<void> {
     await this.session?.dispose();
     this.session = null;
-  }
-}
-
-function pcmOutputFormat(sampleRate: number): string {
-  switch (sampleRate) {
-    case 8000:
-      return "pcm_8000";
-    case 16000:
-      return "pcm_16000";
-    case 22050:
-      return "pcm_22050";
-    case 24000:
-      return "pcm_24000";
-    case 44100:
-      return "pcm_44100";
-    default:
-      return `pcm_${sampleRate}`;
   }
 }
 

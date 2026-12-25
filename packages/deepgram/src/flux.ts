@@ -1,30 +1,8 @@
-// SPDX-License-Identifier: MIT
-//
-// Deepgram Flux — turn-aware conversational STT (v2 listen API).
-//
-// One model produces transcripts AND owns turn detection, replacing the
-// VAD + silence-endpointing stack. Runs on Workers (plain WebSocket), so this
-// is the semantic end-of-turn path for the edge cascade, where local ONNX
-// endpointers (smart-turn) cannot run.
-//
-// TurnInfo state machine → bus mapping (via stt-core SttEvent):
-//   StartOfTurn     → vad.speech_started   (barge-in signal; Flux recommends it)
-//   Update          → stt.interim
-//   EagerEndOfTurn  → eos.interim          (speculative-generation trigger)
-//   TurnResumed     → eos.retracted        (cancel speculative work)
-//   EndOfTurn       → stt.result + eos.turn_complete
-//
-// Eager mode is enabled by setting `eager_eot_threshold` (Deepgram: fires
-// 150–250ms before EndOfTurn at the cost of extra speculative LLM calls). The
-// EndOfTurn transcript exactly matches the preceding EagerEndOfTurn transcript
-// when no TurnResumed intervened, so a speculative result keyed on the eager
-// transcript can be committed as-is.
-
 import {
   Route,
   categorizeSttError,
   isRecoverable,
-  type AudioFormat,
+  type AudioCapabilities,
   type PipelineBus,
   type PluginConfig,
   type SttErrorPacket,
@@ -35,6 +13,7 @@ import {
   readProviderRetryConfig,
   requireStringConfig,
 } from "@kuralle-syrinx/core";
+import { deepgramAudioFormat } from "./audio-format.js";
 import {
   defaultNodeSocketFactory,
   startStreamingSttSession,
@@ -117,8 +96,6 @@ class DeepgramFluxSttWireProtocol implements SttWireProtocol {
         },
       ];
     }
-    // Ack/nack for a mid-stream Configure (dynamic reconfigure). Surface as metrics so the
-    // conversation-state biasing that actuates reconfigure can observe that it took effect.
     if (msg["type"] === "ConfigureSuccess") {
       this.onMetric("stt.flux.configure_success", "1");
       return [];
@@ -172,6 +149,8 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
     },
   };
 
+  audioCapabilities: AudioCapabilities = {};
+
   private bus: PipelineBus | null = null;
   private session: StreamingSttSession | null = null;
   private model = "flux-general-en";
@@ -184,7 +163,6 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
   private languageHints: readonly string[] = [];
   private speechStartedEvents = true;
   private encoding = "linear16";
-  /** Open-ended Flux listen query knobs (profanity_filter, tag, mip_opt_out, …). */
   private queryParams: Record<string, unknown> | undefined;
   private apiKey = "";
   private currentContextId = "";
@@ -221,11 +199,8 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
     this.encoding = optionalStringConfig(config, "encoding") ?? "linear16";
     this.queryParams = readPlainObject(config["query_params"]);
 
-    const audioFormat: AudioFormat = {
-      encoding: "pcm_s16le",
-      sampleRateHz: this.sampleRate,
-      channels: 1,
-    };
+    const audioFormat = deepgramAudioFormat(this.encoding, this.sampleRate);
+    this.audioCapabilities = { supportedInputFormats: [audioFormat] };
 
     this.session = await startStreamingSttSession(bus, {
       protocol: new DeepgramFluxSttWireProtocol(this.speechStartedEvents, (name, value) => {
@@ -266,15 +241,6 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
     });
   }
 
-  /**
-   * Mid-stream reconfigure of keyterms / end-of-turn thresholds via the Flux v2 `Configure`
-   * control message — no socket restart (Deepgram "on-the-fly configuration"). Instance state is
-   * updated too, so a reconnect replays the current config (single source of truth with `url()`).
-   * `keyterms` REPLACES the list (Flux semantics), not merges. The provider acks with
-   * ConfigureSuccess / ConfigureFailure (surfaced as metrics in the wire protocol).
-   * `language` (hard switch) is ignored: Flux's model is language-specific (flux-general-en) —
-   * use `languageHints` to bias.
-   */
   get sttReconfigure(): SttReconfigure {
     return this;
   }

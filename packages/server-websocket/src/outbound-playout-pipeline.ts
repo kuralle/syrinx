@@ -1,6 +1,4 @@
-// SPDX-License-Identifier: MIT
-
-import { Route, type InterruptTtsPacket, type TextToSpeechAudioPacket, type TextToSpeechEndPacket, type VoiceAgentSession } from "@kuralle-syrinx/core";
+import { Route, type AudioEncoding, type InterruptTtsPacket, type TextToSpeechAudioPacket, type TextToSpeechEndPacket, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import { WebSocket } from "ws";
 import type { BackgroundAudioMixer } from "./background-audio.js";
 import { wireBackgroundAudio } from "./background-audio.js";
@@ -14,7 +12,12 @@ export interface TelephonyOutboundCallbacks {
   readonly carrierLabel: string;
   getContextId(): string;
   isActive(): boolean;
-  encodeFrames(audio: Uint8Array, sourceSampleRateHz: number, contextId: string): PacedPlayoutFrame[];
+  encodeFrames(
+    audio: Uint8Array,
+    sourceSampleRateHz: number,
+    contextId: string,
+    encoding: AudioEncoding,
+  ): PacedPlayoutFrame[];
   onInterrupt(contextId: string): void;
   onDrain(contextId: string, playout: PacedPlayoutQueue, progress: PlayoutProgressEmitter): void;
   onStop(reason: "send_buffer"): void;
@@ -26,17 +29,6 @@ export interface TelephonyOutboundHandle {
   drainAndClose(socket: WebSocket, deadlineMs: number): Promise<void>;
 }
 
-/**
- * Per-turn contextId identity for carrier transports.
- *
- * A phone carrier gives one continuous stream per call, but the engine finishes a
- * turn per contextId and its STT/TTS plugins permanently retire a contextId once it
- * completes (finalized/cancelled sets). Reusing one id for the whole call therefore
- * makes the agent go deaf/mute after turn 1. Every carrier adapter mints a fresh
- * per-turn id (`<base>-t<n>`) and rotates it at each turn boundary, emitting a
- * `turn.change` so STT/metrics/dedup see a consistent boundary — matching the browser
- * transport. Turn 1 uses `contextBase`; rotation begins at `-t1`.
- */
 export interface RotatableTurnContext {
   contextId: string;
   contextBase: string;
@@ -72,12 +64,6 @@ export function wireTelephonyOutboundPipeline(args: {
   readonly outboundFrameDurationMs: number;
   readonly maxQueuedOutputAudioMs: number;
   readonly callbacks: TelephonyOutboundCallbacks;
-  /**
-   * Mixes the ambient/thinking bed under every outbound speech chunk (ducked).
-   * Idle comfort-noise frames are not generated on this path yet — the paced
-   * queue's per-encode mark machinery needs a per-carrier background-frame
-   * encoder first (see background-audio-implementation-notes.md).
-   */
   readonly backgroundAudio?: BackgroundAudioMixer;
 }): TelephonyOutboundHandle {
   const { session, socket, disposers, outboundFrameDurationMs, maxQueuedOutputAudioMs, callbacks, backgroundAudio } = args;
@@ -106,7 +92,6 @@ export function wireTelephonyOutboundPipeline(args: {
     outboundFrameDurationMs,
     maxQueuedOutputAudioMs,
     (droppedMs) => {
-      // Non-fatal: the tail that did not fit was dropped; playout continues.
       recordDiscardedPlayout(droppedMs, "overflow");
     },
     (discardedMs) => {
@@ -161,7 +146,12 @@ export function wireTelephonyOutboundPipeline(args: {
       const audio = backgroundAudio
         ? backgroundAudio.mix(audioPacket.audio, sampleRateHz)
         : audioPacket.audio;
-      const frames = callbacks.encodeFrames(audio, sampleRateHz, audioPacket.contextId);
+      const frames = callbacks.encodeFrames(
+        audio,
+        sampleRateHz,
+        audioPacket.contextId,
+        audioPacket.encoding ?? "pcm_s16le",
+      );
       playout.enqueue(frames);
     }),
     session.bus.on("tts.end", (pkt) => {
@@ -205,7 +195,6 @@ export function wireTelephonyOutboundPipeline(args: {
         (deadlineTimer as NodeJS.Timeout).unref?.();
         socket.once("close", onSocketClose);
 
-        // enqueueControl may run synchronously when the queue is idle — register timers first.
         playout.enqueueControl(() => {
           closeWebSocketWithFallback(socket, 1001, "server going away");
           settle();

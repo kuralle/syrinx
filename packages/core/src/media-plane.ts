@@ -41,6 +41,15 @@ class MediaLane {
     };
   }
 
+  processorsAccept(format: AudioFormat): boolean {
+    return this.processors.every(
+      ({ requiredFormat }) =>
+        requiredFormat !== undefined &&
+        requiredFormat.encoding === format.encoding &&
+        requiredFormat.sampleRateHz === format.sampleRateHz,
+    );
+  }
+
   addSink(sink: SyncMediaSink): () => void {
     this.sinks.add(sink);
     return () => {
@@ -127,6 +136,14 @@ export class MediaPlane {
 
   addOutboundProcessor(proc: AudioProcessor): () => void {
     return this.outbound.addProcessor(proc);
+  }
+
+  inboundProcessorsAccept(format: AudioFormat): boolean {
+    return this.inbound.processorsAccept(format);
+  }
+
+  outboundProcessorsAccept(format: AudioFormat): boolean {
+    return this.outbound.processorsAccept(format);
   }
 
   onInbound(sink: SyncMediaSink): () => void {

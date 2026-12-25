@@ -1,3 +1,4 @@
+import type {} from "./webassembly.js";
 export interface KernelResampler {
   readonly sourceSampleRateHz: number;
   readonly targetSampleRateHz: number;

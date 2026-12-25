@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -31,7 +29,7 @@ async function createLocalServer(
 ): Promise<string> {
   const server = await new Promise<WebSocketServer>((resolve) => {
     let nextServer: WebSocketServer;
-    nextServer = new WebSocketServer({ port: 0 }, () => {
+    nextServer = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => {
       resolve(nextServer);
     });
   });
@@ -55,6 +53,38 @@ async function waitFor<T>(items: T[], count = 1, timeoutMs = 1000): Promise<void
 }
 
 describe("ElevenLabsSTTPlugin", () => {
+  it("declares and streams ulaw_8000 caller audio untouched", async () => {
+    const inbound: Array<Record<string, unknown>> = [];
+    const urls: string[] = [];
+    const endpointUrl = await createLocalServer((socket, requestUrl) => {
+      urls.push(requestUrl);
+      socket.on("message", (data) => {
+        inbound.push(JSON.parse(data.toString()) as Record<string, unknown>);
+      });
+    });
+    const bus = new PipelineBusImpl();
+    const started = bus.start();
+    const plugin = new ElevenLabsSTTPlugin();
+    await plugin.initialize(bus, { api_key: "test", endpoint_url: endpointUrl, audio_format: "ulaw_8000" });
+    expect(plugin.audioCapabilities).toEqual({
+      supportedInputFormats: [{ encoding: "mulaw", sampleRateHz: 8000, channels: 1 }],
+    });
+    const audio = Uint8Array.from({ length: 159 }, (_, i) => i);
+    bus.push(Route.Media, { kind: "stt.audio", contextId: "turn-1", timestampMs: Date.now(), audio, encoding: "mulaw" });
+    await waitFor(inbound);
+    expect(urls[0]).toContain("audio_format=ulaw_8000");
+    expect(inbound[0]).toMatchObject({ sample_rate: 8000, audio_base_64: Buffer.from(audio).toString("base64") });
+    await plugin.close();
+    bus.stop();
+    await started;
+  });
+
+  it("refuses A-law, which Scribe does not accept", async () => {
+    await expect(
+      new ElevenLabsSTTPlugin().initialize(new PipelineBusImpl(), { api_key: "test", audio_format: "alaw_8000" }),
+    ).rejects.toThrow(/does not accept A-law/);
+  });
+
   it("maps partial_transcript → stt.interim and committed_transcript → stt.result with usage", async () => {
     const inbound: Array<Record<string, unknown>> = [];
     const endpointUrl = await createLocalServer((socket, requestUrl, apiKeyHeader) => {
@@ -99,7 +129,6 @@ describe("ElevenLabsSTTPlugin", () => {
       sample_rate: 16000,
       model: "scribe_v2_realtime",
     });
-    // 640 bytes pcm_s16le @ 16kHz = 0.02 s
     bus.push(Route.Media, {
       kind: "stt.audio",
       contextId: "turn-1",
@@ -174,7 +203,6 @@ describe("ElevenLabsSTTPlugin", () => {
       model: "scribe_v2_realtime",
       emit_eos_on_final: false,
     });
-    // 320 + 320 = 0.01s + 0.01s
     bus.push(Route.Media, {
       kind: "stt.audio",
       contextId: "turn-multi",

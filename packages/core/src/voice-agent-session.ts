@@ -1,6 +1,7 @@
 import { PipelineBusImpl, Route, type PipelineBus } from "./pipeline-bus.js";
 import { assertAudioPayload } from "./audio-envelope.js";
-import { MediaPlane, type AudioFrameView, type AudioProcessor } from "./media-plane.js";
+import { MediaPlane, type AudioEncoding, type AudioFrameView, type AudioProcessor } from "./media-plane.js";
+import { resolveMediaRoutePlan, sameAudioFormat, type MediaRoutePlan } from "./media-plan.js";
 import { runInitChain, runFinalizeChain, type InitStep } from "./init-chain.js";
 import type { VoicePlugin, PluginConfig, EndpointingOwner } from "./plugin-contract.js";
 import { IdleTimeoutManager, type IdleTimeoutConfig } from "./idle-timeout.js";
@@ -8,6 +9,7 @@ import { ModeSwitcher } from "./mode-switcher.js";
 import { createConversationEventStream, type ConversationEvent } from "./conversation-event.js";
 import { isRecoverable } from "./error-handler.js";
 import type {
+  AudioFormat,
   VoicePacket,
   VoiceErrorPacket,
   UserAudioReceivedPacket,
@@ -64,7 +66,9 @@ import { TtsPlayoutClock } from "./tts-playout-clock.js";
 import { TurnArbiter, isBackchannel } from "./turn-arbiter.js";
 import { InteractionCoordinator } from "./interaction-coordinator.js";
 import { isLifecycleInteractionPolicy, type InteractionPolicy, type WordTiming } from "./interaction-policy.js";
+import { g711ToPcm16Bytes, isG711 } from "./audio/g711.js";
 import { pcm16BytesToSamples, pcm16SamplesToBytes } from "./audio/pcm.js";
+import { closeStreamingResamplers, streamingResampler, type StreamingPcm16Resampler } from "./audio/resample.js";
 import {
   createLoudnessState,
   normalizeLoudness,
@@ -75,7 +79,7 @@ import { RuleBasedInteractionPolicy } from "./policies/rule-based.js";
 import * as make from "./packet-factories.js";
 import { pluginStage, stageOrder, isAudioStage } from "./init-stage-order.js";
 import {
-  estimatePcm16Duration,
+  estimateAudioDurationMs,
   languageFromTranscripts,
   requireTtsAudioSampleRate,
   VoiceSessionWatchdogs,
@@ -107,6 +111,7 @@ export interface VoiceAgentSessionConfig {
   outboundLoudness?: LoudnessConfig;
   inboundProcessors?: readonly AudioProcessor[];
   outboundProcessors?: readonly AudioProcessor[];
+  mediaPassthrough?: boolean;
   inputCadenceTimeoutMs?: number;
   errorFallbackText?: string;
   delayCueAfterMs?: number;
@@ -224,11 +229,18 @@ interface TurnTiming {
 interface MediaAdmission {
   audio: Uint8Array | null;
   sampleRateHz: number;
+  encoding: AudioEncoding;
 }
 
 const DEFAULT_INBOUND_SAMPLE_RATE_HZ = 16_000;
 
 const FALLBACK_CONTEXT_SUFFIX = ":error-fallback";
+const SESSION_VAD_AUDIO_SUBSCRIBERS = 1;
+
+function compandedOnly(formats: readonly AudioFormat[] = []): AudioFormat | null {
+  if (formats.some((format) => format.encoding === "pcm_s16le")) return null;
+  return formats.find((format) => isG711(format.encoding)) ?? null;
+}
 
 function lazyPcm16Samples(bytes: Uint8Array): () => Int16Array {
   let samples: Int16Array | undefined;
@@ -240,10 +252,10 @@ function admittedPacket<T extends UserAudioReceivedPacket | TextToSpeechAudioPac
   admission: MediaAdmission,
   pushedSampleRateHz: number,
 ): T | null {
-  const { audio, sampleRateHz } = admission;
+  const { audio, sampleRateHz, encoding } = admission;
   if (audio === null) return null;
   if (audio === pkt.audio && sampleRateHz === pushedSampleRateHz) return pkt;
-  return { ...pkt, audio, sampleRateHz };
+  return { ...pkt, audio, sampleRateHz, encoding };
 }
 
 function toolCueTimerKey(contextId: string, toolId: string): string {
@@ -286,6 +298,7 @@ export class VoiceAgentSession {
   private modeSwitcher: ModeSwitcher;
   private debugPush: (event: ConversationEvent) => void;
   private readonly hasMediaConsumer: (kind: string) => boolean;
+  private readonly subscriberCount: (kind: string) => number;
   private eventListeners = new Map<string, Set<EventHandler<unknown>>>();
   private currentTurnId = "";
   private busStartPromise: Promise<void> | null = null;
@@ -308,6 +321,10 @@ export class VoiceAgentSession {
   private readonly vaqiMissedResponseMs: number;
   private readonly ttsStallMs: number;
   private readonly policyObservesAudio: boolean;
+  private readonly sttResamplers = new Map<string, StreamingPcm16Resampler>();
+  private compandedSttFormat: AudioFormat | null = null;
+  private pluginReadsTtsAudio = false;
+  private mediaRoute: MediaRoutePlan | null = null;
   private inboundAdmission: MediaAdmission | null = null;
   private outboundAdmission: MediaAdmission | null = null;
   private readonly admittedPackets = new WeakSet<VoicePacket>();
@@ -423,6 +440,7 @@ export class VoiceAgentSession {
       },
     });
     this.bus = bus;
+    this.subscriberCount = (kind) => bus.subscriberCount(kind);
     this.hasMediaConsumer = (kind) =>
       bus.hasSubscribers(kind) || bus.allPackets.locked || this.debugEvents.locked;
 
@@ -552,6 +570,7 @@ export class VoiceAgentSession {
 
     this.wireBusHandlers();
     this.interaction.initialize();
+    const ttsAudioSubscribers = this.subscriberCount("tts.audio");
 
     this.busStartPromise = this.bus.start();
 
@@ -564,7 +583,40 @@ export class VoiceAgentSession {
       throw err;
     }
 
+    this.pluginReadsTtsAudio = this.subscriberCount("tts.audio") > ttsAudioSubscribers;
+    this.compandedSttFormat = compandedOnly(this.plugins.get("stt")?.audioCapabilities?.supportedInputFormats);
+
     this._state = SessionState.Ready;
+  }
+
+  negotiateMediaRoute(transport: {
+    readonly input: AudioFormat;
+    readonly output: AudioFormat;
+    readonly mixesOutbound?: boolean;
+  }): MediaRoutePlan {
+    const disabled = this.config.mediaPassthrough === false || this.policyObservesAudio;
+    const reads = (kind: string): boolean => this.subscriberCount(kind) > 0 || this.bus.allPackets.locked;
+    this.mediaRoute = resolveMediaRoutePlan({
+      transportInput: transport.input,
+      transportOutput: transport.output,
+      sttCapabilities: this.plugins.get("stt")?.audioCapabilities,
+      ttsCapabilities: this.plugins.get("tts")?.audioCapabilities,
+      hasLocalPcm16InboundConsumer:
+        disabled ||
+        this.config.primarySpeakerBargeInEnabled === true ||
+        !this.media.inboundProcessorsAccept(transport.input) ||
+        this.subscriberCount("vad.audio") > SESSION_VAD_AUDIO_SUBSCRIBERS ||
+        reads("eos.audio") ||
+        reads("user.audio_received") ||
+        reads("record.user_audio"),
+      hasLocalPcm16OutboundConsumer:
+        disabled ||
+        transport.mixesOutbound === true ||
+        !this.media.outboundProcessorsAccept(transport.output) ||
+        this.pluginReadsTtsAudio ||
+        reads("record.assistant_audio"),
+    });
+    return this.mediaRoute;
   }
 
   async prewarm(): Promise<void> {
@@ -735,10 +787,11 @@ export class VoiceAgentSession {
 
   private admitUserAudio(pkt: UserAudioReceivedPacket): UserAudioReceivedPacket | null {
     const sampleRateHz = pkt.sampleRateHz ?? DEFAULT_INBOUND_SAMPLE_RATE_HZ;
-    const admission: MediaAdmission = { audio: null, sampleRateHz };
+    const encoding = pkt.encoding ?? "pcm_s16le";
+    const admission: MediaAdmission = { audio: null, sampleRateHz, encoding };
     this.inboundAdmission = admission;
     try {
-      this.media.pushInbound(pkt.audio, sampleRateHz, pkt.contextId, pkt.timestampMs);
+      this.media.pushInbound(pkt.audio, sampleRateHz, pkt.contextId, pkt.timestampMs, encoding);
     } finally {
       this.inboundAdmission = null;
     }
@@ -747,10 +800,14 @@ export class VoiceAgentSession {
 
   private admitTtsAudio(pkt: TextToSpeechAudioPacket): TextToSpeechAudioPacket | null {
     const sampleRateHz = requireTtsAudioSampleRate(pkt.sampleRateHz);
-    const admission: MediaAdmission = { audio: null, sampleRateHz };
+    const spoken = pkt.encoding ?? "pcm_s16le";
+    const keeps = !isG711(spoken) || this.passesOutbound(spoken, sampleRateHz);
+    const encoding = keeps ? spoken : "pcm_s16le";
+    const admission: MediaAdmission = { audio: null, sampleRateHz, encoding };
     this.outboundAdmission = admission;
     try {
-      this.media.pushOutbound(pkt.audio, sampleRateHz, pkt.contextId, pkt.timestampMs);
+      const audio = keeps ? pkt.audio : g711ToPcm16Bytes(pkt.audio, spoken);
+      this.media.pushOutbound(audio, sampleRateHz, pkt.contextId, pkt.timestampMs, encoding);
     } finally {
       this.outboundAdmission = null;
     }
@@ -760,13 +817,14 @@ export class VoiceAgentSession {
   private handleInboundFrame(frame: Readonly<AudioFrameView>): void {
     const admission = this.inboundAdmission;
     this.inboundAdmission = null;
-    if (frame.encoding !== "pcm_s16le") {
+    if (frame.encoding !== "pcm_s16le" && !this.passesInbound(frame.encoding, frame.sampleRateHz)) {
       throw new Error(`Session input audio must be pcm_s16le, got ${frame.encoding}`);
     }
     this.handleUserAudio(frame);
     if (admission) {
       admission.audio = frame.bytes;
       admission.sampleRateHz = frame.sampleRateHz;
+      admission.encoding = frame.encoding;
       return;
     }
     if (!this.hasMediaConsumer("user.audio_received")) return;
@@ -776,19 +834,39 @@ export class VoiceAgentSession {
       timestampMs: frame.timestampMs,
       audio: frame.bytes,
       sampleRateHz: frame.sampleRateHz,
+      encoding: frame.encoding,
     } satisfies UserAudioReceivedPacket);
+  }
+
+  private passesInbound(encoding: AudioEncoding, sampleRateHz: number): boolean {
+    const route = this.mediaRoute;
+    return (
+      route !== null &&
+      route.inboundPassthrough &&
+      sameAudioFormat(route.inboundFormat, { encoding, sampleRateHz, channels: 1 })
+    );
+  }
+
+  private passesOutbound(encoding: AudioEncoding, sampleRateHz: number): boolean {
+    const route = this.mediaRoute;
+    return (
+      route !== null &&
+      route.outboundPassthrough &&
+      sameAudioFormat(route.outboundFormat, { encoding, sampleRateHz, channels: 1 })
+    );
   }
 
   private handleOutboundFrame(frame: Readonly<AudioFrameView>): void {
     const admission = this.outboundAdmission;
     this.outboundAdmission = null;
-    if (frame.encoding !== "pcm_s16le") {
+    if (frame.encoding !== "pcm_s16le" && !this.passesOutbound(frame.encoding, frame.sampleRateHz)) {
       throw new Error(`Session assistant audio must be pcm_s16le, got ${frame.encoding}`);
     }
     this.handleTtsAudio(frame);
     if (admission) {
       admission.audio = frame.bytes;
       admission.sampleRateHz = frame.sampleRateHz;
+      admission.encoding = frame.encoding;
       return;
     }
     if (!this.hasMediaConsumer("tts.audio")) return;
@@ -798,6 +876,7 @@ export class VoiceAgentSession {
       timestampMs: frame.timestampMs,
       audio: frame.bytes,
       sampleRateHz: frame.sampleRateHz,
+      encoding: frame.encoding,
     } satisfies TextToSpeechAudioPacket);
   }
 
@@ -819,6 +898,7 @@ export class VoiceAgentSession {
   }
 
   private closeMediaPlane(): void {
+    closeStreamingResamplers(this.sttResamplers);
     try {
       this.media.close();
     } catch (err) {
@@ -904,20 +984,8 @@ export class VoiceAgentSession {
   }
 
   private handleUserAudio(frame: Readonly<AudioFrameView>): void {
-    if (this.shouldEnrollPrimarySpeaker(frame.contextId)) {
-      this.primarySpeakerGate.enrollUserTurnChunk(frame.bytes);
-    }
-    if (this.hasMediaConsumer("record.user_audio")) {
-      this.bus.push(Route.Media, make.recordUserAudio(frame.contextId, frame.timestampMs, frame.bytes));
-    }
-    this.bus.push(
-      Route.Media,
-      make.vadAudio(frame.contextId, frame.timestampMs, frame.bytes),
-      make.sttAudio(frame.contextId, frame.timestampMs, frame.bytes),
-    );
-    if (this.endpointingOwner !== "provider_stt" && this.hasMediaConsumer("eos.audio")) {
-      this.bus.push(Route.Media, make.eosAudio(frame.contextId, frame.timestampMs, frame.bytes));
-    }
+    if (frame.encoding === "pcm_s16le") this.shareUserPcm16(frame);
+    else this.bus.push(Route.Media, make.sttAudio(frame.contextId, frame.timestampMs, frame.bytes, frame.encoding));
 
     if (this.debugEvents.locked) {
       this.debugPush({
@@ -928,9 +996,35 @@ export class VoiceAgentSession {
       });
     }
 
-    this.observeAudioFrame(frame);
-
     this.watchdogs.scheduleInputCadenceWatchdog(frame.contextId);
+  }
+
+  private shareUserPcm16(frame: Readonly<AudioFrameView>): void {
+    if (this.shouldEnrollPrimarySpeaker(frame.contextId)) {
+      this.primarySpeakerGate.enrollUserTurnChunk(frame.bytes);
+    }
+    if (this.hasMediaConsumer("record.user_audio")) {
+      this.bus.push(Route.Media, make.recordUserAudio(frame.contextId, frame.timestampMs, frame.bytes));
+    }
+    this.bus.push(
+      Route.Media,
+      make.vadAudio(frame.contextId, frame.timestampMs, frame.bytes),
+      this.sttAudioFrom(frame),
+    );
+    if (this.endpointingOwner !== "provider_stt" && this.hasMediaConsumer("eos.audio")) {
+      this.bus.push(Route.Media, make.eosAudio(frame.contextId, frame.timestampMs, frame.bytes));
+    }
+
+    this.observeAudioFrame(frame);
+  }
+
+  private sttAudioFrom(frame: Readonly<AudioFrameView>): SpeechToTextAudioPacket {
+    const { contextId, timestampMs, bytes, sampleRateHz } = frame;
+    const target = this.compandedSttFormat;
+    if (!target) return make.sttAudio(contextId, timestampMs, bytes);
+    const resampler = streamingResampler(this.sttResamplers, sampleRateHz, target.sampleRateHz);
+    const audio = target.encoding === "mulaw" ? resampler.toMuLaw(bytes) : resampler.toALaw(bytes);
+    return make.sttAudio(contextId, timestampMs, audio, target.encoding);
   }
 
   private observeAudioFrame(frame: Readonly<AudioFrameView>): void {
@@ -1756,10 +1850,10 @@ export class VoiceAgentSession {
     }
 
     const { bytes: audio, sampleRateHz } = frame;
-    this.primarySpeakerGate.observeAssistantPlayout(audio);
+    this.primarySpeakerGate.observeAssistantPlayout(audio, frame.encoding);
     this.watchdogs.armTtsStallTimer(frame.contextId);
 
-    const audioDurationMs = estimatePcm16Duration(audio, sampleRateHz);
+    const audioDurationMs = estimateAudioDurationMs(audio, sampleRateHz, frame.encoding);
     const now = Date.now();
     this.ttsPlayout.noteAudio(frame.contextId, audioDurationMs, now);
     this.observeAssistantAudio(frame);
@@ -1779,7 +1873,7 @@ export class VoiceAgentSession {
       });
     }
 
-    if (this.hasMediaConsumer("record.assistant_audio")) {
+    if (frame.encoding === "pcm_s16le" && this.hasMediaConsumer("record.assistant_audio")) {
       this.bus.push(Route.Media, make.recordAssistantAudio(frame.contextId, Date.now(), audio, sampleRateHz));
     }
   }

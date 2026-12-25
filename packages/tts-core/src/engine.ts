@@ -1,16 +1,7 @@
-// SPDX-License-Identifier: MIT
-//
-// The streaming-TTS deep module. Owns the entire lifecycle that the cartesia/grok/epsilon
-// plugins each used to duplicate: per-key PCM16 carry, active/cancelled/pending-end
-// bookkeeping keyed on the provider's opaque attribution key, finish-timeout, error
-// categorization, packet emission, and connection-loss failure. Socket-free: depends only
-// on the injected ports (`WireProtocol`, `Transport`, `PacketSink`, `TimerPort`), so the
-// tricky behavior (odd-byte carry, multiplex refcount, cancel races, finish-timeout) is
-// unit-testable without a real WebSocket.
-
 import {
   Route,
   assertAudioPayload,
+  audioBytesPerSample,
   categorizeTtsError,
   isRecoverable,
   type AudioFormat,
@@ -23,8 +14,6 @@ import type { SocketData } from "@kuralle-syrinx/ws";
 import type { AttributionKey, PacketSink, TimerHandle, TimerPort, Transport, WireEvent, WireProtocol } from "./types.js";
 
 const EMPTY = new Uint8Array(0);
-// Cancelled-context guard is per-turn (telephony rotates contextIds), so it must
-// stay bounded to a recent-turns window instead of growing for the whole call.
 const MAX_CANCELLED_CONTEXTS = 256;
 
 function boundedAdd(set: Set<string>, value: string, cap: number): void {
@@ -50,9 +39,7 @@ export interface TtsEngineDeps {
   readonly format: AudioFormat;
   readonly sampleRateHz: number;
   readonly provider: { readonly name: string; readonly model: string; readonly region?: string };
-  /** 0 disables the finish-timeout fallback. */
   readonly finishTimeoutMs: number;
-  /** Namespace for engine-emitted metrics, e.g. "tts.epsilon". */
   readonly metricPrefix: string;
   readonly timer?: TimerPort;
   readonly now?: () => number;
@@ -179,30 +166,24 @@ class TtsEngineImpl implements TtsEngine {
         this.deps.transport.send(frame);
       }
     } catch {
-      // Best-effort session shutdown.
     }
     await this.deps.transport.close();
   }
-
-  // ── inbound handling ──────────────────────────────────────────────────────
 
   private handleAudio(key: AttributionKey, pcm: Uint8Array): void {
     const contextId = this.keyToContext.get(key);
     if (contextId === undefined || this.cancelledContexts.has(contextId)) return;
     if (pcm.byteLength === 0) return;
 
-    // After flush, finish-timeout is an inactivity watchdog: keep it armed only
-    // while the provider is silent. Active audio must reschedule so long turns
-    // (e.g. half-cascade dumping full text then tts.done early) are not cut mid-stream.
     if (this.pendingEnd.has(contextId) && this.deps.finishTimeoutMs > 0) {
       this.scheduleFinishTimeout(contextId);
     }
 
     const prev = this.carry.get(key) ?? EMPTY;
     const buf = prev.byteLength === 0 ? pcm : concatBytes(prev, pcm);
-    const evenLen = buf.byteLength - (buf.byteLength % 2);
-    if (evenLen > 0) {
-      const audio = buf.subarray(0, evenLen);
+    const wholeLen = buf.byteLength - (buf.byteLength % audioBytesPerSample(this.deps.format.encoding));
+    if (wholeLen > 0) {
+      const audio = buf.subarray(0, wholeLen);
       try {
         assertAudioPayload(this.deps.format, audio);
       } catch (err) {
@@ -214,6 +195,7 @@ class TtsEngineImpl implements TtsEngine {
         contextId,
         timestampMs: this.now(),
         audio,
+        encoding: this.deps.format.encoding,
         sampleRateHz: this.deps.sampleRateHz,
         provider: {
           name: this.deps.provider.name,
@@ -224,11 +206,9 @@ class TtsEngineImpl implements TtsEngine {
       };
       this.deps.sink.push(Route.Media, packet);
     }
-    this.carry.set(key, evenLen < buf.byteLength ? buf.subarray(evenLen) : EMPTY);
+    this.carry.set(key, wholeLen < buf.byteLength ? buf.subarray(wholeLen) : EMPTY);
   }
 
-  // One attribution unit finished. The context ends only when all its units are done AND
-  // `tts.done` has been seen (the refcount/multiplex model, e.g. epsilon).
   private handleUtteranceEnd(key: AttributionKey): void {
     const contextId = this.keyToContext.get(key);
     this.untrack(key);
@@ -240,8 +220,6 @@ class TtsEngineImpl implements TtsEngine {
     this.tryEmitEnd(contextId);
   }
 
-  // The provider declared the whole context complete — end now, regardless of `tts.done`
-  // (the single-stream model: cartesia `done:true`, grok `audio.done`).
   private handleContextEnd(key: AttributionKey): void {
     const contextId = this.keyToContext.get(key);
     this.untrack(key);
@@ -268,25 +246,19 @@ class TtsEngineImpl implements TtsEngine {
     }
     this.emitError(contextId ?? "", error);
     if (contextId === undefined) return;
-    // A terminal error (provider coupled it with `done`) ends the context now, using the
-    // contextId captured above before untrack; otherwise end only if the refcount allows.
     if (endsContext) this.endContextNow(contextId);
     else this.tryEmitEnd(contextId);
   }
 
-  /** Once a cancelled context fully drains, drop the cancelled flag so the id can be reused. */
   private clearCancelledIfDrained(contextId: string): void {
     if (!this.hasActiveKeys(contextId)) this.cancelledContexts.delete(contextId);
   }
 
-  /** Emit `tts.end` for a context immediately and clear its pending/timeout state. */
   private endContextNow(contextId: string): void {
     this.pendingEnd.delete(contextId);
     this.clearFinishTimeout(contextId);
     this.emitEnd(contextId);
   }
-
-  // ── bookkeeping ───────────────────────────────────────────────────────────
 
   private track(key: AttributionKey, contextId: string): void {
     this.keyToContext.set(key, contextId);
@@ -342,8 +314,6 @@ class TtsEngineImpl implements TtsEngine {
     let emitted = 0;
     for (const contextId of contexts) {
       this.clearFinishTimeout(contextId);
-      // Don't surface an error for a context the caller deliberately cancelled (e.g. a
-      // barge-in) when the socket drops before the provider acks the cancel.
       if (this.cancelledContexts.has(contextId)) continue;
       this.emitError(contextId, error);
       emitted += 1;
@@ -351,8 +321,6 @@ class TtsEngineImpl implements TtsEngine {
     this.cancelledContexts.clear();
     if (emitted === 0 && contexts.size === 0) this.emitError("", error);
   }
-
-  // ── timers ────────────────────────────────────────────────────────────────
 
   private scheduleFinishTimeout(contextId: string): void {
     this.clearFinishTimeout(contextId);
@@ -374,8 +342,6 @@ class TtsEngineImpl implements TtsEngine {
     this.timer.clear(handle);
     this.finishTimers.delete(contextId);
   }
-
-  // ── emission ──────────────────────────────────────────────────────────────
 
   private async trySend(frame: SocketData, contextId: string): Promise<boolean> {
     try {

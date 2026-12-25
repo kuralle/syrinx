@@ -1,9 +1,4 @@
-// SPDX-License-Identifier: MIT
-//
-// Workers-safe Telnyx codec helpers (TypedArray only — no Node Buffer / process /
-// node: imports). Shared by the Node host (`telnyx.ts`) and the Workers edge
-// runner (`edge-telnyx.ts`). Live trunk negotiation remains carrier-gated.
-
+import type { AudioFormat, VoiceAgentSession } from "@kuralle-syrinx/core";
 import {
   bigEndianPcm16BytesToSamples,
   createG722DecoderState,
@@ -19,7 +14,6 @@ import {
   type G722EncoderState,
 } from "@kuralle-syrinx/core/audio";
 
-/** Telnyx stream codecs. PCMA/G722 unit-tested; live trunk negotiation unverified. */
 export type TelnyxCodec = "PCMU" | "L16" | "PCMA" | "G722";
 
 export interface TelnyxStartMediaFormat {
@@ -35,7 +29,6 @@ export interface TelnyxStartPayload {
   readonly media_format?: TelnyxStartMediaFormat;
 }
 
-/** Stateful G.722 pair for a stream. Other codecs leave both null. */
 export interface TelnyxG722State {
   decoder: G722DecoderState | null;
   encoder: G722EncoderState | null;
@@ -45,8 +38,31 @@ export function wireSampleRateForCodec(codec: TelnyxCodec): number {
   return codec === "L16" || codec === "G722" ? 16_000 : 8_000;
 }
 
-/** Alias kept for callers that used the Node-side name. */
 export const outboundSampleRateForCodec = wireSampleRateForCodec;
+
+const WIRE_ENCODINGS = { PCMU: "mulaw", PCMA: "alaw", G722: "g722", L16: "pcm_s16le" } as const;
+
+function wireFormat(codec: TelnyxCodec): AudioFormat {
+  return { encoding: WIRE_ENCODINGS[codec], sampleRateHz: wireSampleRateForCodec(codec), channels: 1 };
+}
+
+export function negotiateTelnyxInboundPassthrough(
+  session: VoiceAgentSession,
+  inboundCodec: TelnyxCodec,
+  outboundCodec: TelnyxCodec,
+  mixesOutbound: boolean,
+): boolean {
+  const plan = session.negotiateMediaRoute({
+    input: wireFormat(inboundCodec),
+    output: wireFormat(outboundCodec),
+    mixesOutbound,
+  });
+  return plan.inboundPassthrough && inboundCodec !== "L16";
+}
+
+export function telnyxWireEncoding(codec: TelnyxCodec): AudioFormat["encoding"] {
+  return WIRE_ENCODINGS[codec];
+}
 
 export function createTelnyxG722State(codec: TelnyxCodec): TelnyxG722State {
   if (codec !== "G722") return { decoder: null, encoder: null };
@@ -78,10 +94,6 @@ export function validateTelnyxStart(
   return { codec: encoding as TelnyxCodec, sampleRateHz };
 }
 
-/**
- * Decode a Telnyx media payload (RTP bytes, already base64-decoded) to PCM16 at
- * the wire sample rate. G.722 keeps 16 kHz — do not downsample before STT.
- */
 export function decodeTelnyxInboundPayload(
   input: Uint8Array,
   codec: TelnyxCodec,
@@ -101,7 +113,6 @@ export function decodeTelnyxInboundPayload(
   }
 }
 
-/** Encode PCM16 samples already at the wire sample rate into a Telnyx media payload. */
 export function encodeTelnyxOutboundPayload(
   samples: Int16Array,
   codec: TelnyxCodec,
@@ -121,10 +132,6 @@ export function encodeTelnyxOutboundPayload(
   }
 }
 
-/**
- * Split an encoded payload into fixed-duration wire frames (Node paced playout).
- * G.722: 1 byte per 2 samples @ 16 kHz; L16: 2 bytes/sample; PCMU/PCMA: 1 byte/sample.
- */
 export function splitTelnyxEncodedFrames(
   encoded: Uint8Array,
   codec: TelnyxCodec,

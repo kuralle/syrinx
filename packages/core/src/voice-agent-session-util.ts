@@ -1,14 +1,15 @@
+import type { AudioEncoding } from "./media-plane.js";
 import { Route, type PipelineBus } from "./pipeline-bus.js";
 import type { SttResultPacket } from "./packets.js";
 import { ErrorCategory, SessionState } from "./packets.js";
 import type { VoicePlugin } from "./plugin-contract.js";
 import { DeadlineTimer, TimerScheduler, type Scheduler } from "./scheduler.js";
 import { TtsPlayoutClock } from "./tts-playout-clock.js";
+import { audioBytesPerSample } from "./audio-envelope.js";
 import * as make from "./packet-factories.js";
 
-export function estimatePcm16Duration(audio: Uint8Array, sampleRate: number): number {
-  const samples = audio.length / 2;
-  return (samples / sampleRate) * 1000;
+export function estimateAudioDurationMs(audio: Uint8Array, sampleRate: number, encoding: AudioEncoding): number {
+  return (audio.length / audioBytesPerSample(encoding) / sampleRate) * 1000;
 }
 
 export function requireTtsAudioSampleRate(value: unknown): number {

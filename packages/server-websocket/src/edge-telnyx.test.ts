@@ -1,11 +1,9 @@
-// SPDX-License-Identifier: MIT
-
 import { describe, expect, it } from "vitest";
 import {
-  PipelineBusImpl,
   Route,
+  SessionState,
+  VoiceAgentSession,
   type UserAudioReceivedPacket,
-  type VoiceAgentSession,
 } from "@kuralle-syrinx/core";
 import {
   decodeALawToPcm16,
@@ -63,24 +61,12 @@ class FakeSocket implements ManagedSocket {
   }
 }
 
-function fakeSession(received: UserAudioReceivedPacket[] = []): VoiceAgentSession {
-  const bus = new PipelineBusImpl();
-  bus.on("user.audio_received", (pkt) => {
+function engineSession(received: UserAudioReceivedPacket[] = []): VoiceAgentSession {
+  const session = new VoiceAgentSession({ plugins: {} });
+  session.bus.on("user.audio_received", (pkt) => {
     received.push(pkt as UserAudioReceivedPacket);
   });
-  return {
-    bus,
-    async start() {
-      void bus.start();
-    },
-    async close() {
-      bus.stop();
-    },
-    on() {},
-    off() {},
-    requestClientInterrupt() {},
-    noteSessionStart() {},
-  } as unknown as VoiceAgentSession;
+  return session;
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -93,7 +79,7 @@ async function startConnection(
   startOverrides: Record<string, unknown> = {},
 ) {
   const socket = new FakeSocket();
-  const session = fakeSession(received);
+  const session = engineSession(received);
   await runTelnyxEdgeWebSocketConnection(
     socket,
     new Request("https://edge.test/telnyx?sessionId=tx1"),
@@ -243,17 +229,8 @@ describe("Telnyx edge ingress", () => {
   });
 
   it("actually closes the session on hangup (no provider-socket leak)", async () => {
-    // Regression for the R1 leak: cleanup released without decrementing
-    // connectionCount, so release early-returned and session.close() never ran.
     const socket = new FakeSocket();
-    let closed = false;
-    const bus = new PipelineBusImpl();
-    const session = {
-      bus,
-      async start() { void bus.start(); },
-      async close() { closed = true; bus.stop(); },
-      on() {}, off() {}, requestClientInterrupt() {}, noteSessionStart() {},
-    } as unknown as VoiceAgentSession;
+    const session = engineSession();
 
     await runTelnyxEdgeWebSocketConnection(
       socket,
@@ -272,7 +249,7 @@ describe("Telnyx edge ingress", () => {
     socket.emit(JSON.stringify({ event: "stop", stream_id: "s9" }));
     await new Promise((r) => setTimeout(r, 10));
 
-    expect(closed).toBe(true);
+    expect(session.state).toBe(SessionState.Closed);
   });
 
   it("rotates the uplink contextId after each completed turn", async () => {
@@ -300,7 +277,7 @@ describe("Telnyx edge ingress", () => {
   it("buffers start/media that arrive before the session lease resolves", async () => {
     const received: UserAudioReceivedPacket[] = [];
     const socket = new FakeSocket();
-    const session = fakeSession(received);
+    const session = engineSession(received);
     const run = runTelnyxEdgeWebSocketConnection(
       socket,
       new Request("https://edge.test/telnyx?sessionId=tx-early"),

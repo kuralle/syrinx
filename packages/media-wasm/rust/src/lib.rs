@@ -22,7 +22,9 @@ const MAX_BANKS: usize = 16;
 const COEF_CAPACITY: usize = 32_768;
 const MAX_PHASES: usize = 64;
 
-const DECIM_TAPS: usize = 32;
+const DECIM_TAPS: usize = 48;
+const DECIM_BETA: f64 = 5.8;
+const DECIM_CUTOFF: f64 = 0.506;
 const HALF_TAPS: usize = 16;
 const BETA: f64 = 5.65;
 const PI: f64 = core::f64::consts::PI;
@@ -182,17 +184,17 @@ fn ideal_lowpass(x: f64, cutoff: f64) -> f64 {
     }
 }
 
-fn kaiser(u: f64) -> f64 {
+fn kaiser(u: f64, beta: f64) -> f64 {
     let rad = 1.0 - u * u;
-    bessel_i0(BETA * square_root(if rad > 0.0 { rad } else { 0.0 })) / bessel_i0(BETA)
+    bessel_i0(beta * square_root(if rad > 0.0 { rad } else { 0.0 })) / bessel_i0(beta)
 }
 
-unsafe fn design_row(dst: *mut f32, taps: usize, center: f64, half_width: f64, cutoff: f64) {
+unsafe fn design_row(dst: *mut f32, taps: usize, center: f64, half_width: f64, cutoff: f64, beta: f64) {
     let mut row = [0.0f64; MAX_TAPS];
     let mut sum = 0.0;
     for k in 0..taps {
         let x = k as f64 - center;
-        let h = ideal_lowpass(x, cutoff) * kaiser(x / half_width);
+        let h = ideal_lowpass(x, cutoff) * kaiser(x / half_width, beta);
         row[k] = h;
         sum += h;
     }
@@ -203,14 +205,14 @@ unsafe fn design_row(dst: *mut f32, taps: usize, center: f64, half_width: f64, c
 
 unsafe fn design_bank(dst: *mut f32, plan: &Plan) {
     match plan.kind {
-        DECIM => design_row(dst, DECIM_TAPS, 15.5, 15.5, plan.cutoff),
-        HALF => design_row(dst, HALF_TAPS, 7.5, 7.5, plan.cutoff),
+        DECIM => design_row(dst, DECIM_TAPS, 23.5, 23.5, plan.cutoff, DECIM_BETA),
+        HALF => design_row(dst, HALF_TAPS, 7.5, 7.5, plan.cutoff, BETA),
         _ => {
             let taps = plan.taps;
             for p in 0..plan.rows {
                 let phi = p as f64 / plan.phases as f64;
                 let center = (taps / 2 - 1) as f64 + phi;
-                design_row(dst.add(p * taps), taps, center, (taps / 2) as f64, plan.cutoff);
+                design_row(dst.add(p * taps), taps, center, (taps / 2) as f64, plan.cutoff, BETA);
             }
         }
     }
@@ -237,7 +239,7 @@ fn plan_for(l: u32, m: u32) -> Option<Plan> {
             taps: DECIM_TAPS,
             phases: 1,
             rows: 1,
-            cutoff: 0.43 / m as f64,
+            cutoff: DECIM_CUTOFF / m as f64,
         });
     }
     if l == 2 && m == 1 {
@@ -350,15 +352,17 @@ fn horizontal_sum(v: v128) -> f32 {
 }
 
 #[inline(always)]
-unsafe fn dot_folded32(x: *const f32, h: *const f32) -> f32 {
-    let a0 = f32x4_add(load4(x), reverse(load4(x.add(28))));
-    let a1 = f32x4_add(load4(x.add(4)), reverse(load4(x.add(24))));
-    let a2 = f32x4_add(load4(x.add(8)), reverse(load4(x.add(20))));
-    let a3 = f32x4_add(load4(x.add(12)), reverse(load4(x.add(16))));
-    horizontal_sum(f32x4_add(
-        f32x4_add(f32x4_mul(a0, load4(h)), f32x4_mul(a1, load4(h.add(4)))),
-        f32x4_add(f32x4_mul(a2, load4(h.add(8))), f32x4_mul(a3, load4(h.add(12)))),
-    ))
+unsafe fn dot_folded48(x: *const f32, h: *const f32) -> f32 {
+    let a0 = f32x4_add(load4(x), reverse(load4(x.add(44))));
+    let a1 = f32x4_add(load4(x.add(4)), reverse(load4(x.add(40))));
+    let a2 = f32x4_add(load4(x.add(8)), reverse(load4(x.add(36))));
+    let a3 = f32x4_add(load4(x.add(12)), reverse(load4(x.add(32))));
+    let a4 = f32x4_add(load4(x.add(16)), reverse(load4(x.add(28))));
+    let a5 = f32x4_add(load4(x.add(20)), reverse(load4(x.add(24))));
+    let outer = f32x4_add(f32x4_mul(a0, load4(h)), f32x4_mul(a1, load4(h.add(4))));
+    let middle = f32x4_add(f32x4_mul(a2, load4(h.add(8))), f32x4_mul(a3, load4(h.add(12))));
+    let inner = f32x4_add(f32x4_mul(a4, load4(h.add(16))), f32x4_mul(a5, load4(h.add(20))));
+    horizontal_sum(f32x4_add(f32x4_add(outer, middle), inner))
 }
 
 #[inline(always)]
@@ -421,7 +425,7 @@ unsafe fn filter(s: &mut Stream, n: usize, out: *mut f32) -> Option<usize> {
     match s.kind {
         DECIM => {
             for i in 0..count {
-                *out.add(i) = dot_folded32(work.add(acc as usize), h);
+                *out.add(i) = dot_folded48(work.add(acc as usize), h);
                 acc += step;
             }
         }

@@ -178,9 +178,25 @@ describe("resampler quality", () => {
     }
   });
 
-  it.each([5_500, 7_000])("suppresses a %i Hz alias by at least 60 dB from 24k to 8k", (frequencyHz) => {
-    const output = steadyState(24_000, 8_000, frequencyHz);
-    expect(decibels(30_000 / Math.SQRT2 / rmsOf(output))).toBeGreaterThanOrEqual(60);
+  it.each([
+    [24_000, 8_000],
+    [16_000, 8_000],
+    [48_000, 16_000],
+    [48_000, 24_000],
+  ])("keeps %i -> %i flat within 0.5 dB up to 85% of the output Nyquist rate", (sourceHz, targetHz) => {
+    for (let step = 1; step <= 34; step += 1) {
+      const frequencyHz = (step * targetHz) / 80;
+      const amplitude = amplitudeAt(steadyState(sourceHz, targetHz, frequencyHz), frequencyHz, targetHz);
+      expect(Math.abs(decibels(amplitude / 30_000)), `${String(frequencyHz)} Hz`).toBeLessThanOrEqual(0.5);
+    }
+  });
+
+  it("rejects every alias from 5 to 7 kHz by at least 60 dB from 24k to 8k", () => {
+    for (let frequencyHz = 5_000; frequencyHz <= 7_000; frequencyHz += 50) {
+      const output = steadyState(24_000, 8_000, frequencyHz);
+      const rejection = decibels(30_000 / Math.SQRT2 / rmsOf(output));
+      expect(rejection, `${String(frequencyHz)} Hz`).toBeGreaterThanOrEqual(60);
+    }
   });
 
   it("rejects the 5 kHz image of a 3 kHz tone by at least 55 dB from 8k to 16k", () => {
@@ -197,6 +213,7 @@ describe("AUD-007 chunk continuity", () => {
     [24_000, 16_000],
     [16_000, 24_000],
     [16_000, 8_000],
+    [48_000, 24_000],
     [44_100, 16_000],
   ])("gives identical samples whole or in prime-sized chunks for %i -> %i", (sourceHz, targetHz) => {
     const input = programme(sourceHz);

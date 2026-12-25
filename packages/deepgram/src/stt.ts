@@ -1,26 +1,18 @@
-// SPDX-License-Identifier: MIT
-//
-// Syrinx Kernel v2 — Deepgram Nova STT Plugin
-//
-// Session lifecycle (socket, reconnect, keepalive, billing funnel) lives in
-// @kuralle-syrinx/stt-core. This file is the Nova wire protocol: listen URL +
-// query knobs, Finalize + CloseStream frames, and the provider-policy state
-// machine (multi-segment accumulation, speech_final/from_finalize gating,
-// Finalize timeout/fallback/reset, UtteranceEnd backstop).
-
 import {
   Route,
-  assertAudioFormat,
+  audioBytesPerSample,
   optionalStringConfig,
   readProviderRetryConfig,
   requireStringConfig,
-  type AudioFormat,
+  type AudioCapabilities,
+  type AudioEncoding,
   type PipelineBus,
   type PluginConfig,
   type SttReconfigure,
   type SttReconfigurePartial,
   type VoicePlugin,
 } from "@kuralle-syrinx/core";
+import { deepgramAudioFormat } from "./audio-format.js";
 import {
   defaultNodeSocketFactory,
   startStreamingSttSession,
@@ -38,13 +30,6 @@ interface ProviderTranscriptState {
   finalConfidence: number;
 }
 
-/**
- * A retired-contextId set (finalized turns) must stay bounded: contextIds are
- * per-turn on every transport (telephony rotates `<callSid>-t<n>`), so an
- * unbounded set would grow one entry per turn for the life of a call. Keeping a
- * recent-turns window is enough to reject the late/duplicate provider finals the
- * set exists to guard against, without leaking memory over a long conversation.
- */
 const MAX_RETIRED_CONTEXTS = 256;
 
 function boundedAdd(set: Set<string>, value: string, cap: number): void {
@@ -62,6 +47,7 @@ interface DeepgramNovaProtocolConfig {
   readonly model: string;
   readonly language: string;
   readonly sampleRate: number;
+  readonly encoding: AudioEncoding;
   readonly vadEvents: boolean;
   readonly confidenceThreshold: number;
   readonly finalizeOnSpeechFinal: boolean;
@@ -94,7 +80,6 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
     }
   >();
   private consecutiveFinalizeTimeouts = 0;
-  /** Mutable so a hard-language reconfigure re-stamps stt.result to the new language. */
   private currentLanguage: string;
 
   constructor(private readonly cfg: DeepgramNovaProtocolConfig) {
@@ -110,9 +95,6 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
   }
 
   encodeAudio(audio: Uint8Array): readonly SocketData[] {
-    // Record after the engine has committed to sending (encodeAudio is only invoked
-    // on the send path). Bytes are used for provider-boundary metrics, not billing
-    // (billing is the base's sent-bytes funnel).
     this.recordAudioSent(this.cfg.getContextId(), audio.byteLength);
     return [audio];
   }
@@ -226,7 +208,6 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
     return this.interimEvents(transcript, providerContextId, alt);
   }
 
-  /** Clear per-turn transcript buffers (interrupt.stt). */
   resetTurnTranscriptState(): void {
     this.resetPendingTranscript(this.cfg.getContextId());
   }
@@ -272,7 +253,6 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
         text: transcript,
         confidence,
         language: this.currentLanguage,
-        // No speechFinal: base emits stt.result + bills, but NOT eos (eos comes via turn_complete).
         provider: {
           name: "deepgram",
           model: this.cfg.model,
@@ -373,7 +353,6 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
     }
   }
 
-  /** Fallback promote: result + optional eos via base (speechFinal: true). */
   private promoteFallbackFinal(transcript: string, confidence: number, contextId: string): void {
     this.resolveProviderFinalize(contextId);
     boundedAdd(this.finalizedContextIds, contextId, MAX_RETIRED_CONTEXTS);
@@ -410,9 +389,6 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
       this.providerFinalizeTimers.size > 0 ||
       this.providerFinalizeCorrelationTimers.size > 0;
     this.clearAllProviderState({ keepFinalized: true });
-    // A reconnect (from any cause) starts a fresh provider stream, so the wedged-stream
-    // signal resets too — otherwise a stale count could force an avoidable reset on the
-    // first timeout after reconnecting.
     this.consecutiveFinalizeTimeouts = 0;
     if (discarded && contextId) {
       this.pushMetric(contextId, "stt_provider_reconnect_discarded_state", {});
@@ -559,7 +535,7 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
     return {
       bytes: stats.bytes,
       chunks: stats.chunks,
-      durationMs: Math.round((stats.bytes / 2 / this.cfg.sampleRate) * 1000),
+      durationMs: Math.round((stats.bytes / audioBytesPerSample(this.cfg.encoding) / this.cfg.sampleRate) * 1000),
       wallClockMs: stats.lastSentAtMs - stats.firstSentAtMs,
     };
   }
@@ -591,6 +567,8 @@ export class DeepgramSTTPlugin implements VoicePlugin {
       finalize_on_speech_final: false,
     },
   };
+
+  audioCapabilities: AudioCapabilities = {};
 
   private bus: PipelineBus | null = null;
   private session: StreamingSttSession | null = null;
@@ -625,10 +603,6 @@ export class DeepgramSTTPlugin implements VoicePlugin {
       optionalStringConfig(config, "endpoint_url") ?? "wss://api.deepgram.com/v1/listen";
     this.smartFormat = (config["smart_format"] as boolean) ?? true;
     this.interimResults = (config["interim_results"] as boolean) ?? true;
-    // Opt-in: provider SpeechStarted → vad.speech_started is for VAD-less
-    // deployments (edge cascade). On sessions with a local VAD the duplicate,
-    // laggier speech-start signal corrupts VAD/EOS-owned turn-taking (the turn
-    // never completes) — proven by the Fly telephony spike.
     this.vadEvents = (config["vad_events"] as boolean) ?? false;
     {
       const raw = (config["utterance_end_ms"] as number) ?? 0;
@@ -657,14 +631,9 @@ export class DeepgramSTTPlugin implements VoicePlugin {
     this.noDelay = (config["no_delay"] as boolean) ?? true;
     this.queryParams = readPlainObject(config["query_params"]);
 
-    const audioFormat: AudioFormat = {
-      encoding: "pcm_s16le",
-      sampleRateHz: this.sampleRate,
-      channels: 1,
-    };
-    assertAudioFormat(audioFormat);
+    const audioFormat = deepgramAudioFormat(this.encoding, this.sampleRate);
+    this.audioCapabilities = { supportedInputFormats: [audioFormat] };
 
-    // Track context before the session handlers so encodeAudio sees the live turn id.
     this.disposers.push(
       bus.on("stt.audio", (pkt: unknown) => {
         const audioPkt = pkt as { contextId?: string };
@@ -682,6 +651,7 @@ export class DeepgramSTTPlugin implements VoicePlugin {
       model: this.model,
       language: this.language,
       sampleRate: this.sampleRate,
+      encoding: audioFormat.encoding,
       vadEvents: this.vadEvents,
       confidenceThreshold,
       finalizeOnSpeechFinal,
@@ -736,16 +706,6 @@ export class DeepgramSTTPlugin implements VoicePlugin {
     });
   }
 
-  /**
-   * Per-turn reconfigure of keyterms / silence endpointing. Nova has no in-band
-   * Configure message — updates instance state then reconnects via `session.reset()`
-   * so the re-evaluated `url()` carries the new params (LiveKit Nova-3 pattern).
-   * Call only at a turn boundary (between utterances); reconnect is not free and
-   * would drop mid-utterance audio. keyterms REPLACE the list (Flux semantics).
-   * `language` hard-switches recognition (e.g. "es-ES" or Nova-3 "multi") — applied on
-   * reconnect via the rebuilt `url()`, and re-stamped onto stt.result. Flux-only fields
-   * (eotThreshold, eagerEotThreshold, eotTimeoutMs, contextText) are ignored.
-   */
   get sttReconfigure(): SttReconfigure {
     return this;
   }
@@ -768,7 +728,6 @@ export class DeepgramSTTPlugin implements VoicePlugin {
     if (changed) this.session?.reset();
   }
 
-  /** Request that Deepgram flush buffered audio and return provider-final text. */
   forceFinalize(contextId?: string): void {
     const ctxId = contextId ?? this.currentContextId;
     if (!ctxId || !this.bus) return;
@@ -855,7 +814,6 @@ function readPlainObject(value: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
-/** Merge open-ended provider query knobs. Arrays append; scalars set (override). */
 function applyQueryParams(params: URLSearchParams, extra: Record<string, unknown> | undefined): void {
   if (!extra) return;
   for (const [key, value] of Object.entries(extra)) {

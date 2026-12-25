@@ -289,6 +289,10 @@ function rateFromHundreds(hundreds: number): number {
   return RATES_OFF_THE_100_HZ_GRID.get(hundreds) ?? hundreds * 100;
 }
 
+export function audioBytesPerSample(encoding: AudioEncoding): number {
+  return encoding === "pcm_s16le" ? 2 : 1;
+}
+
 function payloadDurationMs(encoding: AudioEncoding, byteLength: number, sampleRateHz: number): number {
   if (encoding === "pcm_s16le") return Math.round((byteLength * 500) / sampleRateHz);
   if (encoding === "mulaw" || encoding === "alaw") return Math.round((byteLength * 1000) / sampleRateHz);

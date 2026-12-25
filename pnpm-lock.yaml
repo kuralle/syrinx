@@ -752,6 +752,9 @@ importers:
 
   packages/media-wasm:
     devDependencies:
+      '@evan/opus':
+        specifier: 1.0.3
+        version: 1.0.3
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19
@@ -840,12 +843,12 @@ importers:
 
   packages/server-websocket:
     dependencies:
-      '@evan/opus':
-        specifier: 1.0.3
-        version: 1.0.3
       '@kuralle-syrinx/core':
         specifier: workspace:*
         version: link:../core
+      '@kuralle-syrinx/media-wasm':
+        specifier: workspace:*
+        version: link:../media-wasm
       '@kuralle-syrinx/ws':
         specifier: workspace:*
         version: link:../ws
@@ -853,6 +856,9 @@ importers:
         specifier: '>=8.21.0'
         version: 8.21.0
     devDependencies:
+      '@evan/opus':
+        specifier: 1.0.3
+        version: 1.0.3
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19
@@ -929,6 +935,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^4.20260601.0
         version: 4.20260603.1
+      '@kuralle-syrinx/media-wasm':
+        specifier: workspace:*
+        version: link:../media-wasm
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.19

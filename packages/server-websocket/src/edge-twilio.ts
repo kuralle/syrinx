@@ -3,7 +3,9 @@ import {
   TimerScheduler,
   type Scheduler,
   type VoiceAgentSession,
+  type AudioFormat,
   type TextToSpeechAudioPacket,
+  type UserAudioReceivedPacket,
 } from "@kuralle-syrinx/core";
 import {
   closeStreamingResamplers,
@@ -25,6 +27,8 @@ import {
 import type { SessionStore, ManagedSession } from "./session-store.js";
 
 const TWILIO_SAMPLE_RATE_HZ = 8_000;
+const TWILIO_FRAME_BYTES = 160;
+const TWILIO_FORMAT: AudioFormat = { encoding: "mulaw", sampleRateHz: TWILIO_SAMPLE_RATE_HZ, channels: 1 };
 const DEFAULT_RESUME_WINDOW_MS = 15_000;
 const DEFAULT_KEEP_ALIVE_INTERVAL_MS = 15_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
@@ -89,6 +93,10 @@ export async function runTwilioEdgeWebSocketConnection(
   const sendTwilioJson = (value: unknown): void => {
     if (!socket.isOpen) return;
     socket.send(JSON.stringify(value));
+  };
+
+  const sendMedia = (mulaw: Uint8Array): void => {
+    sendTwilioJson({ event: "media", streamSid, media: { payload: bytesToBase64(mulaw) } });
   };
 
   const cleanup = (): void => {
@@ -169,6 +177,11 @@ export async function runTwilioEdgeWebSocketConnection(
       return;
     }
 
+    const { inboundPassthrough } = session.negotiateMediaRoute({
+      input: TWILIO_FORMAT,
+      output: TWILIO_FORMAT,
+      mixesOutbound: options.backgroundAudio !== undefined,
+    });
     const backgroundAudio = options.backgroundAudio
       ? new BackgroundAudioMixer(options.backgroundAudio)
       : null;
@@ -179,8 +192,7 @@ export async function runTwilioEdgeWebSocketConnection(
         if (!streamSid || stopped || closed || !socket.isOpen) return;
         const frame = backgroundAudio.idleFrame(idleFrameMs, TWILIO_SAMPLE_RATE_HZ);
         if (!frame) return;
-        const mulaw = encodePcm16ToMuLaw(pcm16BytesToSamples(frame));
-        sendTwilioJson({ event: "media", streamSid, media: { payload: bytesToBase64(mulaw) } });
+        sendMedia(encodePcm16ToMuLaw(pcm16BytesToSamples(frame)));
       }, idleFrameMs);
       disposers.push(() => clearInterval(idleTimer));
     }
@@ -189,14 +201,15 @@ export async function runTwilioEdgeWebSocketConnection(
       session.bus.on("tts.audio", (pkt) => {
         if (!streamSid) return;
         const audio = pkt as TextToSpeechAudioPacket;
+        if (audio.encoding === "mulaw") {
+          for (let offset = 0; offset < audio.audio.byteLength; offset += TWILIO_FRAME_BYTES) {
+            sendMedia(audio.audio.subarray(offset, offset + TWILIO_FRAME_BYTES));
+          }
+          return;
+        }
         const sourceRate = audio.sampleRateHz ?? engineRate;
         const wireAudio = backgroundAudio ? backgroundAudio.mix(audio.audio, sourceRate) : audio.audio;
-        const mulaw = streamingResampler(downlinkResamplers, sourceRate, TWILIO_SAMPLE_RATE_HZ).toMuLaw(wireAudio);
-        sendTwilioJson({
-          event: "media",
-          streamSid,
-          media: { payload: bytesToBase64(mulaw) },
-        });
+        sendMedia(streamingResampler(downlinkResamplers, sourceRate, TWILIO_SAMPLE_RATE_HZ).toMuLaw(wireAudio));
       }),
       session.bus.on("interrupt.detected", () => {
         if (!streamSid) return;
@@ -247,14 +260,17 @@ export async function runTwilioEdgeWebSocketConnection(
         const payload = typeof media["payload"] === "string" ? media["payload"] : "";
         if (!payload || !contextId) return;
         const mulaw = base64ToBytes(payload);
-        const pcm16k = streamingResampler(uplinkResamplers, TWILIO_SAMPLE_RATE_HZ, engineRate).fromMuLaw(mulaw);
         session.bus.push(Route.Media, {
           kind: "user.audio_received",
           contextId,
           timestampMs: Date.now(),
-          audio: pcm16k,
-          sampleRateHz: engineRate,
-        });
+          ...(inboundPassthrough
+            ? { audio: mulaw, encoding: "mulaw", sampleRateHz: TWILIO_SAMPLE_RATE_HZ }
+            : {
+                audio: streamingResampler(uplinkResamplers, TWILIO_SAMPLE_RATE_HZ, engineRate).fromMuLaw(mulaw),
+                sampleRateHz: engineRate,
+              }),
+        } satisfies UserAudioReceivedPacket);
         return;
       }
       if (event === "stop") {

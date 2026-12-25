@@ -1,3 +1,4 @@
+import type { AudioMode } from "@kuralle-syrinx/core";
 import { getWasmBytes } from "@kuralle-syrinx/media-wasm/browser";
 
 const PROCESSOR_NAME = "syrinx-capture";
@@ -48,6 +49,24 @@ class SyrinxCaptureProcessor extends AudioWorkletProcessor {
 }
 registerProcessor("${PROCESSOR_NAME}", SyrinxCaptureProcessor);
 `;
+
+export interface MicrophoneOptions {
+  readonly audioMode?: AudioMode;
+  readonly deviceId?: string;
+}
+
+export function openMicrophone({ audioMode = "speech", deviceId }: MicrophoneOptions = {}): Promise<MediaStream> {
+  const voiceProcessing = audioMode === "speech";
+  return navigator.mediaDevices.getUserMedia({
+    audio: {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      channelCount: 1,
+      echoCancellation: voiceProcessing,
+      noiseSuppression: voiceProcessing,
+      autoGainControl: true,
+    },
+  });
+}
 
 export interface AudioWorkletCaptureOptions {
   readonly context: AudioContext;

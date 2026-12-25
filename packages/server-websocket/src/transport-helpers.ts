@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MIT
-
 import type { RawData } from "ws";
 
 export function positiveInteger(value: unknown): number | null {
@@ -68,7 +66,8 @@ export function decodeStrictBase64(value: string, fieldName: string): Uint8Array
   if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
     throw new Error(`${fieldName} must be valid base64`);
   }
-  return Uint8Array.from(Buffer.from(value, "base64"));
+  const decoded = Buffer.from(value, "base64");
+  return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
 }
 
 export function requireTtsAudioSampleRate(value: unknown): number {

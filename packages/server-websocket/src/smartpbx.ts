@@ -1,9 +1,6 @@
-// SPDX-License-Identifier: MIT
-
 import type { IncomingMessage } from "node:http";
 import { createServer, type Server as HttpServer } from "node:http";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
-import { Decoder as OpusDecoder, Encoder as OpusEncoder } from "@evan/opus";
 import { Route, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import {
   decodeMuLawToPcm16,
@@ -13,6 +10,7 @@ import {
   resamplePcm16Streaming,
   type StreamingPcm16Resampler,
 } from "@kuralle-syrinx/core/audio";
+import { createBrowserOpusCodec, type BrowserOpusCodec } from "@kuralle-syrinx/media-wasm/opus";
 import { sendJsonCapped } from "./websocket-close.js";
 import {
   optionalRecord,
@@ -44,7 +42,6 @@ export interface SmartPbxMediaStreamServerOptions {
   readonly outputSampleRateHz?: number;
   readonly outboundFrameDurationMs?: number;
   readonly maxQueuedOutputAudioMs?: number;
-  /** Ambient/thinking bed mixed (ducked) under assistant speech (see BackgroundAudioConfig). */
   readonly backgroundAudio?: BackgroundAudioConfig;
   readonly heartbeatIntervalMs?: number;
   readonly startupTimeoutMs?: number;
@@ -93,9 +90,7 @@ interface SmartPbxConnectionState {
   turnCounter: number;
   codec: SmartPbxCodec;
   wireSampleRateHz: number;
-  opusDecoder: OpusDecoder | null;
-  opusEncoder: OpusEncoder | null;
-  opusEncodeRemainder: Int16Array;
+  opus: BrowserOpusCodec | null;
   started: boolean;
   stopped: boolean;
   clearPlayout: (reason: string) => void;
@@ -104,10 +99,6 @@ interface SmartPbxConnectionState {
 
 const DEFAULT_ENGINE_SAMPLE_RATE_HZ = 16000;
 const DEFAULT_OUTBOUND_FRAME_DURATION_MS = 20;
-// Bounds queue memory + sanity only. TTS providers legitimately burst entire
-// replies ahead of realtime (Deepgram); the pacer drains at wire rate and
-// barge-in clear is O(1), so a generous cap is safe. A tiny cap turns every
-// long reply into dropped audio.
 const DEFAULT_MAX_QUEUED_OUTPUT_AUDIO_MS = 60_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
@@ -149,9 +140,7 @@ export async function createSmartPbxMediaStreamServer(
       turnCounter: 0,
       codec: "g711_ulaw",
       wireSampleRateHz: 8000,
-      opusDecoder: null,
-      opusEncoder: null,
-      opusEncodeRemainder: new Int16Array(0),
+      opus: null,
       started: false,
       stopped: false,
       clearPlayout: () => undefined,
@@ -203,7 +192,7 @@ export async function createSmartPbxMediaStreamServer(
               }));
           },
           onInterrupt: (contextId) => {
-            state.opusEncodeRemainder = new Int16Array(0);
+            state.opus?.reset();
             session.bus.push(Route.Background, {
               kind: "metric.conversation",
               contextId,
@@ -213,7 +202,7 @@ export async function createSmartPbxMediaStreamServer(
             });
           },
           onDrain: (contextId, playout, progress) => {
-            const pendingFrames = encodePendingOpusFrame(state, outboundFrameDurationMs)
+            const pendingFrames = (state.opus?.encodePcm16Frame(new Int16Array(0), true) ?? [])
               .map((frame) => ({
                 contextId,
                 send: () => {
@@ -241,17 +230,21 @@ export async function createSmartPbxMediaStreamServer(
           },
           onStop: () => {
             state.stopped = true;
-            state.opusEncodeRemainder = new Int16Array(0);
+            state.opus?.reset();
           },
-          onClear: () => { state.opusEncodeRemainder = new Int16Array(0); },
+          onClear: () => state.opus?.reset(),
         },
       });
       state.clearPlayout = outbound.clearPlayout;
       installTelephonyTurnRotation(session, disposers, state);
+      disposers.push(() => {
+        state.opus?.close();
+        state.opus = null;
+      });
       gracefulCloseRegistry.set(socket, (deadlineMs) => outbound.drainAndClose(socket, deadlineMs));
       disposers.push(() => gracefulCloseRegistry.delete(socket));
       return (reason) => {
-        state.opusEncodeRemainder = new Int16Array(0);
+        state.opus?.reset();
         state.clearPlayout(reason);
       };
     },
@@ -273,9 +266,8 @@ export async function createSmartPbxMediaStreamServer(
         state.contextBase = state.contextId;
         state.codec = format.codec;
         state.wireSampleRateHz = format.sampleRateHz;
-        state.opusDecoder = format.codec === "opus" ? new OpusDecoder({ channels: 1, sample_rate: 48000 }) : null;
-        state.opusEncoder = format.codec === "opus" ? new OpusEncoder({ channels: 1, sample_rate: 48000, application: "voip" }) : null;
-        state.opusEncodeRemainder = new Int16Array(0);
+        state.opus?.close();
+        state.opus = format.codec === "opus" ? createBrowserOpusCodec({ frameDurationMs: outboundFrameDurationMs }) : null;
         state.started = true;
         return;
       }
@@ -299,7 +291,7 @@ export async function createSmartPbxMediaStreamServer(
       if (message.event === "hangup" || message.event === "stop") {
         state.stopped = true;
         state.started = false;
-        state.opusEncodeRemainder = new Int16Array(0);
+        state.opus?.reset();
         state.clearPlayout("stop");
         session.close().catch(() => undefined);
         return;
@@ -459,8 +451,8 @@ function validateSmartPbxStart(start: SmartPbxStartPayload): { readonly codec: S
 function decodeSmartPbxWireAudio(wire: Uint8Array, state: SmartPbxConnectionState): Int16Array {
   if (state.codec === "g711_ulaw") return decodeMuLawToPcm16(wire);
   if (state.codec === "pcm16") return pcm16BytesToSamples(wire);
-  if (!state.opusDecoder) throw new Error("SmartPBX opus decoder is not initialized");
-  return pcm16BytesToSamples(state.opusDecoder.decode(wire));
+  if (!state.opus) throw new Error("SmartPBX opus codec is not initialized");
+  return state.opus.decodeOpusFrame(wire);
 }
 
 function encodeOutboundFrames(
@@ -471,48 +463,13 @@ function encodeOutboundFrames(
 ): Uint8Array[] {
   const samples = pcm16BytesToSamples(audio);
   const resampled = resamplePcm16Streaming(state.streamingResamplers, samples, sourceSampleRateHz, state.wireSampleRateHz);
-  if (state.codec === "opus") return encodeOpusFrames(resampled, state, frameDurationMs, false);
+  if (state.opus) return state.opus.encodePcm16Frame(resampled);
   const encoded = state.codec === "g711_ulaw" ? encodePcm16ToMuLaw(resampled) : pcm16SamplesToBytes(resampled);
   const bytesPerSample = state.codec === "g711_ulaw" ? 1 : 2;
   const frameBytes = Math.max(1, Math.round((state.wireSampleRateHz * frameDurationMs) / 1000) * bytesPerSample);
   const frames: Uint8Array[] = [];
   for (let offset = 0; offset < encoded.byteLength; offset += frameBytes) {
     frames.push(encoded.subarray(offset, Math.min(encoded.byteLength, offset + frameBytes)));
-  }
-  return frames;
-}
-
-function encodePendingOpusFrame(state: SmartPbxConnectionState, frameDurationMs: number): Uint8Array[] {
-  if (state.codec !== "opus" || state.opusEncodeRemainder.length === 0) return [];
-  return encodeOpusFrames(new Int16Array(0), state, frameDurationMs, true);
-}
-
-function encodeOpusFrames(
-  samples: Int16Array,
-  state: SmartPbxConnectionState,
-  frameDurationMs: number,
-  flush: boolean,
-): Uint8Array[] {
-  if (!state.opusEncoder) throw new Error("SmartPBX opus encoder is not initialized");
-  const frameSamples = Math.round((state.wireSampleRateHz * frameDurationMs) / 1000);
-  const pending = new Int16Array(state.opusEncodeRemainder.length + samples.length);
-  pending.set(state.opusEncodeRemainder);
-  pending.set(samples, state.opusEncodeRemainder.length);
-  const completeFrames = Math.floor(pending.length / frameSamples);
-  const frames: Uint8Array[] = [];
-  for (let index = 0; index < completeFrames; index += 1) {
-    const frame = pending.subarray(index * frameSamples, (index + 1) * frameSamples);
-    frames.push(state.opusEncoder.encode(pcm16SamplesToBytes(frame)));
-  }
-  const consumed = completeFrames * frameSamples;
-  const remainder = pending.subarray(consumed);
-  if (flush && remainder.length > 0) {
-    const padded = new Int16Array(frameSamples);
-    padded.set(remainder);
-    frames.push(state.opusEncoder.encode(pcm16SamplesToBytes(padded)));
-    state.opusEncodeRemainder = new Int16Array(0);
-  } else {
-    state.opusEncodeRemainder = new Int16Array(remainder);
   }
   return frames;
 }

@@ -7,7 +7,9 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Miniflare, type MiniflareOptions } from "miniflare";
 import { afterEach, describe, expect, it } from "vitest";
+import { decodeSyrinxAudioEnvelope, encodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
 import { decodeMuLawToPcm16, encodePcm16ToMuLaw, resamplePcm16 } from "@kuralle-syrinx/core/audio";
+import { createBrowserOpusCodec } from "@kuralle-syrinx/media-wasm/opus";
 
 const execFileAsync = promisify(execFile);
 const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -117,6 +119,145 @@ export default {
         resampled: Array.from(resamplePcm16(input, 24_000, 8_000)),
         muLaw: Array.from(encodePcm16ToMuLaw(input)),
       });
+    } finally {
+      await mf.dispose();
+    }
+  }, 30_000);
+});
+
+describe("opus in workerd", () => {
+  const packages = (path: string): string => JSON.stringify(join(REPO_ROOT, "packages", path));
+
+  async function buildProbe(name: string, source: string): Promise<Miniflare> {
+    const dir = await makeTempDir();
+    const config = join(dir, "wrangler.jsonc");
+    await writeFile(
+      config,
+      JSON.stringify({ name, main: "probe.ts", compatibility_date: "2026-06-01", compatibility_flags: ["nodejs_compat"] }),
+    );
+    await writeFile(join(dir, "probe.ts"), source);
+    const build = await buildWorker(config);
+    return new Miniflare({
+      modules: build.modules,
+      modulesRoot: build.modulesRoot,
+      compatibilityDate: "2026-06-01",
+      compatibilityFlags: ["nodejs_compat"],
+    } as MiniflareOptions);
+  }
+
+  function tone(frequencyHz: number, sampleRateHz: number, seconds: number): Int16Array {
+    return Int16Array.from({ length: sampleRateHz * seconds }, (_, i) =>
+      Math.round(12_000 * Math.sin((2 * Math.PI * frequencyHz * i) / sampleRateHz)),
+    );
+  }
+
+  it("encodes and decodes speech and music exactly like the Node host", async () => {
+    const mf = await buildProbe(
+      "opus-probe",
+      `import { createEdgeOpusCodec } from ${packages("media-wasm/src/opus-workers.ts")};
+export default {
+  async fetch(request) {
+    const input = Int16Array.from(await request.json());
+    return Response.json(["speech", "music"].map((mode) => {
+      const codec = createEdgeOpusCodec({ mode });
+      const packets = codec.encodePcm16Frame(input);
+      const decoded = packets.map((packet) => Array.from(codec.decodeOpusFrame(packet)));
+      codec.close();
+      return { packets: packets.map((packet) => Array.from(packet)), decoded };
+    }));
+  },
+};
+`,
+    );
+    try {
+      const input = tone(440, 48_000, 0.2);
+      const response = await mf.dispatchFetch("http://localhost/", {
+        method: "POST",
+        body: JSON.stringify(Array.from(input)),
+      });
+      const expected = (["speech", "music"] as const).map((mode) => {
+        const codec = createBrowserOpusCodec({ mode });
+        const packets = codec.encodePcm16Frame(input);
+        const decoded = packets.map((packet) => Array.from(codec.decodeOpusFrame(packet)));
+        codec.close();
+        return { packets: packets.map((packet) => Array.from(packet)), decoded };
+      });
+      expect(expected[0]!.packets).toHaveLength(10);
+      expect(await response.json()).toEqual(expected);
+    } finally {
+      await mf.dispose();
+    }
+  }, 30_000);
+
+  it.each([
+    ["speech", 440],
+    ["music", 5_000],
+  ] as const)("carries a %s call both ways over the edge WebSocket host", async (mode, hz) => {
+    const mf = await buildProbe(
+      "opus-edge-probe",
+      `import { Route, VoiceAgentSession } from ${packages("core/src/index.ts")};
+import { createVoiceEdgeWebSocketResponse } from ${packages("server-websocket/src/edge.ts")};
+import { InMemorySessionStore } from ${packages("server-websocket/src/session-store.ts")};
+const sessionStore = new InMemorySessionStore();
+export default {
+  fetch(request) {
+    return createVoiceEdgeWebSocketResponse(request, {
+      sessionStore,
+      createSession: () => {
+        const session = new VoiceAgentSession({ plugins: {} });
+        session.registerPlugin("tts", {
+          async initialize(bus) {
+            bus.on("stt.audio", ({ contextId, audio }) => {
+              bus.push(Route.Media, { kind: "tts.audio", contextId, timestampMs: Date.now(), audio, sampleRateHz: 16000 });
+            });
+          },
+          async close() {},
+        });
+        return session;
+      },
+    });
+  },
+};
+`,
+    );
+    try {
+      const response = await mf.dispatchFetch("http://localhost/ws?sessionId=opus", {
+        headers: { Upgrade: "websocket" },
+      });
+      const ws = (response as unknown as Response & { webSocket?: WorkersWebSocket }).webSocket!;
+      const messages: Array<Record<string, unknown>> = [];
+      const frames: Array<ReturnType<typeof decodeSyrinxAudioEnvelope>> = [];
+      ws.addEventListener("message", ({ data }) => {
+        if (typeof data === "string") messages.push(JSON.parse(data) as Record<string, unknown>);
+        else frames.push(decodeSyrinxAudioEnvelope(new Uint8Array(data as ArrayBuffer)));
+      });
+      ws.accept();
+      await waitFor(() => messages.some((message) => message["type"] === "ready"), 5_000);
+      ws.send(JSON.stringify({ type: "codec_capability", downlinkEncoding: "opus", audioMode: mode }));
+
+      const client = createBrowserOpusCodec({ mode });
+      client.encodePcm16Frame(tone(hz, 48_000, 1)).forEach((packet, i) => {
+        ws.send(encodeSyrinxAudioEnvelope(
+          { sampleRateHz: 48_000, encoding: "opus", sequence: i + 1, durationMs: 20, audioMode: mode },
+          packet,
+        ));
+      });
+      await waitFor(() => frames.length >= 49, 5_000);
+
+      expect(messages.filter((message) => message["type"] === "error")).toEqual([]);
+      for (const { header } of frames) {
+        expect(header).toMatchObject({ encoding: "opus", sampleRateHz: 48_000, audioMode: mode });
+      }
+      const heard = frames.flatMap(({ audio }) => Array.from(client.decodeOpusFrame(audio))).slice(9_600, 38_400);
+      client.close();
+      let re = 0;
+      let im = 0;
+      heard.forEach((sample, i) => {
+        re += sample * Math.cos((2 * Math.PI * hz * i) / 48_000);
+        im += sample * Math.sin((2 * Math.PI * hz * i) / 48_000);
+      });
+      expect((2 * Math.hypot(re, im)) / heard.length).toBeGreaterThan(8_000);
+      ws.close();
     } finally {
       await mf.dispose();
     }

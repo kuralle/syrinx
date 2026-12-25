@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { createServer, type Server as HttpServer } from "node:http";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
-import { Route, type VoiceAgentSession } from "@kuralle-syrinx/core";
+import { Route, type AudioFormat, type UserAudioReceivedPacket, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import {
   closeStreamingResamplers,
   streamingResampler,
@@ -106,6 +106,7 @@ interface TwilioConnectionState {
   pendingEndMarkName: string;
   onPlaybackMarkReceived?: () => void;
   clearPlayout: (reason: string) => void;
+  inboundPassthrough: boolean;
   readonly streamingResamplers: Map<string, StreamingPcm16Resampler>;
 }
 
@@ -135,6 +136,7 @@ export async function createTwilioMediaStreamServer(
   const twilioSampleRateHz = positiveInteger(options.twilioSampleRateHz) ?? DEFAULT_TWILIO_SAMPLE_RATE_HZ;
   const outboundFrameDurationMs = positiveInteger(options.outboundFrameDurationMs) ?? DEFAULT_OUTBOUND_FRAME_DURATION_MS;
   const maxQueuedOutputAudioMs = positiveInteger(options.maxQueuedOutputAudioMs) ?? DEFAULT_MAX_QUEUED_OUTPUT_AUDIO_MS;
+  const wireFormat: AudioFormat = { encoding: "mulaw", sampleRateHz: twilioSampleRateHz, channels: 1 };
   const frameBytes = Math.max(1, Math.round((twilioSampleRateHz * outboundFrameDurationMs) / 1000));
   const hostConfig: TransportHostConfig = {
     heartbeatIntervalMs: nonNegativeInteger(options.heartbeatIntervalMs) ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -162,6 +164,7 @@ export async function createTwilioMediaStreamServer(
       pendingMarks: new Set(),
       pendingEndMarkName: "",
       clearPlayout: () => undefined,
+      inboundPassthrough: false,
       streamingResamplers: new Map(),
     }),
 
@@ -183,6 +186,11 @@ export async function createTwilioMediaStreamServer(
     },
 
     wireSession(session, socket, state, disposers) {
+      state.inboundPassthrough = session.negotiateMediaRoute({
+        input: wireFormat,
+        output: wireFormat,
+        mixesOutbound: options.backgroundAudio !== undefined,
+      }).inboundPassthrough;
       const sendPendingEndMark = (): void => {
         if (state.stopped || !state.streamSid || !state.pendingEndMarkName || state.pendingMarks.size > 0) return;
         const markName = state.pendingEndMarkName;
@@ -216,8 +224,10 @@ export async function createTwilioMediaStreamServer(
           carrierLabel: "twilio",
           getContextId: () => state.contextId,
           isActive: () => !state.stopped && !!state.streamSid,
-          encodeFrames: (audio, sourceSampleRateHz, contextId) => {
-            const encoded = streamingResampler(state.streamingResamplers, sourceSampleRateHz, twilioSampleRateHz).toMuLaw(audio);
+          encodeFrames: (audio, sourceSampleRateHz, contextId, encoding) => {
+            const encoded = encoding === "mulaw"
+              ? audio
+              : streamingResampler(state.streamingResamplers, sourceSampleRateHz, twilioSampleRateHz).toMuLaw(audio);
             const frames = [];
             for (let offset = 0; offset < encoded.byteLength; offset += frameBytes) {
               const frame = encoded.subarray(offset, Math.min(encoded.byteLength, offset + frameBytes));
@@ -324,14 +334,17 @@ export async function createTwilioMediaStreamServer(
         rememberTwilioMediaChunk(session, state, message.media?.chunk);
         const ulaw = decodeStrictBase64(payload, "media.payload");
         rememberTwilioMediaTimestamp(session, state, message.media?.timestamp, ulaw.length, twilioSampleRateHz);
-        const pcm16k = streamingResampler(state.streamingResamplers, twilioSampleRateHz, inputSampleRateHz).fromMuLaw(ulaw);
         session.bus.push(Route.Media, {
           kind: "user.audio_received",
           contextId: state.contextId,
           timestampMs: Date.now(),
-          audio: pcm16k,
-          sampleRateHz: inputSampleRateHz,
-        });
+          ...(state.inboundPassthrough
+            ? { audio: ulaw, encoding: "mulaw", sampleRateHz: twilioSampleRateHz }
+            : {
+                audio: streamingResampler(state.streamingResamplers, twilioSampleRateHz, inputSampleRateHz).fromMuLaw(ulaw),
+                sampleRateHz: inputSampleRateHz,
+              }),
+        } satisfies UserAudioReceivedPacket);
         return;
       }
       if (event === "stop") {

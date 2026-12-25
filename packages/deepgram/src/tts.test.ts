@@ -83,7 +83,7 @@ async function createLocalServer(
 ): Promise<string> {
   const server = await new Promise<WebSocketServer>((resolve) => {
     let next: WebSocketServer;
-    next = new WebSocketServer({ port: 0 }, () => resolve(next));
+    next = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(next));
   });
   servers.push(server);
   server.on("connection", (socket, request) => {
@@ -445,6 +445,32 @@ describe("DeepgramTTSPlugin", () => {
     expect(requestUrl).toContain("container=none");
     expect(requestUrl).toContain("sample_rate=8000");
 
+    await plugin.close();
+    bus.stop();
+    await started;
+  });
+
+  it.each(["mulaw", "alaw"] as const)("declares %s output and forwards odd-length frames untouched", async (encoding) => {
+    const socketFactory = makeDeepgramTtsFakeFactory((msg, socket) => {
+      if (msg["type"] !== "Speak") return;
+      socket.receive(new Uint8Array([1, 2, 3]), true);
+      socket.receive(new Uint8Array([4, 5]), true);
+    });
+    const bus = new PipelineBusImpl();
+    const started = bus.start();
+    const plugin = new DeepgramTTSPlugin(socketFactory);
+    const audio: TextToSpeechAudioPacket[] = [];
+    bus.on("tts.audio", (pkt) => {
+      audio.push(pkt as TextToSpeechAudioPacket);
+    });
+    await plugin.initialize(bus, { api_key: "test", encoding, sample_rate: 8000 });
+    expect(plugin.audioCapabilities).toEqual({
+      supportedOutputFormats: [{ encoding, sampleRateHz: 8000, channels: 1 }],
+    });
+    bus.push(Route.Main, { kind: "tts.text", contextId: "turn-g711", timestampMs: Date.now(), text: "Hi." });
+    await waitForCondition(() => audio.length === 2);
+    expect(audio.map((pkt) => Array.from(pkt.audio))).toEqual([[1, 2, 3], [4, 5]]);
+    expect(audio[0]).toMatchObject({ encoding, sampleRateHz: 8000 });
     await plugin.close();
     bus.stop();
     await started;

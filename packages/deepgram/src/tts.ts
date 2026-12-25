@@ -1,6 +1,7 @@
 import type { PipelineBus } from "@kuralle-syrinx/core";
 import {
   Route,
+  type AudioCapabilities,
   type AudioFormat,
   type PluginConfig,
   type RetryConfig,
@@ -8,14 +9,15 @@ import {
   type TextToSpeechEndPacket,
   type TtsErrorPacket,
   type VoicePlugin,
-  assertAudioFormat,
   assertAudioPayload,
+  audioBytesPerSample,
   categorizeTtsError,
   isRecoverable,
   optionalStringConfig,
   readProviderRetryConfig,
   requireStringConfig,
 } from "@kuralle-syrinx/core";
+import { deepgramAudioFormat } from "./audio-format.js";
 import { WebSocketConnection, type SocketData, type SocketFactory } from "@kuralle-syrinx/ws";
 
 const SPEAK = (text: string): string => JSON.stringify({ type: "Speak", text });
@@ -35,6 +37,8 @@ function boundedAdd(set: Set<string>, value: string, cap: number): void {
 }
 
 export class DeepgramTTSPlugin implements VoicePlugin {
+  audioCapabilities: AudioCapabilities = {};
+
   constructor(private readonly socketFactory?: SocketFactory) {}
 
   private bus: PipelineBus | null = null;
@@ -67,8 +71,8 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     this.container = optionalStringConfig(config, "container") ?? this.container;
     this.retryConfig = readProviderRetryConfig(config);
     const finishTimeoutMs = readNonNegativeInteger(config["finish_timeout_ms"], 2000);
-    this.audioFormat = { encoding: "pcm_s16le", sampleRateHz: this.sampleRate, channels: 1 };
-    assertAudioFormat(this.audioFormat);
+    this.audioFormat = deepgramAudioFormat(this.encoding, this.sampleRate);
+    this.audioCapabilities = { supportedOutputFormats: [this.audioFormat] };
 
     this.conn = new WebSocketConnection({
       url: () => {
@@ -253,9 +257,9 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     if (frame.byteLength === 0) return;
 
     const buf = this.carry.byteLength === 0 ? frame : concatBytes(this.carry, frame);
-    const evenLen = buf.byteLength - (buf.byteLength % 2);
-    if (evenLen > 0) {
-      const audio = buf.subarray(0, evenLen);
+    const wholeLen = buf.byteLength - (buf.byteLength % audioBytesPerSample(this.audioFormat.encoding));
+    if (wholeLen > 0) {
+      const audio = buf.subarray(0, wholeLen);
       try {
         assertAudioPayload(this.audioFormat, audio);
       } catch (err) {
@@ -267,12 +271,13 @@ export class DeepgramTTSPlugin implements VoicePlugin {
         contextId,
         timestampMs: Date.now(),
         audio,
+        encoding: this.audioFormat.encoding,
         sampleRateHz: this.sampleRate,
         provider: { name: "deepgram", model: this.model, region: "global", cancelled: false },
       };
       this.bus?.push(Route.Media, packet);
     }
-    this.carry = evenLen < buf.byteLength ? buf.subarray(evenLen) : EMPTY;
+    this.carry = wholeLen < buf.byteLength ? buf.subarray(wholeLen) : EMPTY;
   }
 
   private emitError(contextId: string, err: Error): void {

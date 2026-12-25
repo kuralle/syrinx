@@ -6,21 +6,18 @@ import {
   SYRINX_AUDIO_ENVELOPE_NAME,
   TurnEpochMap,
   encodeSyrinxAudioEnvelope,
+  type AudioMode,
   type UserTextReceivedPacket,
   type VoiceAgentSession,
   type VoiceAgentSessionEvents,
 } from "@kuralle-syrinx/core";
-import {
-  pcm16BytesToSamples,
-  resamplePcm16Streaming,
-  type StreamingPcm16Resampler,
-} from "@kuralle-syrinx/core/audio";
+import type { StreamingPcm16Resampler } from "@kuralle-syrinx/core/audio";
 import {
   BROWSER_OPUS_FRAME_DURATION_MS,
   BROWSER_OPUS_SAMPLE_RATE_HZ,
-  createBrowserOpusCodec,
-  decodeBrowserOpusToPcm16Bytes,
-  type BrowserOpusCodec,
+  BrowserOpusLink,
+  parseCodecCapability,
+  type CodecCapabilityMessage,
 } from "./browser-opus.js";
 import { closeWebSocketWithFallback, waitForWebSocketClose } from "./websocket-close.js";
 import { isRecord, parseJsonRecord, optionalString, requiredString } from "./json-message.js";
@@ -47,7 +44,6 @@ import {
   decodeInboundBinaryAudio,
   rememberContextSampleRate,
   resampleAudioBytes,
-  type OpusIngressDecoder,
 } from "./inbound-audio.js";
 
 export * from "./twilio.js";
@@ -105,6 +101,7 @@ export interface VoiceWebSocketServerOptions {
   readonly rawBinaryInput?: boolean;
   readonly binaryAudioEnvelope?: boolean;
   readonly browserOpusDownlink?: boolean;
+  readonly audioMode?: AudioMode;
   readonly backgroundAudio?: BackgroundAudioConfig;
   readonly sessionStore?: SessionStore;
   readonly maxConcurrentSessions?: number;
@@ -138,7 +135,7 @@ type ClientMessage =
       readonly sampleRateHz: number;
       readonly sequence?: number;
     }
-  | { readonly type: "codec_capability"; readonly downlinkEncoding: "pcm_s16le" | "opus" }
+  | CodecCapabilityMessage
   | {
       readonly type: "playout_progress";
       readonly contextId?: string;
@@ -151,8 +148,7 @@ interface BrowserConnectionState {
   managed: ManagedSession | null;
   readonly initialContextId: string;
   outboundHandle: TelephonyOutboundHandle | null;
-  opusCodec: BrowserOpusCodec | null;
-  browserOpusDownlink: boolean;
+  readonly opus: BrowserOpusLink;
   readonly streamingResamplers: Map<string, StreamingPcm16Resampler>;
   readonly turnEpochs: TurnEpochMap;
 }
@@ -202,8 +198,7 @@ export async function createVoiceWebSocketServer(
       managed: null,
       initialContextId: contextIdFn(),
       outboundHandle: null,
-      opusCodec: null,
-      browserOpusDownlink: browserOpusDownlink,
+      opus: new BrowserOpusLink(browserOpusDownlink, options.audioMode),
       streamingResamplers: new Map(),
       turnEpochs: new TurnEpochMap("server"),
     }),
@@ -242,7 +237,7 @@ export async function createVoiceWebSocketServer(
     wireSession(session, socket, state, disposers) {
       const managed = state.managed;
       if (!managed) throw new Error("websocket session missing managed state");
-      state.opusCodec = createBrowserOpusCodec(BROWSER_OPUS_SAMPLE_RATE_HZ);
+      disposers.push(() => state.opus.close());
       state.outboundHandle = wireBrowserSessionEvents(
         session,
         socket,
@@ -252,8 +247,7 @@ export async function createVoiceWebSocketServer(
         hostConfig.maxBufferedAmountBytes,
         outboundFrameDurationMs,
         maxQueuedOutputAudioMs,
-        state.opusCodec,
-        () => state.browserOpusDownlink,
+        state.opus,
         managed.turnMetricsTurns,
         state.streamingResamplers,
         state.turnEpochs,
@@ -298,7 +292,6 @@ export async function createVoiceWebSocketServer(
           rawBinaryInput,
           stored.contextSampleRates,
           stored.inputSequence,
-          state.opusCodec,
           state,
           state.streamingResamplers,
         );
@@ -428,8 +421,7 @@ function wireBrowserSessionEvents(
   maxBufferedAmountBytes: number,
   outboundFrameDurationMs: number,
   maxQueuedOutputAudioMs: number,
-  opusCodec: BrowserOpusCodec | null,
-  getBrowserOpusDownlink: () => boolean,
+  opus: BrowserOpusLink,
   turnMetricsTurns: Map<string, TurnTimestampState>,
   streamingResamplers: Map<string, StreamingPcm16Resampler>,
   turnEpochs: TurnEpochMap,
@@ -550,7 +542,14 @@ function wireBrowserSessionEvents(
     if (!described) return false;
     const payload = binaryAudioEnvelope
       ? encodeSyrinxAudioEnvelope(
-          { sequence, turnEpoch: turnEpochs.epochFor(contextId), sampleRateHz, encoding, durationMs },
+          {
+              sequence,
+              turnEpoch: turnEpochs.epochFor(contextId),
+              sampleRateHz,
+              encoding,
+              durationMs,
+              audioMode: opus.audioMode,
+            },
           wireAudio,
         )
       : wireAudio.slice();
@@ -591,15 +590,11 @@ function wireBrowserSessionEvents(
         });
       };
 
-      if (binaryAudioEnvelope && opusCodec && getBrowserOpusDownlink()) {
+      if (binaryAudioEnvelope && opus.downlinkActive) {
         for (let offset = 0; offset < resampled.byteLength; offset += frameBytesCount) {
           const framePcm = resampled.subarray(offset, Math.min(resampled.byteLength, offset + frameBytesCount));
-          let samples = pcm16BytesToSamples(framePcm);
-          if (outputSampleRateHz !== opusCodec.sampleRateHz) {
-            samples = resamplePcm16Streaming(streamingResamplers, samples, outputSampleRateHz, opusCodec.sampleRateHz);
-          }
-          for (const opus of opusCodec.encodePcm16Frame(samples, false)) {
-            pushWireFrame(opus, "opus", BROWSER_OPUS_FRAME_DURATION_MS, opusCodec.sampleRateHz);
+          for (const packet of opus.encode(framePcm, outputSampleRateHz, streamingResamplers)) {
+            pushWireFrame(packet, "opus", BROWSER_OPUS_FRAME_DURATION_MS, BROWSER_OPUS_SAMPLE_RATE_HZ);
           }
         }
         return frames;
@@ -614,7 +609,7 @@ function wireBrowserSessionEvents(
 
     onInterrupt: (contextId) => {
       ttsSequences.delete(contextId);
-      opusCodec?.reset();
+      opus.reset();
       const committedAssistant = [...session.committedTranscript(contextId)]
         .reverse()
         .find((message) => message.role === "assistant");
@@ -628,16 +623,16 @@ function wireBrowserSessionEvents(
     },
 
     onDrain: (contextId, playout, progress) => {
-      if (binaryAudioEnvelope && opusCodec && getBrowserOpusDownlink()) {
-        const pendingFrames = opusCodec.encodePcm16Frame(new Int16Array(0), true).map((opus) => ({
+      if (binaryAudioEnvelope && opus.downlinkActive) {
+        const pendingFrames = opus.flush().map((packet) => ({
           contextId,
           send: () =>
             sendAudioFrame(
               contextId,
               nextTtsSequence(contextId),
-              opus,
+              packet,
               "opus",
-              opusCodec.sampleRateHz,
+              BROWSER_OPUS_SAMPLE_RATE_HZ,
               BROWSER_OPUS_FRAME_DURATION_MS,
             ),
         }));
@@ -662,7 +657,7 @@ function wireBrowserSessionEvents(
 
     onClear: () => {
       ttsSequences.clear();
-      opusCodec?.reset();
+      opus.reset();
     },
   };
 
@@ -698,7 +693,6 @@ function handleClientMessage(
   rawBinaryInput: boolean,
   contextSampleRates: Map<string, number>,
   inputSequence: AudioSequenceState,
-  opusCodec: BrowserOpusCodec | null,
   state: BrowserConnectionState,
   streamingResamplers: Map<string, StreamingPcm16Resampler>,
 ): string {
@@ -710,7 +704,7 @@ function handleClientMessage(
       state.turnEpochs,
       inputSampleRateHz,
       streamingResamplers,
-      createOpusIngressDecoder(opusCodec),
+      (wire, sampleRateHz) => state.opus.decode(wire, sampleRateHz),
     );
     const nextContextId = binaryAudio.contextId ?? currentContextId;
     if (nextContextId !== currentContextId) {
@@ -730,7 +724,7 @@ function handleClientMessage(
     return currentContextId;
   }
   if (message.type === "codec_capability") {
-    state.browserOpusDownlink = message.downlinkEncoding === "opus";
+    state.opus.negotiate(message.downlinkEncoding === "opus", message.audioMode);
     return currentContextId;
   }
   if (message.type === "client_interrupt") {
@@ -815,13 +809,7 @@ function parseClientMessage(value: unknown): ClientMessage {
       sequence: optionalSequence(value.sequence),
     };
   }
-  if (type === "codec_capability") {
-    const downlinkEncoding = value.downlinkEncoding;
-    if (downlinkEncoding !== "pcm_s16le" && downlinkEncoding !== "opus") {
-      throw new Error("codec_capability.downlinkEncoding must be pcm_s16le or opus");
-    }
-    return { type, downlinkEncoding };
-  }
+  if (type === "codec_capability") return parseCodecCapability(value);
   if (type === "playout_progress") {
     const playedOutMs = value.playedOutMs;
     if (typeof playedOutMs !== "number" || !Number.isFinite(playedOutMs) || playedOutMs < 0) {
@@ -884,16 +872,6 @@ function rawDataToBytes(data: RawData): Uint8Array {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (Array.isArray(data)) return Uint8Array.from(Buffer.concat(data));
   throw new Error("Unsupported binary message payload");
-}
-
-function createOpusIngressDecoder(opusCodec: BrowserOpusCodec | null): OpusIngressDecoder | null {
-  if (!opusCodec) return null;
-  return (wire, sampleRateHz) => {
-    if (opusCodec.sampleRateHz !== sampleRateHz) {
-      throw new Error(`Browser websocket opus sample rate mismatch: ${sampleRateHz} != ${opusCodec.sampleRateHz}`);
-    }
-    return decodeBrowserOpusToPcm16Bytes(wire, opusCodec);
-  };
 }
 
 function pcm16DurationMs(audio: Uint8Array, sampleRateHz: number): number {

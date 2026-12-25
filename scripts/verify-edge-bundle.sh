@@ -46,16 +46,18 @@ const offenders = firstParty
   .map(([file]) => file);
 const hostLoaders = firstParty
   .map(([file]) => file)
-  .filter((file) => /media-wasm\/src\/(node|browser|wasm-bytes)\.ts$/.test(file));
+  .filter((file) => /media-wasm\/src\/(node|browser|wasm-bytes|node-wasm|opus-node|opus-browser|opus-bytes)\.ts$/.test(file));
 if (offenders.length > 0 || hostLoaders.length > 0) {
   console.error(`edge bundle pulls Node or browser code: ${[...offenders, ...hostLoaders].join(", ")}`);
   process.exit(1);
 }
 NODE
 
-if ! grep -Fq 'syrinx_media.wasm"' "$OUT_FILE"; then
-  echo "edge bundle does not import the media kernel as a WebAssembly module" >&2
-  exit 1
-fi
+for module in syrinx_media.wasm opus_simd.wasm; do
+  if ! grep -Fq "$module\"" "$OUT_FILE"; then
+    echo "edge bundle does not import $module as a WebAssembly module" >&2
+    exit 1
+  fi
+done
 
 echo "edge bundle clean: $OUT_FILE $PROVIDER_OUT_FILE"

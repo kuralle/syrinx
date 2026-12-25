@@ -13,8 +13,10 @@ export {
 } from "./audio.js";
 export {
   createAudioWorkletCapture,
+  openMicrophone,
   type AudioCaptureHandle,
   type AudioWorkletCaptureOptions,
+  type MicrophoneOptions,
 } from "./worklet-capture.js";
 
 import {
@@ -26,12 +28,12 @@ import {
   type BrowserOpusCodec,
   type BrowserWireCodec,
 } from "./browser-opus.js";
-import { BROWSER_OPUS_SAMPLE_RATE_HZ } from "./browser-opus.js";
 import { pcm16BytesToSamples, pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 import { initMediaKernel } from "@kuralle-syrinx/media-wasm/browser";
 import {
   SYRINX_AUDIO_ENVELOPE_NAME,
   TurnEpochMap,
+  type AudioMode,
   type TurnEndOwner,
   type TurnEndReason,
 } from "@kuralle-syrinx/core";
@@ -103,7 +105,7 @@ export type SyrinxStudioMessage =
       readonly turnId?: string;
       readonly sequence: number;
       readonly sampleRateHz: number;
-      readonly encoding: "pcm_s16le";
+      readonly encoding: "pcm_s16le" | "opus";
       readonly channels: 1;
       readonly byteLength: number;
       readonly durationMs: number;
@@ -161,6 +163,7 @@ export interface SyrinxBrowserClientOptions {
   };
   readonly keepaliveIntervalMs?: number | false;
   readonly audioContext?: AudioContext;
+  readonly audioMode?: AudioMode;
   readonly jitterBuffer?: Omit<AudioJitterBufferOptions, "sampleRateHz">;
   readonly bargeIn?: false | {
     readonly minSpeechMs?: number;
@@ -263,6 +266,8 @@ export class SyrinxBrowserClient {
       for (const resampler of resamplers.values()) resampler.close();
       resamplers.clear();
     }
+    this.replaceOpusCodec(null);
+    this.wireCodec = "pcm_s16le";
     this.transport.disconnect(code, reason);
   }
 
@@ -620,20 +625,31 @@ export class SyrinxBrowserClient {
       return;
     }
     try {
-      this.opusCodec = await createBrowserOpusCodec(BROWSER_OPUS_SAMPLE_RATE_HZ);
+      const codec = await createBrowserOpusCodec({ mode: this.options.audioMode });
+      if (this.cleanClose) {
+        codec.close();
+        return;
+      }
+      this.replaceOpusCodec(codec);
       this.wireCodec = pickBrowserWireCodec(supported, true);
     } catch {
       this.opusLoadFailed = true;
-      this.opusCodec = null;
+      this.replaceOpusCodec(null);
       this.wireCodec = "pcm_s16le";
     }
     this.reportDownlinkCodecCapability();
   }
 
+  private replaceOpusCodec(codec: BrowserOpusCodec | null): void {
+    this.opusCodec?.close();
+    this.opusCodec = codec;
+  }
+
   private reportDownlinkCodecCapability(): void {
     if (!this.transport.connected) return;
     const downlinkEncoding = this.opusCodec ? "opus" : "pcm_s16le";
-    this.sendJson({ type: "codec_capability", downlinkEncoding });
+    const { audioMode } = this.options;
+    this.sendJson({ type: "codec_capability", downlinkEncoding, ...(audioMode ? { audioMode } : {}) });
   }
 
   private encodeUplinkPcm(
@@ -642,6 +658,7 @@ export class SyrinxBrowserClient {
     options: { readonly contextId?: string; readonly sequence?: number },
   ): Uint8Array[] {
     const turnEpoch = this.turnEpochFor(options.contextId);
+    const { audioMode } = this.options;
     if (this.wireCodec === "opus" && this.opusCodec) {
       const frames: Uint8Array[] = [];
       let seq: number | undefined = options.sequence;
@@ -651,13 +668,13 @@ export class SyrinxBrowserClient {
         : resamplerFor(this.uplinkResamplers, sampleRateHz, this.opusCodec.sampleRateHz).processPcm16(samples);
       for (const opus of this.opusCodec.encodePcm16Frame(wireSamples, true)) {
         const sequence = this.nextAudioSequence(seq);
-        frames.push(encodeBrowserOpusEnvelope(opus, this.opusCodec.sampleRateHz, { turnEpoch, sequence }));
+        frames.push(encodeBrowserOpusEnvelope(opus, this.opusCodec.sampleRateHz, { turnEpoch, sequence, audioMode }));
         seq = sequence;
       }
       return frames;
     }
     const sequence = this.nextAudioSequence(options.sequence);
-    return [encodeBrowserPcmEnvelope(bytes, sampleRateHz, { turnEpoch, sequence })];
+    return [encodeBrowserPcmEnvelope(bytes, sampleRateHz, { turnEpoch, sequence, audioMode })];
   }
 
   private requireOpenTransport(): ClientTransport {
@@ -809,7 +826,7 @@ function parseStudioMessage(value: unknown): SyrinxStudioMessage {
       turnId: optionalString(value.turnId, "tts_chunk.turnId"),
       sequence: requiredNonNegativeInteger(value.sequence, "tts_chunk.sequence"),
       sampleRateHz: requiredPositiveInteger(value.sampleRateHz, "tts_chunk.sampleRateHz"),
-      encoding: requiredLiteral(value.encoding, "pcm_s16le", "tts_chunk.encoding"),
+      encoding: parseWireCodec(value.encoding, "tts_chunk.encoding"),
       channels: requiredLiteral(value.channels, 1, "tts_chunk.channels"),
       byteLength: requiredNonNegativeInteger(value.byteLength, "tts_chunk.byteLength"),
       durationMs: requiredNonNegativeInteger(value.durationMs, "tts_chunk.durationMs"),
@@ -871,14 +888,10 @@ function parseStudioMessage(value: unknown): SyrinxStudioMessage {
 function parseReadyAudio(value: unknown): SyrinxReadyAudio {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw new Error("ready.audio must be an object");
-  const encoding = value.encoding;
-  if (encoding !== "pcm_s16le" && encoding !== "opus") {
-    throw new Error("ready.audio.encoding must be pcm_s16le or opus");
-  }
   return {
     inputSampleRateHz: requiredPositiveInteger(value.inputSampleRateHz, "ready.audio.inputSampleRateHz"),
     outputSampleRateHz: requiredPositiveInteger(value.outputSampleRateHz, "ready.audio.outputSampleRateHz"),
-    encoding,
+    encoding: parseWireCodec(value.encoding, "ready.audio.encoding"),
     supportedInputCodecs: parseSupportedInputCodecs(value.supportedInputCodecs),
     channels: requiredLiteral(value.channels, 1, "ready.audio.channels"),
     binaryEnvelope: value.binaryEnvelope === undefined
@@ -886,6 +899,11 @@ function parseReadyAudio(value: unknown): SyrinxReadyAudio {
       : requiredLiteral(value.binaryEnvelope, SYRINX_AUDIO_ENVELOPE_NAME, "ready.audio.binaryEnvelope"),
     rawBinaryInput: optionalBoolean(value.rawBinaryInput, "ready.audio.rawBinaryInput"),
   };
+}
+
+function parseWireCodec(value: unknown, name: string): BrowserWireCodec {
+  if (value !== "pcm_s16le" && value !== "opus") throw new Error(`${name} must be pcm_s16le or opus`);
+  return value;
 }
 
 function parseSupportedInputCodecs(value: unknown): readonly string[] | undefined {
