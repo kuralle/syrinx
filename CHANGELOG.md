@@ -2,7 +2,22 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
-## Unreleased
+## 6.0.0 — 2026-12-25
+
+This is a major release. It moves media processing to WebAssembly, puts Node and Workers on one
+transport, and replaces the audio wire format.
+
+### Upgrade from 5.0.0
+
+- **Browser and custom websocket clients:** upgrade the client and the server together. Binary audio
+  now uses `syrinx.audio.v2` framing; `syrinx.audio.v1` is gone.
+- **`silero-vad`:** remove `model_path`, `model_bytes` and `model_url`. The model is inside the
+  WebAssembly kernel. Pass `wasm_module` only to supply the kernel yourself.
+- **`ProviderFallback`:** use `SttFailoverPool`, `TtsFailoverPool` or `DuplexFailoverPool`.
+- **Native duplex fronts:** user and assistant turns now have separate timelines. Handle
+  `user.turn_committed` and the `assistant.response_*` packets.
+- **`core` imports:** some unused exports are removed. The list is below.
+- **Edge telephony:** a `start` message must have a valid `mediaFormat`, or the call is rejected.
 
 ### Breaking — `silero-vad`: a Rust WebAssembly kernel replaces ONNX Runtime
 
@@ -67,6 +82,8 @@ It now shares reconnect, replay and cancellation with the other TTS plugins.
 
 - `realtime`: a delegate call with no query is now an `InvalidInput` error.
 - `openai-tts`, `vap` and `server-websocket` release their resamplers when a turn or session ends.
+- `create-syrinx-agent`: a new project now gets the same version of every Syrinx package. The provider
+  packages were still pinned to `^4.3.0`.
 
 ## 5.0.0 — 2026-12-25
 

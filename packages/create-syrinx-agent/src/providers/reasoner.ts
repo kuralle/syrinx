@@ -1,7 +1,7 @@
 import type { ReasonerProvider } from "../options.js";
 import type { ReasonerProviderEmission } from "./types.js";
 
-const PKG_VERSION = "^4.3.0";
+const PKG_VERSION = "^6.0.0";
 const OPENAI_SDK_VERSION = "^3.0.67";
 const AI_SDK_VERSION = "^6.0.0";
 const MASTRA_CORE_VERSION = "^1.41.0";
