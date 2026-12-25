@@ -6,6 +6,7 @@ import {
   liveCascadedPipeline,
   type LiveSessionEnv,
 } from "./live-session.js";
+import { LOCATION_HINT, healthResponse } from "./placement.js";
 
 export interface Env extends LiveSessionEnv {
   VOICE_CONVERSATIONS: DurableObjectNamespace;
@@ -50,22 +51,22 @@ export class TelnyxVoiceConversation extends withVoice<Env, typeof Agent<Env>>(A
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/health") return new Response("ok");
+    if (url.pathname === "/health") return healthResponse(request);
     if (url.pathname === "/recordings") return await listRecordings(url, env);
     if (url.pathname === "/incoming-call") return await twilioIncomingCallResponse(request, url);
     if (url.pathname === "/telnyx-stream-start") return await telnyxStreamStartResponse(request, url);
     const sessionId = url.searchParams.get("sessionId") ?? crypto.randomUUID();
     if (url.pathname === "/twilio") {
       const id = env.TWILIO_VOICE_CONVERSATIONS.idFromName(sessionId);
-      return await env.TWILIO_VOICE_CONVERSATIONS.get(id).fetch(request);
+      return await env.TWILIO_VOICE_CONVERSATIONS.get(id, { locationHint: LOCATION_HINT }).fetch(request);
     }
     if (url.pathname === "/telnyx") {
       const id = env.TELNYX_VOICE_CONVERSATIONS.idFromName(sessionId);
-      return await env.TELNYX_VOICE_CONVERSATIONS.get(id).fetch(request);
+      return await env.TELNYX_VOICE_CONVERSATIONS.get(id, { locationHint: LOCATION_HINT }).fetch(request);
     }
     if (url.pathname !== "/ws") return new Response("not found", { status: 404 });
     const id = env.VOICE_CONVERSATIONS.idFromName(sessionId);
-    return await env.VOICE_CONVERSATIONS.get(id).fetch(request);
+    return await env.VOICE_CONVERSATIONS.get(id, { locationHint: LOCATION_HINT }).fetch(request);
   },
 };
 
