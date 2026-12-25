@@ -59,6 +59,10 @@ Facts to get right when you write code with Syrinx:
 - [Browser client](https://syrinx.asyncdot.com/reference/browser-client/): Microphone, playback, messages and session views
 - [Usage and pricing](https://syrinx.asyncdot.com/reference/usage-and-pricing/): Usage counts, cost estimates and spend limits
 
+## Engineering blog
+
+- [Sub-second cascaded voice on Cloudflare Workers](https://syrinx.asyncdot.com/blog/sub-second-cascaded-voice-on-cloudflare-workers/): Measured latency breakdown, the reasoning effort trap, Talker and Thinker code, and an SOP to get under 1 second
+
 ## Repository
 
 - [Source code](https://github.com/kuralle/syrinx): The pnpm monorepo

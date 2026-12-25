@@ -92,6 +92,10 @@ export default defineConfig({
             { slug: 'reference/usage-and-pricing' },
           ],
         },
+        {
+          label: 'Engineering Blog',
+          items: [{ slug: 'blog/sub-second-cascaded-voice-on-cloudflare-workers' }],
+        },
       ],
     }),
   ],
