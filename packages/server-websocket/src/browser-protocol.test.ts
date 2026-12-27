@@ -207,6 +207,22 @@ describe("browser uplink", () => {
     expect(errors()).toEqual([]);
   });
 
+  it("opens a new turn for a client that never names its turns", async () => {
+    let opened = 0;
+    const { socket, received, session, push } = await openBrowser({ contextId: () => `turn-${opened++}` });
+    const turns = collectPackets(session.bus, "turn.change");
+    socket.emit(audioMessage({ contextId: undefined }));
+    socket.emit(envelope({ turnEpoch: 0 }));
+    await waitForCondition(() => received.length === 2);
+    push(Route.Main, { kind: "eos.turn_complete", contextId: "turn-0", text: "Hi.", transcripts: [] });
+    await sleep(10);
+    socket.emit(audioMessage({ contextId: undefined }));
+    socket.emit(envelope({ turnEpoch: 0 }));
+    await waitForCondition(() => received.length === 4 && turns.length > 0);
+    expect(received.map((packet) => packet.contextId)).toEqual(["turn-0", "turn-0", "turn-1", "turn-1"]);
+    expect(turns).toEqual([expect.objectContaining({ contextId: "turn-1", previousContextId: "turn-0" })]);
+  });
+
   it("allows different sample rates on different turns and records sequence gaps", async () => {
     const { socket, received, metrics } = await openBrowser();
     socket.emit(audioMessage({ sampleRateHz: 48000, sequence: 1 }));

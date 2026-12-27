@@ -9,6 +9,7 @@ export interface ManagedSession {
   readonly id: string;
   readonly session: VoiceAgentSession;
   currentContextId: string;
+  endedContextId?: string;
   readonly contextSampleRates: Map<string, number>;
   readonly inputSequence: AudioSequenceState;
   readonly turnMetricsTurns: Map<string, TurnTimestampState>;

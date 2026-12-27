@@ -132,7 +132,8 @@ describe("attachWebRtcSession", () => {
     await waitForCondition(() => peer.of("turn_change").length > 0, 2_000);
     expect(peer.of("turn_change")).toEqual([{ type: "turn_change", turnId: "typed", turnEpoch: 3 }]);
     handle.onUserAudio(new Uint8Array(640), 16_000);
-    expect(heard.at(-1)).toMatchObject({ contextId: "typed" });
+    expect(heard.at(-1)).toMatchObject({ contextId: "turn-2" });
+    await waitForCondition(() => peer.of("turn_change").length > 1);
 
     speak("typed", "Hi.", 20);
     speak("proactive", "By the way.", 20);
@@ -140,7 +141,7 @@ describe("attachWebRtcSession", () => {
     const played = peer.log.findIndex((entry) => entry["contextId"] === "proactive");
     expect(announced).toBeGreaterThan(-1);
     expect(announced).toBeLessThan(played);
-    expect(peer.of("turn_change")).toHaveLength(2);
+    expect(peer.of("turn_change").map((entry) => entry["turnId"])).toEqual(["typed", "turn-2", "proactive"]);
   });
 
   it("uses the epoch the client assigned to a turn", async () => {
@@ -195,6 +196,17 @@ describe("attachWebRtcSession", () => {
     expect(sent.every((entry) => entry["sampleRateHz"] === 48_000)).toBe(true);
     expect(sentBytes).toBeGreaterThan(18_000);
     expect(sentBytes).toBeLessThanOrEqual(19_200);
+  });
+
+  it("puts what the caller says after a finished turn on a new turn", async () => {
+    const { session, handle, heard, emit } = await call();
+    const turns = collectPackets(session.bus, "turn.change");
+    handle.onUserAudio(new Uint8Array(640), 16_000);
+    emit(Route.Main, { kind: "eos.turn_complete", contextId: "turn-1", text: "Hi.", transcripts: [] });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    handle.onUserAudio(new Uint8Array(640), 16_000);
+    await waitForCondition(() => turns.length === 1);
+    expect(heard.map((packet) => packet.contextId)).toEqual(["turn-1", "turn-2"]);
   });
 
   it("answers bad input with an error and keeps the call up", async () => {

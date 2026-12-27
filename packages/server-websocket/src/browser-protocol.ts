@@ -27,6 +27,7 @@ import { closeSocket, sendCapped, sendJsonCapped, socketDataToText } from "./soc
 import { gapValue, requireTtsAudioSampleRate, samplesPerFrame, splitFrames } from "./transport-helpers.js";
 import { announceTurnEpoch } from "./turn-epoch.js";
 import { TurnMetricsTracker } from "./turn-metrics.js";
+import { onUserTurnEnd } from "./user-turn-end.js";
 
 export type BrowserPlayout =
   | { readonly mode: "paced"; readonly frameDurationMs: number; readonly maxQueuedMs: number }
@@ -89,6 +90,13 @@ export class BrowserProtocol implements ConnectionProtocol {
       finalizeOnTtsEnd: clientPlayout,
     }).wire(disposers);
     forwardSessionEvents(session, disposers, (message) => this.send(message));
+    disposers.push(
+      onUserTurnEnd(session.bus, ({ contextId }) => {
+        this.options.sessionStore.update(managed.id, (stored) => {
+          stored.endedContextId = contextId;
+        });
+      }),
+    );
     const mixer = backgroundAudio ? new BackgroundAudioMixer(backgroundAudio) : undefined;
     if (clientPlayout) this.wireClientPlayout(session, disposers, mixer);
     else this.wirePacedPlayout(session, disposers, playout, mixer);
@@ -150,7 +158,7 @@ export class BrowserProtocol implements ConnectionProtocol {
   }
 
   private receiveAudio(
-    { session, currentContextId, contextSampleRates, inputSequence }: ManagedSession,
+    { session, currentContextId, endedContextId, contextSampleRates, inputSequence }: ManagedSession,
     inbound: {
       readonly audio: Uint8Array;
       readonly sampleRateHz: number;
@@ -161,7 +169,8 @@ export class BrowserProtocol implements ConnectionProtocol {
     turnReason: string,
   ): string {
     const { inputSampleRateHz } = this.options;
-    const contextId = inbound.contextId ?? currentContextId;
+    const contextId =
+      inbound.contextId ?? (currentContextId === endedContextId ? this.newContextId() : currentContextId);
     changeTurn(session, contextId, currentContextId, turnReason);
     rememberContextSampleRate(contextSampleRates, contextId, inbound.sampleRateHz);
     rememberInputSequence(session, inputSequence, contextId, inbound.sequence);

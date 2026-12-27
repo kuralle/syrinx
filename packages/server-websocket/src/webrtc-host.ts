@@ -1,6 +1,6 @@
 import { TurnEpochMap, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import { closeStreamingResamplers, type StreamingPcm16Resampler } from "@kuralle-syrinx/core/audio";
-import { applyControlMessage, parseClientMessage } from "./client-message.js";
+import { applyControlMessage, changeTurn, parseClientMessage } from "./client-message.js";
 import { resampleAudioBytes } from "./inbound-audio.js";
 import { forwardSessionEvents, sendInterruption } from "./session-events.js";
 import { announceTurnEpoch } from "./turn-epoch.js";
@@ -50,6 +50,7 @@ export class WebRtcSessionHost implements WebRtcSessionHandle {
   private readonly interruptedContextIds = new Set<string>();
   private readonly disposers: Array<() => void> = [];
   private currentContextId: string;
+  private endedContextId: string | null = null;
   private closed = false;
 
   constructor(
@@ -91,6 +92,11 @@ export class WebRtcSessionHost implements WebRtcSessionHandle {
     if (this.closed) return;
     const audio = resampleAudioBytes(pcm16, sampleRateHz, this.inputSampleRateHz, this.inboundResamplers);
     if (audio.byteLength === 0) return;
+    if (this.currentContextId === this.endedContextId) {
+      this.currentContextId = this.newContextId();
+      changeTurn(this.session, this.currentContextId, this.endedContextId, "webrtc_audio_turn");
+      this.announce(this.currentContextId);
+    }
     this.session.media.pushInbound(
       audio,
       this.inputSampleRateHz,
@@ -141,6 +147,7 @@ export class WebRtcSessionHost implements WebRtcSessionHandle {
       }),
       onUserTurnEnd(this.session.bus, ({ contextId }) => {
         this.interruptedContextIds.delete(contextId);
+        this.endedContextId = contextId;
       }),
     );
   }
