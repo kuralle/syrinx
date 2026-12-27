@@ -34,6 +34,7 @@ describe("transcript-views", () => {
       {
         role: "user",
         text: "hello",
+        contextId: "t1",
         iuId: formatTranscriptIuId(user),
         state: "committed",
       },

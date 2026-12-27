@@ -35,7 +35,8 @@ export class SummarizingHistoryCompactor implements HistoryCompactor {
       }
     }
     const trimmed = summary.trim();
-    return trimmed.length > 0 ? [{ role: "system", content: trimmed }] : [];
+    if (!trimmed) throw new Error("The summariser returned no summary");
+    return [{ role: "system", content: trimmed }];
   }
 }
 

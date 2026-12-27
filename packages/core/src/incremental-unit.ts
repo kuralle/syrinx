@@ -10,5 +10,5 @@ export interface IncrementalUnit {
   readonly id: IncrementalUnitId;
   readonly kind: "user_turn" | "assistant_response" | "tts_segment";
   state: IuState;
-  committedPrefix?: { chars?: number; ms?: number };
+  committedPrefix?: { chars?: number; ms?: number; cutShort?: boolean };
 }

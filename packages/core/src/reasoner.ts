@@ -7,6 +7,7 @@ export interface ReasonerPrewarmContext {
 export interface ReasonerCapabilities {
   prewarm?(ctx: ReasonerPrewarmContext): Promise<void>;
   prepare?(userTextSoFar: string): Promise<void>;
+  settle?(heard: readonly ReasonerMessage[]): Promise<void>;
 }
 
 export interface Reasoner extends ReasonerCapabilities {
@@ -20,6 +21,8 @@ export interface ReasonerTurn {
   readonly messages: readonly ReasonerMessage[];
   readonly toolArgs?: Record<string, unknown>;
   readonly signal: AbortSignal;
+  readonly turnId?: string;
+  readonly confirmed?: Promise<void>;
   readonly resume?: { readonly runId: string; readonly data: unknown };
 }
 
@@ -27,6 +30,8 @@ export interface ReasonerMessage {
   readonly role: "system" | "user" | "assistant" | "tool";
   readonly content: string;
   readonly toolCallId?: string;
+  readonly turnId?: string;
+  readonly cutShort?: boolean;
 }
 
 export type ReasoningStage = "retrieval" | "routing" | "tool";

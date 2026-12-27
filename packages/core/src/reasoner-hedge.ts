@@ -1,6 +1,6 @@
 import { Route, type PipelineBus } from "./pipeline-bus.js";
 import * as make from "./packet-factories.js";
-import type { ComposedReasoner, Reasoner, ReasonerPrewarmContext, ReasonerTurn, ReasoningPart } from "./reasoner.js";
+import type { ComposedReasoner, Reasoner, ReasonerMessage, ReasonerPrewarmContext, ReasonerTurn, ReasoningPart } from "./reasoner.js";
 import { TimerScheduler, type Scheduler } from "./scheduler.js";
 
 export interface HedgedReasonerOptions {
@@ -51,6 +51,10 @@ export class HedgedReasoner implements ComposedReasoner {
 
   async prepare(userTextSoFar: string): Promise<void> {
     await Promise.all([this.opts.primary.prepare?.(userTextSoFar), this.opts.backup.prepare?.(userTextSoFar)]);
+  }
+
+  async settle(heard: readonly ReasonerMessage[]): Promise<void> {
+    await Promise.all([this.opts.primary.settle?.(heard), this.opts.backup.settle?.(heard)]);
   }
 
   stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {

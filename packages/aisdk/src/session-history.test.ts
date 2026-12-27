@@ -86,3 +86,19 @@ describe("an \"okay\" while the agent is talking", () => {
     expect(turns).toHaveLength(2);
   });
 });
+
+describe("what is saved of a call", () => {
+  it("is the whole call, also when the model is told only the last turns", async () => {
+    const call = await openCall({ max_history_turns: 1 });
+    for (const turn of [1, 2, 3]) await call.ask(turn);
+    await session!.close();
+    expect((await call.saved()).map((message) => message.content)).toEqual([
+      "Question 1.",
+      "ok",
+      "Question 2.",
+      "ok",
+      "Question 3.",
+      "ok",
+    ]);
+  });
+});

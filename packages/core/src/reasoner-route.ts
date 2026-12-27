@@ -1,6 +1,6 @@
 import { Route, type PipelineBus } from "./pipeline-bus.js";
 import * as make from "./packet-factories.js";
-import type { ComposedReasoner, Reasoner, ReasonerPrewarmContext, ReasonerTurn, ReasoningPart } from "./reasoner.js";
+import type { ComposedReasoner, Reasoner, ReasonerMessage, ReasonerPrewarmContext, ReasonerTurn, ReasoningPart } from "./reasoner.js";
 
 export interface ReasonerRoute {
   readonly id: string;
@@ -26,6 +26,10 @@ export class RoutingReasoner implements ComposedReasoner {
 
   async prepare(userTextSoFar: string): Promise<void> {
     await Promise.all(this.opts.routes.map((route) => route.reasoner.prepare?.(userTextSoFar)));
+  }
+
+  async settle(heard: readonly ReasonerMessage[]): Promise<void> {
+    await Promise.all(this.opts.routes.map((route) => route.reasoner.settle?.(heard)));
   }
 
   stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {

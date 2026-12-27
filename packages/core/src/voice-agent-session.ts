@@ -648,6 +648,7 @@ export class VoiceAgentSession {
     this.watchdogs.dispose();
     this.stopAwaitingCallerWords();
     this.observabilityObserver.dispose();
+    for (const contextId of this.playout.clock.activeContexts()) this.commitHeardReply(contextId);
     this.playout.clearAll();
     for (const contextId of this.pendingInteractionPlayoutTimers) {
       this.scheduler.cancel(interactionPlayoutTimerKey(contextId));
@@ -1965,7 +1966,8 @@ export class VoiceAgentSession {
   private commitHeardReply(contextId: string): HeardPrefixVerdict {
     const commit = this.playout.commitBargeIn(contextId);
     this.segmentation.onAssistantBargeIn(contextId, commit.playedOutMs);
-    this.segmentation.setAssistantHeardPrefix(contextId, commit.heard, commit.playedOutMs);
+    const isCutShort = this.generatingContextIds.has(contextId) || !this.playout.isAllHeard(contextId, commit);
+    this.segmentation.setAssistantHeardPrefix(contextId, commit.heard, commit.playedOutMs, isCutShort);
     return commit;
   }
 

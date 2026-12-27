@@ -62,6 +62,11 @@ export class PlayoutLedger {
     return { ...prefix, playedOutMs };
   }
 
+  isAllHeard(contextId: string, { heard }: HeardPrefixVerdict): boolean {
+    const words = (text: string): string => text.replace(/\s+/g, "");
+    return words(heard) === words(this.emittedText(contextId));
+  }
+
   clear(contextId: string): void {
     this.clock.release(contextId);
     this.emittedTextByContext.delete(contextId);

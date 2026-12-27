@@ -25,7 +25,6 @@ import {
   type RetryConfig,
   InMemoryIuLedger,
   type IuLedger,
-  type TranscriptMessage,
   type TranscriptViews,
   type SttInterimPacket,
   type SttResultPacket,
@@ -63,6 +62,8 @@ export interface RunStore {
 }
 
 interface SpeculativeHold {
+  readonly confirmed: Promise<void>;
+  readonly confirm: () => void;
   readonly buffered: Array<() => void>;
   state: "held" | "failed" | "released";
 }
@@ -116,11 +117,10 @@ export class ReasoningBridge implements VoicePlugin {
   private prewarmTimeoutMs: number = 10_000;
   private maxHistoryTurns: number = 12;
   private history: HistoryMessage[] = [];
+  private summary: readonly ReasonerMessage[] = [];
+  private summarizedCount = 0;
   private compactionInFlight = false;
-  private readonly transientContextMessages = new Set<{
-    role: "system";
-    content: string;
-  }>();
+  private readonly transientContextMessages = new Set<ReasonerMessage>();
   private activeGeneration: { contextId: string; controller: AbortController } | null = null;
   private preparedText = "";
   private speculativeDraft: {
@@ -164,6 +164,10 @@ export class ReasoningBridge implements VoicePlugin {
     const message = { role: "system" as const, content: text };
     this.history.push(message);
     this.transientContextMessages.add(message);
+    const [oldest] = this.transientContextMessages;
+    if (!oldest || this.transientContextMessages.size <= this.maxHistoryTurns * 2) return;
+    this.transientContextMessages.delete(oldest);
+    this.history.splice(this.history.indexOf(oldest), 1);
   }
 
   bindIuLedger(ledger: IuLedger): void {
@@ -205,6 +209,7 @@ export class ReasoningBridge implements VoicePlugin {
     if (this.opts.sessionStore && this.opts.sessionId) {
       const stored = await this.opts.sessionStore.load(this.opts.sessionId);
       this.history = stored.map((message) => ({ ...message }));
+      this.maybeCompactHistory("");
     }
 
     this.disposers.push(
@@ -228,6 +233,7 @@ export class ReasoningBridge implements VoicePlugin {
         ) {
           if (!this.sessionOwnsSegmentation) this.iuLedger.commit(draft.id);
           draft.hold.state = "released";
+          draft.hold.confirm();
           this.speculativeDraft = null;
           this.metric(eos.contextId, "speculative.draft_promoted");
           for (const flush of draft.hold.buffered.splice(0)) flush();
@@ -241,8 +247,7 @@ export class ReasoningBridge implements VoicePlugin {
         if (!this.sessionOwnsSegmentation || !this.transcriptViews) return;
         const done = pkt as { contextId: string };
         this.maybeCompactHistory(done.contextId);
-        this.trimHistory();
-        this.persistHistory();
+        void this.persistHistory();
       }),
 
       bus.on("tts.text", (pkt: unknown) => {
@@ -326,7 +331,11 @@ export class ReasoningBridge implements VoicePlugin {
     const id = this.iuIdFor(contextId);
     if (!this.sessionOwnsSegmentation) this.iuLedger.add({ id, kind: "user_turn", state: "hypothesized" });
     const controller = new AbortController();
-    const hold: SpeculativeHold = { buffered: [], state: "held" };
+    let confirm = (): void => undefined;
+    const confirmed = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
+    const hold: SpeculativeHold = { buffered: [], state: "held", confirmed, confirm };
     this.speculativeDraft = { contextId, userText, controller, hold, id };
     await this.processTurn(userText, contextId, { hold, controller });
   }
@@ -517,14 +526,19 @@ export class ReasoningBridge implements VoicePlugin {
           const resuming = pending !== null;
           const tagged = tagging?.enabled === true && !resuming;
           let filter = tagged ? new TurnCompletionStreamFilter() : null;
-          const history = this.reasonerMessages(contextId, absorbedContextIds);
+          const history = this.reasonerMessages([contextId, ...absorbedContextIds]);
           const messages =
             tagged && tagging.injectPromptMixin !== false
               ? [{ role: "system" as const, content: TURN_COMPLETION_PROMPT_MIXIN }, ...history]
               : history;
-          const turn: ReasonerTurn = pending
-            ? { userText, messages, signal, resume: { runId: pending.runId, data: userText } }
-            : { userText, messages, signal };
+          const turn: ReasonerTurn = {
+            userText,
+            messages,
+            signal,
+            turnId: contextId,
+            ...(hold ? { confirmed: hold.confirmed } : {}),
+            ...(pending ? { resume: { runId: pending.runId, data: userText } } : {}),
+          };
           const emitText = (text: string): void => {
             if (text === "") return;
             reply += text;
@@ -811,6 +825,8 @@ export class ReasoningBridge implements VoicePlugin {
     this.releaseHeldTurn();
     this.activeGeneration?.controller.abort();
     this.activeGeneration = null;
+    await this.persistHistory();
+    await this.reasoner.settle?.(this.reasonerMessages()).catch((err: unknown) => this.metric("", "llm.settle_failed", String(err)));
     for (const dispose of this.disposers.splice(0)) dispose();
     this.spokenByContext.clear();
     this.turnUserText.clear();
@@ -824,75 +840,48 @@ export class ReasoningBridge implements VoicePlugin {
   }
 
   private seedMessagesForPrewarm(): readonly ReasonerMessage[] {
-    return this.history.filter(
-      (message) =>
-        !this.transientContextMessages.has(message as { role: "system"; content: string }),
-    );
+    return this.reasonerMessages().filter((message) => !this.transientContextMessages.has(message));
   }
 
   private rememberTurn(userText: string, assistantText: string, contextId: string): void {
-    const resolvedUserText = this.effectiveTurnUserText(contextId, userText);
-    if (!this.sessionOwnsSegmentation || !this.transcriptViews) {
-      const assistantMsg = { role: "assistant" as const, content: assistantText };
-      this.history.push({ role: "user", content: resolvedUserText }, assistantMsg);
-      this.assistantMsgByContext.set(contextId, assistantMsg);
-      if (!this.sessionOwnsSegmentation) {
-        this.iuLedger.commit(this.assistantIuIdFor(contextId));
-      }
-      this.maybeCompactHistory(contextId);
-      this.trimHistory();
-      this.persistHistory();
-      return;
-    }
-    if (!this.sessionOwnsSegmentation) {
-      this.iuLedger.commit(this.assistantIuIdFor(contextId));
-    }
+    if (this.sessionOwnsSegmentation && this.transcriptViews) return;
+    const assistantMsg = { role: "assistant" as const, content: assistantText };
+    this.history.push({ role: "user", content: this.effectiveTurnUserText(contextId, userText) }, assistantMsg);
+    this.assistantMsgByContext.set(contextId, assistantMsg);
+    if (!this.sessionOwnsSegmentation) this.iuLedger.commit(this.assistantIuIdFor(contextId));
+    this.maybeCompactHistory(contextId);
+    void this.persistHistory();
   }
 
-  private reasonerMessages(contextId: string, absorbedContextIds: readonly string[]): readonly ReasonerMessage[] {
-    if (this.sessionOwnsSegmentation && this.transcriptViews) {
-      const current = [contextId, ...absorbedContextIds];
-      return this.withStoredHistory(
-        this.history,
-        this.transcriptViews
-          .committedTranscript()
-          .filter((message) => !current.some((id) => message.iuId.startsWith(`${id}:`))),
-      );
-    }
-    return this.history;
+  private reasonerMessages(unansweredContextIds: readonly string[] = []): readonly ReasonerMessage[] {
+    const talk = this.conversation(unansweredContextIds);
+    const recent = this.opts.historyCompaction
+      ? talk.slice(this.summarizedCount)
+      : talk.slice(-this.maxHistoryTurns * 2);
+    return [...this.history.filter((message) => message.role === "system"), ...this.summary, ...recent];
   }
 
-  private persistedMessages(): readonly ReasonerMessage[] {
-    const stored = this.history.filter(
-      (message) => !this.transientContextMessages.has(message as { role: "system"; content: string }),
-    );
+  private conversation(unansweredContextIds: readonly string[] = []): readonly ReasonerMessage[] {
+    const stored = this.history.filter((message) => message.role !== "system");
     if (!this.sessionOwnsSegmentation || !this.transcriptViews) return stored;
-    return this.withStoredHistory(stored, this.transcriptViews.committedTranscript());
+    const spoken = this.transcriptViews
+      .committedTranscript()
+      .filter((message) => !unansweredContextIds.includes(message.contextId))
+      .map(({ role, text, contextId, cutShort }) => ({ role, content: text, turnId: contextId, ...(cutShort ? { cutShort } : {}) }));
+    return [...stored, ...spoken];
   }
 
-  private withStoredHistory(
-    stored: readonly ReasonerMessage[],
-    transcript: readonly TranscriptMessage[],
-  ): readonly ReasonerMessage[] {
-    const spoken = transcript.map((message) => ({ role: message.role, content: message.text }));
-    const system = stored.filter((message) => message.role === "system");
-    const conversation = [...stored.filter((message) => message.role !== "system"), ...spoken];
-    return [...system, ...conversation.slice(-this.maxHistoryTurns * 2)];
-  }
-
-  private persistHistory(): void {
-    const store = this.opts.sessionStore;
-    const sessionId = this.opts.sessionId;
-    if (!store || !sessionId) return;
+  private async persistHistory(): Promise<void> {
+    const { sessionStore, sessionId } = this.opts;
+    if (!sessionStore || !sessionId) return;
+    const system = this.history.filter((message) => message.role === "system" && !this.transientContextMessages.has(message));
+    const messages = [...system, ...this.conversation()].map(({ role, content, toolCallId }) => ({
+      role,
+      content,
+      ...(toolCallId !== undefined ? { toolCallId } : {}),
+    }));
     try {
-      void Promise.resolve(
-        store.save(
-          sessionId,
-          this.persistedMessages().map((message) => ({ ...message })),
-        ),
-      ).catch(
-        () => undefined,
-      );
+      await sessionStore.save(sessionId, messages);
     } catch {
     }
   }
@@ -921,7 +910,7 @@ export class ReasoningBridge implements VoicePlugin {
       }
     }
     if (this.sessionOwnsSegmentation && this.transcriptViews) {
-      this.persistHistory();
+      void this.persistHistory();
       this.clearTurnState(contextId);
       this.bus?.push(Route.Background, {
         kind: "metric.conversation",
@@ -946,7 +935,6 @@ export class ReasoningBridge implements VoicePlugin {
         this.history.push({ role: "user", content: this.effectiveTurnUserText(contextId, userText) });
         if (spoken) this.history.push({ role: "assistant", content: spoken });
         this.maybeCompactHistory(contextId);
-        this.trimHistory();
       }
     }
     this.bus?.push(Route.Background, {
@@ -956,89 +944,63 @@ export class ReasoningBridge implements VoicePlugin {
       name: "llm.history_truncated_to_spoken",
       value: String(spoken.length),
     });
-    this.persistHistory();
+    void this.persistHistory();
     this.clearTurnState(contextId);
-  }
-
-  private trimHistory(): void {
-    const maxMessages = this.maxHistoryTurns * 2;
-    if (this.history.length > maxMessages) {
-      this.history = this.history.slice(this.history.length - maxMessages);
-    }
-    this.pruneAgedOutTracking();
-  }
-
-  private pruneAgedOutTracking(): void {
-    for (const [ctx, msg] of this.assistantMsgByContext) {
-      if (!this.history.includes(msg)) this.clearTurnState(ctx);
-    }
-    for (const message of this.transientContextMessages) {
-      if (!this.history.includes(message)) this.transientContextMessages.delete(message);
-    }
   }
 
   private maybeCompactHistory(contextId: string): void {
     const cfg = this.opts.historyCompaction;
     if (!cfg || this.compactionInFlight) return;
+    const recent = this.conversation().slice(this.summarizedCount);
     const highWaterTokens = cfg.highWaterTokens ?? 4_000;
-    if (estimateHistoryTokens(this.history) < highWaterTokens) return;
-    const retainMessages = cfg.retainMessages ?? 8;
-    const target = this.history;
-    const beforeLength = target.length;
-    const boundary = safeCompactionBoundary(target, Math.max(0, target.length - retainMessages));
+    if (estimateHistoryTokens(recent) < highWaterTokens && recent.length < this.maxHistoryTurns * 2) return;
+    const retainMessages = Math.min(cfg.retainMessages ?? 8, this.maxHistoryTurns);
+    const boundary = safeCompactionBoundary(recent, recent.length - retainMessages);
     if (boundary <= 0) return;
-    const toSummarize = target.slice(0, boundary);
     this.compactionInFlight = true;
+    const beforeMessages = this.reasonerMessages().length;
     this.bus?.push(Route.Background, {
       kind: "history_compaction",
       contextId,
       timestampMs: Date.now(),
       phase: "started",
-      beforeMessages: beforeLength,
+      beforeMessages,
     });
-    void this.runCompaction(cfg.compactor, target, toSummarize, boundary, beforeLength, contextId);
+    void this.runCompaction(cfg.compactor, recent.slice(0, boundary), beforeMessages, contextId);
   }
 
   private async runCompaction(
     compactor: HistoryCompactor,
-    target: HistoryMessage[],
-    toSummarize: readonly HistoryMessage[],
-    boundary: number,
-    beforeLength: number,
+    toSummarize: readonly ReasonerMessage[],
+    beforeMessages: number,
     contextId: string,
   ): Promise<void> {
+    let afterMessages: number | undefined;
     try {
-      let afterMessages: number | undefined;
-      try {
-        const summary = await compactor.compact(toSummarize);
-        if (this.history === target) {
-          target.splice(0, boundary, ...summary.map((message) => ({ ...message })));
-          this.pruneAgedOutTracking();
-          this.persistHistory();
-          afterMessages = this.history.length;
-        }
-      } catch (err) {
-        this.bus?.push(Route.Background, {
-          kind: "llm.error",
-          contextId,
-          timestampMs: Date.now(),
-          component: "bridge" as const,
-          category: categorizeLlmError(err),
-          cause: err instanceof Error ? err : new Error(String(err)),
-          isRecoverable: true,
-        });
-      }
+      this.summary = await compactor.compact([...this.summary, ...toSummarize]);
+      this.summarizedCount += toSummarize.length;
+      afterMessages = this.reasonerMessages().length;
+    } catch (err) {
       this.bus?.push(Route.Background, {
-        kind: "history_compaction",
+        kind: "llm.error",
         contextId,
         timestampMs: Date.now(),
-        phase: "committed",
-        beforeMessages: beforeLength,
-        ...(afterMessages !== undefined ? { afterMessages } : {}),
+        component: "bridge" as const,
+        category: categorizeLlmError(err),
+        cause: err instanceof Error ? err : new Error(String(err)),
+        isRecoverable: true,
       });
     } finally {
       this.compactionInFlight = false;
     }
+    this.bus?.push(Route.Background, {
+      kind: "history_compaction",
+      contextId,
+      timestampMs: Date.now(),
+      phase: "committed",
+      beforeMessages,
+      ...(afterMessages !== undefined ? { afterMessages } : {}),
+    });
   }
 
   private clearTurnState(contextId: string): void {

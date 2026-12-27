@@ -1,7 +1,7 @@
 import { categorizeLlmError, isRecoverable } from "./error-handler.js";
 import * as make from "./packet-factories.js";
 import { Route, type PipelineBus } from "./pipeline-bus.js";
-import type { ComposedReasoner, Reasoner, ReasonerPrewarmContext, ReasonerTurn, ReasoningPart } from "./reasoner.js";
+import type { ComposedReasoner, Reasoner, ReasonerMessage, ReasonerPrewarmContext, ReasonerTurn, ReasoningPart } from "./reasoner.js";
 import { RingBuffer } from "./ring-buffer.js";
 import { appendVoiceText } from "./voice-text.js";
 
@@ -40,6 +40,9 @@ export function createTalkerThinkerReasoner(opts: TalkerThinkerOptions): Compose
     },
     async prepare(userTextSoFar: string): Promise<void> {
       await Promise.all([opts.talker.prepare?.(userTextSoFar), opts.thinker.prepare?.(userTextSoFar)]);
+    },
+    async settle(heard: readonly ReasonerMessage[]): Promise<void> {
+      await Promise.all([opts.talker.settle?.(heard), opts.thinker.settle?.(heard)]);
     },
     stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {
       return new TalkerThinkerTurn(opts, labels, turn);

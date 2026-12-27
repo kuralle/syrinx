@@ -185,14 +185,14 @@ export class TurnSegmentation {
     this.ensureTranscriptSequence(id);
   }
 
-  setAssistantHeardPrefix(contextId: string, heardText: string, playedMs: number): void {
+  setAssistantHeardPrefix(contextId: string, heardText: string, playedMs: number, cutShort: boolean): void {
     if (this.isBackchannel(contextId)) return;
     const id = this.assistantIuId(contextId);
     this.transcriptTextByKey.set(iuStorageKey(id), heardText);
     this.ensureTranscriptSequence(id);
     const iu = this.ledger.get(id);
     if (!iu) return;
-    iu.committedPrefix = { ms: playedMs, chars: heardText.length };
+    iu.committedPrefix = { ms: playedMs, chars: heardText.length, cutShort };
   }
 
   speculativeTranscript(contextId?: string): readonly TranscriptMessage[] {

@@ -4,6 +4,8 @@ import type { IuLedger } from "./iu-ledger.js";
 export interface TranscriptMessage {
   readonly role: "user" | "assistant";
   readonly text: string;
+  readonly contextId: string;
+  readonly cutShort?: boolean;
   readonly iuId: string;
   readonly state: IuState;
 }
@@ -48,6 +50,8 @@ export function buildTranscriptView(
     out.push({
       role,
       text,
+      contextId: id.contextId,
+      ...(iu.committedPrefix?.cutShort ? { cutShort: true } : {}),
       iuId: formatTranscriptIuId(id),
       state: iu.state,
     });
