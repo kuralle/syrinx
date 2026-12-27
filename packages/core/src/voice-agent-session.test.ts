@@ -567,6 +567,27 @@ describe("VoiceAgentSession", () => {
       expect(events).toEqual([expect.objectContaining({ ttfaMs: 600, anchor: "speech_end" })]);
     });
 
+    it("reports the reply's latency when the client opens its next turn before the reply starts", async () => {
+      const { session, events } = await startLatencySession();
+
+      const t0 = 550_000;
+      pushPacket(session.bus, "vad.speech_ended", "asked", {}, t0);
+      await sleep(10);
+      completeTurn(session, "asked", "what are the lab fees", t0 + 200);
+      await sleep(10);
+      pushPacket(session.bus, "turn.change", "next", { previousContextId: "asked", reason: "websocket_audio_turn" }, t0 + 250);
+      await sleep(10);
+      pushPacket(session.bus, "llm.delta", "asked", { text: "Ten dollars." }, t0 + 900);
+      await sleep(10);
+      pushAudio(session, "asked", SILENT_10MS, t0 + 1150);
+      pushPacket(session.bus, "tts.end", "asked", {}, t0 + 1200);
+      await sleep(20);
+
+      expect(events).toEqual([
+        expect.objectContaining({ turnId: "asked", ttfaMs: 1150, eouDelayMs: 200, llmTtftMs: 700, ttsTtfbMs: 250 }),
+      ]);
+    });
+
     it("does not carry prior-context text stages into a new native turn", async () => {
       const exporter = new InMemoryMetricsExporter();
       const { session, events } = await startLatencySession({ metricsExporter: exporter });

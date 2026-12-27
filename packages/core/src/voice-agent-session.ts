@@ -1188,6 +1188,7 @@ export class VoiceAgentSession {
   }
 
   private carryTurnTimingAcrossContextChange(previousContextId: string, contextId: string): void {
+    if (this.generatingContextIds.has(previousContextId)) return;
     const previous = this.turnTimings.get(previousContextId);
     if (!previous) return;
     this.turnTimings.delete(previousContextId);
