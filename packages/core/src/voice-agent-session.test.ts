@@ -1572,45 +1572,145 @@ describe("VoiceAgentSession", () => {
     expect(metrics).toEqual([]);
   });
 
-  it("stops a reply that starts after the caller has already carried on talking", async () => {
-    const session = await startSession({ minInterruptionMs: 280 });
-    const interrupts = collectPackets(session.bus, "interrupt.tts");
-    const t0 = Date.now();
-    completeTurn(session, "turn-1", "I'm calling about my order.");
-    await sleep(5);
-    startSpeech(session, "turn-2", t0);
-    await sleep(5);
-    continueSpeech(session, "turn-2", t0 + 400);
-    await sleep(5);
-    pushAudio(session, "turn-1");
-    await sleep(5);
-    continueSpeech(session, "turn-2", t0 + 500);
-    await sleep(10);
+  describe("a caller who carries on before the reply is heard", () => {
+    async function callerCarriesOn() {
+      const session = await startSession({ minInterruptionMs: 280 }, { tts: stubPlugin({}) });
+      const played = collectPackets(session.bus, "tts.audio");
+      const ended = collectPackets(session.bus, "tts.end");
+      const interrupts = collectPackets(session.bus, "interrupt.tts");
+      completeTurn(session, "turn-1", "I'm calling about my order.");
+      await sleep(5);
+      startSpeech(session, "turn-2");
+      await sleep(5);
+      return {
+        session,
+        played: () => played.map(({ contextId }) => contextId),
+        ended: () => ended.map(({ contextId }) => contextId),
+        interrupted: () => interrupts.map(({ contextId }) => contextId),
+        reply: async () => {
+          pushAudio(session, "turn-1");
+          pushAudio(session, "turn-1");
+          pushPacket(session.bus, "tts.end", "turn-1");
+          await sleep(5);
+        },
+        hear: async (text: string) => {
+          pushPacket(session.bus, "stt.interim", "turn-2", { text });
+          await sleep(5);
+        },
+        stopTalking: async () => {
+          pushPacket(session.bus, "vad.speech_ended", "turn-2");
+          await sleep(5);
+        },
+      };
+    }
 
-    expect(interrupts.map(({ contextId }) => contextId)).toEqual(["turn-1"]);
+    it("never hears a reply to half of what they said", async () => {
+      const call = await callerCarriesOn();
+      await call.reply();
+      await call.hear("It was due on Tuesday");
+      await call.stopTalking();
+
+      expect(call.played()).toEqual([]);
+      expect(call.interrupted()).toEqual(["turn-1"]);
+    });
+
+    it("cancels the reply before its first sound when the words come first", async () => {
+      const call = await callerCarriesOn();
+      await call.hear("It was due on Tuesday");
+      await call.reply();
+      await call.stopTalking();
+
+      expect(call.played()).toEqual([]);
+      expect(call.interrupted()).toEqual(["turn-1"]);
+    });
+
+    it("cancels the reply when the words arrive after they stop talking", async () => {
+      const call = await callerCarriesOn();
+      await call.stopTalking();
+      await call.hear("It was due on Tuesday");
+      await call.reply();
+
+      expect(call.played()).toEqual([]);
+      expect(call.interrupted()).toEqual(["turn-1"]);
+    });
+
+    it("hears the whole reply once a cough or a hum is over", async () => {
+      const call = await callerCarriesOn();
+      await call.reply();
+      await call.hear("Mm-hmm.");
+      expect(call.played()).toEqual([]);
+      expect(call.ended()).toEqual([]);
+      await call.stopTalking();
+
+      expect(call.played()).toEqual(["turn-1", "turn-1"]);
+      expect(call.ended()).toEqual(["turn-1"]);
+      expect(call.interrupted()).toEqual([]);
+    });
+
+    it("keeps both halves of what they said, and not the answer they never heard", async () => {
+      const call = await callerCarriesOn();
+      pushPacket(call.session.bus, "llm.delta", "turn-1", { text: "What is your order number?" });
+      pushPacket(call.session.bus, "llm.done", "turn-1", { text: "What is your order number?" });
+      await sleep(5);
+      await call.reply();
+      await call.hear("It was due on Tuesday");
+      completeTurn(call.session, "turn-2", "It was due on Tuesday.");
+      await sleep(5);
+
+      expect(call.session.committedTranscript().map(({ role, text }) => [role, text])).toEqual([
+        ["user", "I'm calling about my order."],
+        ["user", "It was due on Tuesday."],
+      ]);
+    });
+
+    it("hears only the answer to their latest turn", async () => {
+      const call = await callerCarriesOn();
+      await call.reply();
+      completeTurn(call.session, "turn-2", "Okay.");
+      await call.stopTalking();
+      pushAudio(call.session, "turn-2");
+      await sleep(5);
+
+      expect(call.played()).toEqual(["turn-2"]);
+    });
   });
 
   it.each([
-    ["a short noise that ended before the reply started", true],
-    ["noise that never stopped since before the turn ended", false],
-  ])("lets the reply play over %s", async (_name, afterTheTurn) => {
+    ["an agent without a voice", false],
+    ["a call switched to text", true],
+  ])("keeps the written reply of %s in the transcript when the next turn comes", async (_case, hasVoice) => {
+    const session = await startSession({ minInterruptionMs: 280 }, hasVoice ? { tts: stubPlugin({}) } : {});
+    if (hasVoice) await session.switchMode("text");
+    await sleep(5);
+    const interrupts = collectPackets(session.bus, "interrupt.tts");
+    completeTurn(session, "turn-1", "Where is my order?");
+    pushPacket(session.bus, "llm.delta", "turn-1", { text: "It ships today." });
+    pushPacket(session.bus, "llm.done", "turn-1", { text: "It ships today." });
+    await sleep(5);
+    startSpeech(session, "turn-2");
+    pushPacket(session.bus, "stt.interim", "turn-2", { text: "Great, thanks for that" });
+    completeTurn(session, "turn-2", "Great, thanks for that.");
+    await sleep(5);
+
+    expect(textsOf(session.committedTranscript())).toEqual(["Where is my order?", "It ships today.", "Great, thanks for that."]);
+    expect(interrupts).toEqual([]);
+  });
+
+  it("lets the reply play over noise that never stopped since before the turn ended", async () => {
     const session = await startSession({ minInterruptionMs: 280 });
+    const played = collectPackets(session.bus, "tts.audio");
     const interrupts = collectPackets(session.bus, "interrupt.tts");
     const t0 = Date.now();
-    if (!afterTheTurn) startSpeech(session, "turn-1", t0 - 5000);
+    startSpeech(session, "turn-1", t0 - 5000);
     await sleep(5);
     completeTurn(session, "turn-1", "Where is my order?");
     await sleep(5);
-    if (afterTheTurn) {
-      startSpeech(session, "turn-2", t0);
-      pushPacket(session.bus, "vad.speech_ended", "turn-2", {}, t0 + 350);
-      await sleep(5);
-    }
     pushAudio(session, "turn-1");
     await sleep(5);
-    if (!afterTheTurn) continueSpeech(session, "turn-1", t0 + 500);
+    continueSpeech(session, "turn-1", t0 + 500);
     await sleep(10);
 
+    expect(played).toHaveLength(1);
     expect(interrupts).toEqual([]);
   });
 

@@ -176,9 +176,9 @@ describe("attachWebRtcSession", () => {
     speak("turn-1", " more", 20);
     expect(peer.of("<audio>")).toHaveLength(played);
 
-    emit(Route.Main, { kind: "eos.turn_complete", contextId: "turn-1", text: "go on", transcripts: [] });
+    emit(Route.Main, { kind: "eos.turn_complete", contextId: "turn-2", text: "go on", transcripts: [] });
     await waitForCondition(() => peer.of("turn_complete").length > 1, 2_000);
-    speak("turn-1", "Fine.", 20);
+    speak("turn-2", "Fine.", 20);
     expect(peer.of("<audio>")).toHaveLength(played + 1);
   });
 

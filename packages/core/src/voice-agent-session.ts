@@ -64,7 +64,7 @@ import {
   HEARD_PREFIX_ESTIMATED_METRIC,
   HEARD_PREFIX_PRECISION_METRIC,
 } from "./heard-assistant-prefix.js";
-import { PlayoutLedger } from "./playout-ledger.js";
+import { PlayoutLedger, type HeardPrefixVerdict } from "./playout-ledger.js";
 import { TurnArbiter, isBackchannel } from "./turn-arbiter.js";
 import { InteractionCoordinator } from "./interaction-coordinator.js";
 import { isLifecycleInteractionPolicy, type InteractionPolicy, type WordTiming } from "./interaction-policy.js";
@@ -360,8 +360,9 @@ export class VoiceAgentSession {
   private readonly endpointingOwner: "provider_stt" | "smart_turn" | "timer";
   private readonly firstFragmentMinChars: number;
   private userSpeaking = false;
-  private awaitingReplyContextId: string | null = null;
-  private speechSinceTurnEnd: VadSpeechStartedPacket | null = null;
+  private unheardReplyContextId: string | null = null;
+  private carriedOnContextId: string | null = null;
+  private heldReply: Array<TextToSpeechAudioPacket | TextToSpeechEndPacket> = [];
   private lastFinalizedContextId = "";
   private readonly sttPartialWordTimings = new Map<string, readonly WordTiming[]>();
   private readonly turnLocalizationStates = new Map<
@@ -765,8 +766,17 @@ export class VoiceAgentSession {
     if (pkt.kind === "user.audio_received") {
       return this.admittedPackets.delete(pkt) ? pkt : this.admitUserAudio(pkt as UserAudioReceivedPacket);
     }
-    if (pkt.kind === "tts.audio") {
-      return this.admittedPackets.delete(pkt) ? pkt : this.admitTtsAudio(pkt as TextToSpeechAudioPacket);
+    if (pkt.kind === "tts.audio" || pkt.kind === "tts.end") {
+      const reply = pkt as TextToSpeechAudioPacket | TextToSpeechEndPacket;
+      if (this.admittedPackets.delete(pkt)) return pkt;
+      if (reply.contextId === this.unheardReplyContextId) {
+        if (this.userSpeaking && this.carriedOnContextId) {
+          this.heldReply.push(reply);
+          return null;
+        }
+        this.unheardReplyContextId = null;
+      }
+      return reply.kind === "tts.audio" ? this.admitTtsAudio(reply) : reply;
     }
     return pkt;
   }
@@ -825,6 +835,13 @@ export class VoiceAgentSession {
     this.outboundAdmission = null;
     if (frame.encoding !== "pcm_s16le" && !this.passesOutbound(frame.encoding, frame.sampleRateHz)) {
       throw new Error(`Session assistant audio must be pcm_s16le, got ${frame.encoding}`);
+    }
+    if (this.interruptedGenerationContextIds.has(frame.contextId)) {
+      this.bus.push(
+        Route.Background,
+        make.metric(frame.contextId, "tts.audio_ignored_after_interrupt", String(frame.bytes.byteLength)),
+      );
+      return;
     }
     this.handleTtsAudio(frame);
     this.forwardFrame("tts.audio", frame, admission);
@@ -1027,6 +1044,7 @@ export class VoiceAgentSession {
 
   private handleSttInterim(pkt: SttInterimPacket): void {
     if (pkt.text.trim()) this.idleTimeout.noteCallerWords();
+    this.withdrawReplyIfCallerCarriedOn(pkt.contextId, pkt.text, pkt.timestampMs);
     this.observeSttForBargeIn(pkt.contextId, pkt.timestampMs, pkt.text, "stt_partial");
     if (this.segmentation.isBackchannel(pkt.contextId)) return;
     this.segmentation.onSttPartial(pkt.contextId);
@@ -1045,6 +1063,7 @@ export class VoiceAgentSession {
     const { contextId, timestampMs, text, confidence } = pkt;
     if (text.trim()) this.idleTimeout.noteCallerWords();
     if (pkt.isTurnFinal === true) this.watchdogs.clearSttForceFinalizeIfContext(contextId);
+    this.withdrawReplyIfCallerCarriedOn(contextId, text, timestampMs);
     this.observeSttForBargeIn(contextId, timestampMs, text, "stt_final", confidence);
     if (!this.segmentation.isBackchannel(contextId)) this.recordUserSegment(contextId, timestampMs, text, confidence);
     this.emitDebug("stt", "final", { context_id: contextId, text, confidence: String(confidence) }, timestampMs);
@@ -1126,7 +1145,7 @@ export class VoiceAgentSession {
 
     const interruptedContextId = this.latestActiveTtsContextId();
     if (!interruptedContextId) {
-      this.speechSinceTurnEnd = pkt;
+      this.carriedOnContextId = pkt.contextId;
       this.speakerEnrollmentContextId = pkt.contextId;
     }
 
@@ -1139,18 +1158,25 @@ export class VoiceAgentSession {
     });
   }
 
-  private yieldToCallerWhoCarriedOn(replyContextId: string): void {
-    this.awaitingReplyContextId = null;
-    const speech = this.speechSinceTurnEnd;
-    this.speechSinceTurnEnd = null;
-    if (!speech || this.activeInteractionPolicy !== this.ruleBasedPolicy) return;
-    this.interaction.observe({
-      kind: "vad_speech_started",
-      contextId: speech.contextId,
-      timestampMs: speech.timestampMs,
-      confidence: speech.confidence,
-      interruptedContextId: replyContextId,
-    });
+  private speaksRepliesByRule(): boolean {
+    return (
+      this.plugins.has("tts") &&
+      this.modeSwitcher.mode === "audio" &&
+      this.activeInteractionPolicy === this.ruleBasedPolicy
+    );
+  }
+
+  private withdrawReplyIfCallerCarriedOn(contextId: string, text: string, timestampMs: number): void {
+    const reply = this.unheardReplyContextId;
+    if (!reply || contextId === reply || contextId !== this.carriedOnContextId) return;
+    if (!text.trim() || isBackchannel(text)) return;
+    this.cancelStaleGeneration(reply, timestampMs);
+  }
+
+  private releaseHeldReply(): void {
+    for (const pkt of this.heldReply.splice(0)) {
+      this.bus.push(pkt.kind === "tts.audio" ? Route.Media : Route.Main, { ...pkt, timestampMs: Date.now() });
+    }
   }
 
   private handleVadSpeechActivity(pkt: VadSpeechActivityPacket): void {
@@ -1163,7 +1189,7 @@ export class VoiceAgentSession {
 
   private handleVadSpeechEnded(pkt: VadSpeechEndedPacket): void {
     this.userSpeaking = false;
-    this.speechSinceTurnEnd = null;
+    this.releaseHeldReply();
     this.emit("user_stopped_speaking", {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
@@ -1311,8 +1337,9 @@ export class VoiceAgentSession {
       this.turnLocalizationStates.delete(pkt.contextId);
     }
     this.lastFinalizedContextId = pkt.contextId;
-    this.awaitingReplyContextId = pkt.contextId;
-    this.speechSinceTurnEnd = null;
+    if (this.unheardReplyContextId) this.cancelStaleGeneration(this.unheardReplyContextId, pkt.timestampMs);
+    this.unheardReplyContextId = this.speaksRepliesByRule() ? pkt.contextId : null;
+    this.carriedOnContextId = null;
     this.interaction.reset(pkt.contextId);
     this.watchdogs.clearForceFinalized(pkt.contextId);
 
@@ -1748,14 +1775,6 @@ export class VoiceAgentSession {
   }
 
   private handleTtsAudio(frame: Readonly<AudioFrameView>): void {
-    if (this.interruptedGenerationContextIds.has(frame.contextId)) {
-      this.bus.push(
-        Route.Background,
-        make.metric(frame.contextId, "tts.audio_ignored_after_interrupt", String(frame.bytes.byteLength)),
-      );
-      return;
-    }
-
     assertAudioPayload(frame, frame.bytes);
     if (!this.firstTtsAudioFired.has(frame.contextId)) {
       this.firstTtsAudioFired.add(frame.contextId);
@@ -1781,7 +1800,6 @@ export class VoiceAgentSession {
     const audioDurationMs = estimateAudioDurationMs(audio, sampleRateHz, frame.encoding);
     const now = Date.now();
     this.playout.noteAudio(frame.contextId, audioDurationMs, now);
-    if (frame.contextId === this.awaitingReplyContextId) this.yieldToCallerWhoCarriedOn(frame.contextId);
     this.observeAssistantAudio(frame);
 
     const playoutEndMs = this.playout.clock.playoutEnd(frame.contextId);
@@ -1873,9 +1891,7 @@ export class VoiceAgentSession {
   private handleInterruptDetected(pkt: InterruptionDetectedPacket): void {
     this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
     this.cancelInteractionPlayoutTick(pkt.contextId);
-    const { heard, playedOutMs, precision } = this.playout.commitBargeIn(pkt.contextId);
-    this.segmentation.onAssistantBargeIn(pkt.contextId, playedOutMs);
-    this.segmentation.setAssistantHeardPrefix(pkt.contextId, heard, playedOutMs);
+    const { playedOutMs, precision } = this.commitHeardReply(pkt.contextId);
     if (this.playout.emittedText(pkt.contextId)) {
       this.bus.push(
         Route.Background,
@@ -1917,6 +1933,13 @@ export class VoiceAgentSession {
     this.bus.push(Route.Critical, make.interruptStt(pkt.contextId, pkt.timestampMs));
   }
 
+  private commitHeardReply(contextId: string): HeardPrefixVerdict {
+    const commit = this.playout.commitBargeIn(contextId);
+    this.segmentation.onAssistantBargeIn(contextId, commit.playedOutMs);
+    this.segmentation.setAssistantHeardPrefix(contextId, commit.heard, commit.playedOutMs);
+    return commit;
+  }
+
   private dropGeneration(contextId: string): void {
     this.failPendingToolCues(contextId);
     this.latencyFiller.cancel(contextId);
@@ -1930,7 +1953,12 @@ export class VoiceAgentSession {
   }
 
   private cancelStaleGeneration(contextId: string, timestampMs: number): void {
+    if (contextId === this.unheardReplyContextId) {
+      this.unheardReplyContextId = null;
+      this.heldReply = [];
+    }
     this.cancelInteractionPlayoutTick(contextId);
+    this.commitHeardReply(contextId);
     this.interruptedGenerationContextIds.add(contextId);
     this.dropGeneration(contextId);
     this.bus.push(Route.Critical, make.recordAssistantTruncate(contextId, Date.now()));

@@ -30,6 +30,8 @@ export const MEDIA_KINDS: ReadonlySet<string> = new Set([
 
 const MEDIA_ORDERED_KINDS: ReadonlySet<string> = new Set(["stt.finalize"]);
 
+const INTERCEPTED_KINDS: ReadonlySet<string> = new Set([...MEDIA_KINDS, "tts.end"]);
+
 export type PacketHandler<
   T extends VoicePacket = VoicePacket,
   R extends void | Promise<void> = void | Promise<void>,
@@ -408,7 +410,7 @@ export class PipelineBusImpl implements PipelineBus {
 
   private async dispatch(incoming: VoicePacket): Promise<void> {
     this.reportQueueDelay(incoming);
-    const pkt = MEDIA_KINDS.has(incoming.kind) ? this.intercept(incoming) : incoming;
+    const pkt = INTERCEPTED_KINDS.has(incoming.kind) ? this.intercept(incoming) : incoming;
     if (!pkt) return;
     const matches = this.handlers.get(pkt.kind);
     if (!matches || matches.size === 0) return;

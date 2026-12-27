@@ -56,6 +56,11 @@ longer dependencies.
 
 ### Fixed
 
+- **`core`:** when the caller carries on after their turn was ended, a reply they have not heard yet no longer
+  starts over them. The session holds it back, cancels it once the caller says real words, and plays it if it
+  was only a noise. The next answer covers everything they said.
+- **`core`:** a reply that was cancelled before the caller heard it no longer stays in the history, in full or
+  as an empty message.
 - **`aisdk`:** with `speculative: true` and speech-to-text that finalizes a turn in parts, such as Deepgram
   Nova, a draft reply could be spoken while the caller was still talking, and two drafts could be joined into
   one reply. Drafts now stay silent until the turn ends.

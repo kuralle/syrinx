@@ -44,6 +44,7 @@ export function buildTranscriptView(
     if (iu.kind === "tts_segment") continue;
     const role = iu.kind === "user_turn" ? "user" : "assistant";
     const text = applyCommittedPrefix(textByKey.get(iuStorageKey(id)) ?? "", iu.committedPrefix);
+    if (!text && iu.committedPrefix) continue;
     out.push({
       role,
       text,
