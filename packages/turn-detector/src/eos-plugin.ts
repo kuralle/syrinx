@@ -220,7 +220,7 @@ export class TurnDetectorPlugin implements VoicePlugin {
       kind: "eos.interim",
       contextId: pkt.contextId,
       timestampMs: Date.now(),
-      text: pkt.text,
+      text: latestTranscript(state.finalSegments, state.latestInterim),
     } satisfies InterimEndOfSpeechPacket);
   }
 

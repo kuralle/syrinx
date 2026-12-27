@@ -45,6 +45,13 @@ longer dependencies.
 
 ### Fixed
 
+- **`aisdk`:** with `speculative: true` and speech-to-text that finalizes a turn in parts, such as Deepgram
+  Nova, a draft reply could be spoken while the caller was still talking, and two drafts could be joined into
+  one reply. Drafts now stay silent until the turn ends.
+- **`turn-detector`:** the early end-of-turn signal now carries the whole turn so far, not only the newest
+  words, so a draft for a turn of several sentences can be used.
+- **`tts-core`:** a provider that rejects a request, and then rejects the message that closes it, no longer
+  ends the session. Cartesia does this when its concurrency limit is reached.
 - **`core`:** `turn_latency` now reaches clients that open the next turn before the reply starts, as Studio does.
 
 ## 6.1.0 — 2026-12-25

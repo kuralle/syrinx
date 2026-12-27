@@ -62,7 +62,8 @@ export interface RunStore {
 }
 
 interface SpeculativeHold {
-  buffered: Array<() => void>;
+  readonly buffered: Array<() => void>;
+  state: "held" | "failed" | "released";
 }
 
 type HistoryMessage = { role: "system" | "user" | "assistant" | "tool"; content: string; toolCallId?: string };
@@ -93,7 +94,6 @@ export interface ReasoningBridgeOptions {
 interface TurnRun {
   readonly hold?: SpeculativeHold;
   readonly controller?: AbortController;
-  readonly iuId?: IncrementalUnitId;
   readonly absorbedContextIds?: readonly string[];
   readonly bypassTagging?: boolean;
 }
@@ -223,12 +223,10 @@ export class ReasoningBridge implements VoicePlugin {
           draft.contextId === eos.contextId &&
           draft.userText === eos.text &&
           !draft.controller.signal.aborted &&
-          (this.iuLedger.get(draft.id)?.state === "hypothesized" ||
-            this.iuLedger.get(draft.id)?.state === "committed")
+          draft.hold.state === "held"
         ) {
-          if (this.iuLedger.get(draft.id)?.state === "hypothesized") {
-            this.iuLedger.commit(draft.id);
-          }
+          if (!this.sessionOwnsSegmentation) this.iuLedger.commit(draft.id);
+          draft.hold.state = "released";
           this.speculativeDraft = null;
           this.metric(eos.contextId, "speculative.draft_promoted");
           for (const flush of draft.hold.buffered.splice(0)) flush();
@@ -325,13 +323,11 @@ export class ReasoningBridge implements VoicePlugin {
     this.discardDraft();
     this.metric(contextId, "speculative.draft_started");
     const id = this.iuIdFor(contextId);
-    if (!this.sessionOwnsSegmentation || !this.iuLedger.get(id)) {
-      this.iuLedger.add({ id, kind: "user_turn", state: "hypothesized" });
-    }
+    if (!this.sessionOwnsSegmentation) this.iuLedger.add({ id, kind: "user_turn", state: "hypothesized" });
     const controller = new AbortController();
-    const hold: SpeculativeHold = { buffered: [] };
+    const hold: SpeculativeHold = { buffered: [], state: "held" };
     this.speculativeDraft = { contextId, userText, controller, hold, id };
-    await this.processTurn(userText, contextId, { hold, controller, iuId: id });
+    await this.processTurn(userText, contextId, { hold, controller });
   }
 
   private iuIdFor(contextId: string): IncrementalUnitId {
@@ -356,12 +352,9 @@ export class ReasoningBridge implements VoicePlugin {
     const draft = this.speculativeDraft;
     if (!draft) return;
     this.speculativeDraft = null;
-    const committed = this.iuLedger.get(draft.id)?.state === "committed";
-    if (!committed) {
-      this.metric(draft.contextId, "speculative.draft_discarded");
-      this.iuLedger.revoke(draft.id);
-      draft.controller.abort();
-    }
+    this.metric(draft.contextId, "speculative.draft_discarded");
+    if (!this.sessionOwnsSegmentation) this.iuLedger.revoke(draft.id);
+    draft.controller.abort();
   }
 
   private holdTurn(
@@ -445,7 +438,7 @@ export class ReasoningBridge implements VoicePlugin {
     run: TurnRun = {},
   ): Promise<void> {
     if (!this.bus) return;
-    const { hold, iuId, absorbedContextIds = [] } = run;
+    const { hold, absorbedContextIds = [] } = run;
 
     const effectiveUserText = this.effectiveTurnUserText(contextId, userText);
     this.turnUserText.set(contextId, effectiveUserText);
@@ -461,13 +454,10 @@ export class ReasoningBridge implements VoicePlugin {
     }
     const signal = controller.signal;
 
-    const isBuffering = (): boolean =>
-      hold !== undefined &&
-      iuId !== undefined &&
-      this.iuLedger.get(iuId)?.state !== "committed";
+    const isBuffering = (): boolean => hold !== undefined && hold.state !== "released";
     const push = <T extends Parameters<PipelineBus["push"]>[1]>(route: Route, packet: T): void => {
       if (isBuffering()) {
-        if ((packet as { kind?: string }).kind === "llm.error" && iuId) this.iuLedger.revoke(iuId);
+        if ((packet as { kind?: string }).kind === "llm.error") hold!.state = "failed";
         hold!.buffered.push(() => this.bus?.push(route, packet));
         return;
       }

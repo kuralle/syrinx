@@ -248,14 +248,18 @@ class TtsEngineImpl implements TtsEngine {
   }
 
   private handleError(key: AttributionKey | null, error: Error, endsContext: boolean): void {
-    const contextId = key !== null ? this.keyToContext.get(key) : undefined;
-    if (key !== null) this.untrack(key);
-    if (contextId !== undefined && this.cancelledContexts.has(contextId)) {
+    if (key === null) {
+      this.emitError("", error);
+      return;
+    }
+    const contextId = this.keyToContext.get(key);
+    if (contextId === undefined) return;
+    this.untrack(key);
+    if (this.cancelledContexts.has(contextId)) {
       this.clearCancelledIfDrained(contextId);
       return;
     }
-    this.emitError(contextId ?? "", error);
-    if (contextId === undefined) return;
+    this.emitError(contextId, error);
     if (endsContext) this.endContextNow(contextId);
     else this.tryEmitEnd(contextId);
   }

@@ -61,6 +61,16 @@ describe("TurnDetectorPlugin", () => {
     await t.close();
   });
 
+  it("reports everything the caller has said so far in the turn, not only the newest words", async () => {
+    const t = await openEos([], {});
+    t.speechStarted();
+    t.final("Hi.");
+    t.interim("I have a question");
+    await pause(10);
+    expect(t.interims).toEqual([expect.objectContaining({ text: "Hi. I have a question" })]);
+    await t.close();
+  });
+
   it("finalizes after VAD stop and final STT result", async () => {
     const t = await openEos([0.9], { finalize_delay_ms: 5, max_delay_ms: 50 });
     t.speechStarted();

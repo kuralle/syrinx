@@ -277,6 +277,16 @@ describe("TtsEngine — failures", () => {
     expect(typeof errors[0]!["isRecoverable"]).toBe("boolean");
   });
 
+  it("reports a failed request once, even when the provider also rejects its closing message", async () => {
+    const h = harness(new MultiplexProtocol());
+    await h.engine.onText("a", "ctxBusy");
+    await h.engine.onDone("ctxBusy");
+    h.receive("err", { key: "ctxBusy:0", msg: "status 429" });
+    h.receive("err", { key: "ctxBusy:0", msg: "status 400" });
+    expect(h.errors().map((e) => (e["cause"] as Error).message)).toEqual(["status 429"]);
+    expect(h.ends()).toHaveLength(1);
+  });
+
   it("treats a decode throw as fatal and fails all active contexts", async () => {
     const h = harness(new SingleProtocol());
     await h.engine.onText("a", "ctxF");
