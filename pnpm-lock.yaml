@@ -675,22 +675,6 @@ importers:
         specifier: ^3.2.6
         version: 3.2.7(@types/debug@4.1.13)(@types/node@22.19.19)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1)
 
-  packages/pipecat-smart-turn:
-    dependencies:
-      '@kuralle-syrinx/core':
-        specifier: workspace:*
-        version: link:../core
-    devDependencies:
-      '@types/node':
-        specifier: ^22.0.0
-        version: 22.19.19
-      typescript:
-        specifier: ^5.7.0
-        version: 5.9.3
-      vitest:
-        specifier: ^3.2.6
-        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.19.19)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1)
-
   packages/realtime:
     dependencies:
       '@google/genai':
@@ -783,15 +767,15 @@ importers:
       '@kuralle-syrinx/kuralle':
         specifier: workspace:*
         version: link:../kuralle
-      '@kuralle-syrinx/pipecat-smart-turn':
-        specifier: workspace:*
-        version: link:../pipecat-smart-turn
       '@kuralle-syrinx/realtime':
         specifier: workspace:*
         version: link:../realtime
       '@kuralle-syrinx/silero-vad':
         specifier: workspace:*
         version: link:../silero-vad
+      '@kuralle-syrinx/turn-detector':
+        specifier: workspace:*
+        version: link:../turn-detector
       '@kuralle-syrinx/ws':
         specifier: workspace:*
         version: link:../ws
@@ -926,6 +910,22 @@ importers:
       '@kuralle-syrinx/ws':
         specifier: workspace:*
         version: link:../ws
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.19.19
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.6
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.19.19)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1)
+
+  packages/turn-detector:
+    dependencies:
+      '@kuralle-syrinx/core':
+        specifier: workspace:*
+        version: link:../core
     devDependencies:
       '@types/node':
         specifier: ^22.0.0

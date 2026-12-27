@@ -23,11 +23,11 @@ const labeled = (category: string) => {
 };
 
 const fuse = (
-  smartTurnComplete: boolean,
+  soundComplete: boolean,
   text: string,
   overrides: Partial<SemanticEndpointFusionConfig> = {},
   voicedMs = 0,
-) => fuseEndpointDecision(smartTurnComplete, scoreSemanticCompleteness(text), voicedMs, { ...fusionConfig, ...overrides });
+) => fuseEndpointDecision(soundComplete, scoreSemanticCompleteness(text), voicedMs, { ...fusionConfig, ...overrides });
 
 describe("scoreSemanticCompleteness", () => {
   it.each([
@@ -55,12 +55,12 @@ describe("fuseEndpointDecision", () => {
 
   it.each([
     {
-      name: "releases when Smart Turn and semantics agree on completion",
+      name: "releases when the turn model and semantics agree on completion",
       actual: () => fuse(true, COMPLETE),
       expected: release,
     },
     {
-      name: "defers when Smart Turn approves but semantics are incomplete",
+      name: "defers when the turn model approves but semantics are incomplete",
       actual: () => fuse(true, MID_THOUGHT),
       expected: {
         release: false,
@@ -75,22 +75,22 @@ describe("fuseEndpointDecision", () => {
       expected: { ...waitForFallback, requestFinalize: true },
     },
     {
-      name: "waits for fallback when semantics are weak and Smart Turn is uncertain",
+      name: "waits for fallback when semantics are weak and the turn model is uncertain",
       actual: () => fuse(false, WEAK),
       expected: waitForFallback,
     },
     {
-      name: "asks for the last words while it waits when only Smart Turn hears an unfinished sentence",
+      name: "asks for the last words while it waits when only the turn model hears an unfinished sentence",
       actual: () => fuse(false, "My account number is four seven one"),
       expected: { ...waitForFallback, requestFinalize: true },
     },
     {
-      name: "waits when both Smart Turn and semantics are incomplete",
+      name: "waits when both the turn model and semantics are incomplete",
       actual: () => fuse(false, MID_THOUGHT),
       expected: waitForFallback,
     },
     {
-      name: "falls back to Smart Turn only when semantic endpointing is disabled",
+      name: "falls back to the turn model only when semantic endpointing is disabled",
       actual: () => fuse(true, MID_THOUGHT, { enabled: false }),
       expected: release,
     },
@@ -114,8 +114,8 @@ describe("fuseEndpointDecision", () => {
   });
 });
 
-describe("labeled fusion outcomes vs Smart-Turn-only", () => {
-  it("defers mid-thought pauses when Smart Turn would have released", () => {
+describe("labeled fusion outcomes vs sound-only", () => {
+  it("defers mid-thought pauses when the turn model would have released", () => {
     for (const { id, text } of labeled("mid_thought_pause")) {
       const fused = fuse(true, text);
       expect(fused.release, id).toBe(false);

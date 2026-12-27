@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { PipelineBusImpl, VoiceAgentSession } from "@kuralle-syrinx/core";
 import { pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
-import { PipecatEOSPlugin, openTurnModel, type TurnModel } from "./index.js";
+import { TurnDetectorPlugin, openTurnModel, type TurnModel } from "./index.js";
 
 const TURN = "turn-1";
 const FRAME_10_MS = pcm16SamplesToBytes(new Int16Array(160));
@@ -18,7 +18,7 @@ async function openEos(scores: number[], config: Record<string, unknown>) {
   };
   const bus = new PipelineBusImpl();
   const started = bus.start();
-  const plugin = new PipecatEOSPlugin(() => model);
+  const plugin = new TurnDetectorPlugin(() => model);
   const completions = collectPackets(bus, "eos.turn_complete");
   const finalizeRequests = collectPackets(bus, "stt.finalize");
   const interims = collectPackets(bus, "eos.interim");
@@ -52,7 +52,7 @@ const completed = (text: string) => [
   expect.objectContaining({ kind: "eos.turn_complete", contextId: TURN, text }),
 ];
 
-describe("PipecatEOSPlugin", () => {
+describe("TurnDetectorPlugin", () => {
   it("emits interim EOS packets from interim transcripts", async () => {
     const t = await openEos([], {});
     t.interim("hello");
@@ -145,14 +145,14 @@ describe("PipecatEOSPlugin", () => {
 
   it.each([
     {
-      name: "does not complete a turn for an incomplete smart-turn pause",
+      name: "does not complete a turn for an incomplete pause",
       predictions: [0.1, 0.9],
       config: { finalize_delay_ms: 5, max_delay_ms: 100 },
       continuation: "whether the petition is approved.",
       flushes: 1,
     },
     {
-      name: "defers semantic mid-thought pauses even when smart turn approves the boundary",
+      name: "defers semantic mid-thought pauses even when the turn model approves the boundary",
       predictions: [0.9, 0.9],
       config: { finalize_delay_ms: 5, semantic_defer_fallback_ms: 100, incomplete_fallback_ms: 100 },
       continuation: "whether the petition is approved",
@@ -176,7 +176,7 @@ describe("PipecatEOSPlugin", () => {
 
   it.each([
     {
-      name: "falls back after sustained silence when smart turn predicts an incomplete pause",
+      name: "falls back after sustained silence when the turn model predicts an incomplete pause",
       config: {
         finalize_delay_ms: 5,
         max_delay_ms: 100,
@@ -194,7 +194,7 @@ describe("PipecatEOSPlugin", () => {
     await t.close();
   });
 
-  it("requests STT finalization only after smart turn approves the boundary", async () => {
+  it("requests STT finalization only after the turn model approves the boundary", async () => {
     const t = await openEos([0.9], { finalize_delay_ms: 5 });
     t.speechEnded();
     await pause(20);
@@ -304,7 +304,7 @@ describe("PipecatEOSPlugin", () => {
   });
 });
 
-describe("PipecatEOSPlugin — STT-quiet fallback (wedged VAD)", () => {
+describe("TurnDetectorPlugin — STT-quiet fallback (wedged VAD)", () => {
   it("completes the turn when transcripts go quiet but VAD never ends the segment", async () => {
     const t = await openEos([0.9], { finalize_delay_ms: 5, stt_quiet_fallback_ms: 40, max_delay_ms: 0 });
     t.speechStarted();
@@ -330,7 +330,7 @@ describe("PipecatEOSPlugin — STT-quiet fallback (wedged VAD)", () => {
   });
 });
 
-describe("PipecatEOSPlugin — absolute turn duration cap", () => {
+describe("TurnDetectorPlugin — absolute turn duration cap", () => {
   const CAP_ONLY = { finalize_delay_ms: 5, max_delay_ms: 0, stt_quiet_fallback_ms: 0 };
 
   it("force-finalizes under continuous input with no speech_ended or STT quiet", async () => {
@@ -403,7 +403,7 @@ it("answers an unfinished-looking transcript that arrives after the model said t
   await t.close();
 });
 
-describe("PipecatEOSPlugin — last words still in the STT flush", () => {
+describe("TurnDetectorPlugin — last words still in the STT flush", () => {
   const HEARD = "Find a good therapist who specializes in care.";
 
   async function pauseWithSlowFlush(config: Record<string, unknown> = {}) {
@@ -490,7 +490,7 @@ describe("PipecatEOSPlugin — last words still in the STT flush", () => {
   });
 });
 
-describe("PipecatEOSPlugin — early analysis", () => {
+describe("TurnDetectorPlugin — early analysis", () => {
   const EARLY = { early_analysis_ms: 20, finalize_delay_ms: 5000, max_delay_ms: 0, stt_quiet_fallback_ms: 0 };
 
   async function hearSilence(t: Awaited<ReturnType<typeof openEos>>) {
@@ -554,7 +554,7 @@ it("hears the same thing however the audio is cut up, and whoever else is on the
 it("gives a speculative reasoner the early end of turn it needs", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   const session = new VoiceAgentSession({ plugins: {}, endpointingOwner: "smart_turn" });
-  session.registerPlugin("eos", new PipecatEOSPlugin());
+  session.registerPlugin("eos", new TurnDetectorPlugin());
   session.registerPlugin("bridge", { speculative: true, initialize: async () => {}, close: async () => {} });
   await session.start();
   await session.close();

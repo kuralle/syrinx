@@ -15,10 +15,10 @@ export const VAD_SIDECAR_PROVIDERS: Readonly<Record<VadProvider, SidecarPluginEm
 };
 
 export const ENDPOINTING_SIDECAR_PROVIDERS: Readonly<Record<EndpointingProvider, SidecarPluginEmission | undefined>> = {
-  "pipecat-smart-turn": {
-    packageName: "@kuralle-syrinx/pipecat-smart-turn",
+  "turn-detector": {
+    packageName: "@kuralle-syrinx/turn-detector",
     packageVersion: PKG_VERSION,
-    className: "PipecatEOSPlugin",
+    className: "TurnDetectorPlugin",
     slot: "eos",
     envKeys: [],
     configFields: () => [],

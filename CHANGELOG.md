@@ -4,7 +4,18 @@ All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
 ## Unreleased
 
-### Breaking — `pipecat-smart-turn`: a streaming WebAssembly model replaces Smart Turn v3 and ONNX Runtime
+### Breaking — `pipecat-smart-turn` is now `turn-detector`, with a streaming WebAssembly model
+
+Install `@kuralle-syrinx/turn-detector` and rename the imports. The old package gets no more releases.
+
+| Before | After |
+|---|---|
+| `@kuralle-syrinx/pipecat-smart-turn` | `@kuralle-syrinx/turn-detector` |
+| `PipecatEOSPlugin` | `TurnDetectorPlugin` |
+| `SmartTurnInteractionPolicy` | `TurnDetectorInteractionPolicy` |
+| `create-syrinx-agent --endpointing pipecat-smart-turn` | `--endpointing turn-detector` |
+
+`endpointingOwner: "smart_turn"` keeps its name.
 
 The turn model now listens to the whole call and scores the silence every 160 ms, instead of judging
 each pause once. On 43 recorded calls it spoke over 7% of mid-turn pauses instead of 14%, with the same

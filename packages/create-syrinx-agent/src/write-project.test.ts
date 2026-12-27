@@ -85,8 +85,8 @@ describe("buildFileMap — other shapes", () => {
   it.each<[string, RawFlags, string[]]>([
     [
       "--endpointing sets smart_turn ownership and registers the eos plugin",
-      { ...SLICE, endpointing: "pipecat-smart-turn" },
-      ['endpointingOwner: "smart_turn"', "PipecatEOSPlugin"],
+      { ...SLICE, endpointing: "turn-detector" },
+      ['endpointingOwner: "smart_turn"', "TurnDetectorPlugin"],
     ],
     [
       "realtime (speech-to-speech) mode emits RealtimeBridge wiring, not STT/TTS stages",

@@ -32,7 +32,7 @@ All packages are published at version `6.1.0`. The scope is `@kuralle-syrinx`, e
 | Engine | `core`, `media-wasm`, `ws` |
 | Provider engines | `stt-core`, `tts-core`, `realtime` |
 | Providers | `deepgram`, `cartesia`, `elevenlabs`, `google`, `gemini`, `grok`, `openai-tts` |
-| Turn taking | `silero-vad`, `pipecat-smart-turn`, `vap` |
+| Turn taking | `silero-vad`, `turn-detector`, `vap` |
 | Reasoners | `aisdk`, `kuralle`, `mastra` |
 | Transports and hosts | `server-websocket`, `cf-agents`, `browser-client` |
 | Reference Workers | `server-workers`, `server-workers-mastra` |

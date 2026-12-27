@@ -45,7 +45,7 @@
     "@kuralle-syrinx/kuralle": "workspace:*",
     "@kuralle-syrinx/deepgram": "workspace:*",
     "@kuralle-syrinx/realtime": "workspace:*",
-    "@kuralle-syrinx/pipecat-smart-turn": "workspace:*",
+    "@kuralle-syrinx/turn-detector": "workspace:*",
     "@kuralle-syrinx/silero-vad": "workspace:*",
     "@kuralle-syrinx/ws": "workspace:*",
     "agents": "0.19.0",

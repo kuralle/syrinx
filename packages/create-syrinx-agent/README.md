@@ -26,7 +26,7 @@ Then, in the new folder:
 | `--tts` | `cartesia`, `elevenlabs`, `gemini`, `openai-tts`, `grok` |
 | `--reasoner` | `aisdk`, `kuralle`, `mastra` |
 | `--vad` | `silero-vad` |
-| `--endpointing` | `pipecat-smart-turn`, `vap` |
+| `--endpointing` | `turn-detector`, `vap` |
 | `--realtime` | `realtime`, `grok`. Cannot be combined with `--stt` or `--tts` |
 
 ## Choose where it runs

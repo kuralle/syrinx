@@ -1,5 +1,5 @@
 {
-  "name": "@kuralle-syrinx/pipecat-smart-turn",
+  "name": "@kuralle-syrinx/turn-detector",
   "version": "6.1.0",
   "private": false,
   "description": "End-of-turn detection for Syrinx: a streaming turn model in WebAssembly for Node.js and Workers",
@@ -8,7 +8,6 @@
     "voice-agent",
     "speech",
     "syrinx",
-    "pipecat",
     "turn-taking",
     "endpointing",
     "webassembly"
@@ -18,7 +17,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kuralle/syrinx.git",
-    "directory": "packages/pipecat-smart-turn"
+    "directory": "packages/turn-detector"
   },
   "bugs": {
     "url": "https://github.com/kuralle/syrinx/issues"

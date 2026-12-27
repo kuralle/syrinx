@@ -117,21 +117,21 @@ Flux decides that a turn ended from what the caller said. It needs no local mode
 
 ### Use the built-in turn model
 
-`PipecatEOSPlugin` from `@kuralle-syrinx/pipecat-smart-turn` runs an English turn model on Node.js and Cloudflare Workers. Add Silero VAD and set the owner to `'smart_turn'`.
+`TurnDetectorPlugin` from `@kuralle-syrinx/turn-detector` runs an English turn model on Node.js and Cloudflare Workers. Add Silero VAD and set the owner to `'smart_turn'`.
 
 This example shows only the turn-detection plugins. Add the `stt`, `bridge` and `tts` plugins from [Build a cascade](#build-a-cascade).
 
 ```ts
 import { VoiceAgentSession } from '@kuralle-syrinx/core';
 import { SileroVADPlugin } from '@kuralle-syrinx/silero-vad';
-import { PipecatEOSPlugin } from '@kuralle-syrinx/pipecat-smart-turn';
+import { TurnDetectorPlugin } from '@kuralle-syrinx/turn-detector';
 
 const session = new VoiceAgentSession({
   plugins: { stt: {}, vad: { threshold: 0.5 }, eos: {}, bridge: {}, tts: {} },
   endpointingOwner: 'smart_turn',
 });
 session.registerPlugin('vad', new SileroVADPlugin());
-session.registerPlugin('eos', new PipecatEOSPlugin());
+session.registerPlugin('eos', new TurnDetectorPlugin());
 ```
 
 ### Let the model judge unfinished turns

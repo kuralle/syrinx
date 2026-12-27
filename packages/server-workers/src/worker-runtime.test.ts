@@ -309,7 +309,7 @@ describe("turn detection in workerd", () => {
       "turn-probe",
       `import { PipelineBusImpl, Route } from "@kuralle-syrinx/core";
 import { SileroVADPlugin } from "@kuralle-syrinx/silero-vad/workers";
-import { PipecatEOSPlugin } from "@kuralle-syrinx/pipecat-smart-turn/workers";
+import { TurnDetectorPlugin } from "@kuralle-syrinx/turn-detector/workers";
 export default {
   async fetch(request) {
     const pcm = new Uint8Array(await request.arrayBuffer());
@@ -322,7 +322,7 @@ export default {
     });
     const running = bus.start();
     const vad = new SileroVADPlugin();
-    const eos = new PipecatEOSPlugin();
+    const eos = new TurnDetectorPlugin();
     await vad.initialize(bus, {});
     await eos.initialize(bus, { finalize_delay_ms: 0, incomplete_fallback_ms: 60000, max_delay_ms: 0 });
     for (let offset = 0; offset < pcm.byteLength; offset += 640) {

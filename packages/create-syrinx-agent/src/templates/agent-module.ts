@@ -74,7 +74,7 @@ function buildCascadeAgentModule(opts: Extract<ResolvedOptions, { mode: "cascade
   if (endpointingOwner === undefined) {
     throw new CliError(
       EXIT_CODES.USAGE,
-      `--stt ${opts.stt} cannot own endpointing on its own — pass --endpointing pipecat-smart-turn`,
+      `--stt ${opts.stt} cannot own endpointing on its own — pass --endpointing turn-detector`,
     );
   }
 

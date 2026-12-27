@@ -71,7 +71,7 @@ describe("Timeline", () => {
       "endpoint",
       [/speech-to-text provider/i, /finished speaking/i],
     ],
-    ["Smart Turn", "smart_turn", "end_of_speech", "endpoint", [/smart turn/i]],
+    ["turn model", "smart_turn", "end_of_speech", "endpoint", [/turn model/i]],
     ["a timeout for a force-finalized turn", "provider_stt", "force_finalized", "endpoint", [/force-finalized/i, /timeout/i]],
     ["an unknown cause when the backend omits the owner", undefined, undefined, "unknown", [/unknown/i]],
   ])("names %s in plain language as what ended the turn", (_case, endpointingOwner, endpointingReason, kind, texts) => {

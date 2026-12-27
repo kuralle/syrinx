@@ -11,10 +11,10 @@ Facts to get right when you write code with Syrinx:
 - `ReasoningBridge` from `@kuralle-syrinx/aisdk` goes in the `bridge` slot and runs any `Reasoner`.
 - `@kuralle-syrinx/aisdk` needs `ai` 7. For low latency with `gpt-6-luna`, set `providerOptions: { openai: { reasoningEffort: 'none' } }`. `@ai-sdk/openai` 4 needs no `forceReasoning` flag.
 - `createTalkerThinkerReasoner({ talker, thinker })` from `@kuralle-syrinx/core` lets a fast model speak a lead-in while a slower one works, in one turn. Add `TALKER_THINKER_PROMPT_MIXIN` to the talker's prompt. `BackgroundThinker` speaks an answer in a later turn.
-- `speculative: true` works only with Deepgram Flux or `PipecatEOSPlugin`.
+- `speculative: true` works only with Deepgram Flux or `TurnDetectorPlugin`.
 - On Cloudflare Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to WebSocket provider plugins, and host the agent with `withVoice` from `@kuralle-syrinx/cf-agents`.
 - Session audio is mono PCM16. The browser wire format is `syrinx.audio.v2`.
-- `silero-vad` and `pipecat-smart-turn` are pure WebAssembly with the model inside. Both run on Node.js and Workers. The turn model understands English.
+- `silero-vad` and `turn-detector` are pure WebAssembly with the model inside. Both run on Node.js and Workers. The turn model understands English.
 - Voice servers accept any connection by default. Add authentication before you expose one.
 
 ## Tutorials

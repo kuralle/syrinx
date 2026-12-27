@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { SmartTurnInteractionPolicy } from "./index.js";
+import { TurnDetectorInteractionPolicy } from "./index.js";
 
 const TURN = "turn-1";
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -7,7 +7,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function openPolicy(probabilities: number[], config?: Record<string, unknown>) {
   let laterScore: number | null = null;
   const model = { hear: () => laterScore, score: () => probabilities.shift() ?? 0, close: vi.fn() };
-  const policy = new SmartTurnInteractionPolicy(() => model);
+  const policy = new TurnDetectorInteractionPolicy(() => model);
   await policy.initialize(config);
   return {
     policy,
@@ -26,7 +26,7 @@ async function openPolicy(probabilities: number[], config?: Record<string, unkno
   };
 }
 
-describe("SmartTurnInteractionPolicy", () => {
+describe("TurnDetectorInteractionPolicy", () => {
   it("takes the turn when the model and the words agree the caller finished", async () => {
     const t = await openPolicy([1]);
     t.speechStarted();

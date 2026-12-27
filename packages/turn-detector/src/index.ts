@@ -1,7 +1,7 @@
 import type {} from "./webassembly.js";
 import { readFileSync } from "node:fs";
-import { PipecatEOSPlugin as TurnPlugin } from "./eos-plugin.js";
-import { SmartTurnInteractionPolicy as TurnPolicy } from "./interaction-policy.js";
+import { TurnDetectorPlugin as TurnPlugin } from "./eos-plugin.js";
+import { TurnDetectorInteractionPolicy as TurnPolicy } from "./interaction-policy.js";
 import type { OpenTurnModel } from "./turn-model.js";
 import { sharedTurnModel } from "./wasm-turn-model.js";
 
@@ -16,13 +16,13 @@ export const openTurnModel = sharedTurnModel(() => {
   return new runtime.Module(readFileSync(new URL("../wasm/turn_model.wasm", import.meta.url)));
 });
 
-export class PipecatEOSPlugin extends TurnPlugin {
+export class TurnDetectorPlugin extends TurnPlugin {
   constructor(openModel: OpenTurnModel = openTurnModel) {
     super(openModel);
   }
 }
 
-export class SmartTurnInteractionPolicy extends TurnPolicy {
+export class TurnDetectorInteractionPolicy extends TurnPolicy {
   constructor(openModel: OpenTurnModel = openTurnModel) {
     super(openModel);
   }

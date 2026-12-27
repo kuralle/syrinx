@@ -79,7 +79,7 @@ export function endpointingMarker(owner?: string, reason?: string): EndpointingM
     owner === "provider_stt"
       ? "The speech-to-text provider"
       : owner === "smart_turn"
-        ? "The Smart Turn model"
+        ? "The turn model"
         : owner === "timer"
           ? "A turn timer"
           : undefined;

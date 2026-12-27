@@ -13,7 +13,7 @@ PIPELINE (cascade mode — pick one provider per stage)
   --tts <cartesia|elevenlabs|gemini|openai-tts|grok>
   --reasoner <aisdk|kuralle|mastra>
   --vad <silero-vad>                        optional, provider STT/endpointing owns it by default
-  --endpointing <pipecat-smart-turn|vap>     optional, provider STT owns it by default
+  --endpointing <turn-detector|vap>     optional, provider STT owns it by default
 
 PIPELINE (speech-to-speech — exclusive with --stt/--tts)
   --realtime <realtime|grok>

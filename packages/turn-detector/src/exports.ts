@@ -9,4 +9,4 @@ export {
 } from "./semantic-completeness.js";
 export { SEMANTIC_LABELED_UTTERANCES, type SemanticLabeledUtterance } from "./semantic-fixtures.js";
 export type { OpenTurnModel, TurnModel } from "./turn-model.js";
-export type { SmartTurnInteractionPolicyConfig } from "./interaction-policy.js";
+export type { TurnDetectorInteractionPolicyConfig } from "./interaction-policy.js";

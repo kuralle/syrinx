@@ -1,4 +1,4 @@
-# @kuralle-syrinx/pipecat-smart-turn
+# @kuralle-syrinx/turn-detector
 
 End-of-turn detection for [Syrinx](https://github.com/kuralle/syrinx) voice agents. A small audio model listens to the whole call and decides whether a pause means that the caller has finished.
 
@@ -7,14 +7,14 @@ The model runs as WebAssembly on Node.js 22 and Cloudflare Workers. It is compil
 ## Install
 
 ```bash
-npm install @kuralle-syrinx/pipecat-smart-turn @kuralle-syrinx/silero-vad @kuralle-syrinx/core
+npm install @kuralle-syrinx/turn-detector @kuralle-syrinx/silero-vad @kuralle-syrinx/core
 ```
 
 ## Use as a plugin
 
 ```ts
 import { VoiceAgentSession } from '@kuralle-syrinx/core';
-import { PipecatEOSPlugin } from '@kuralle-syrinx/pipecat-smart-turn';
+import { TurnDetectorPlugin } from '@kuralle-syrinx/turn-detector';
 import { SileroVADPlugin } from '@kuralle-syrinx/silero-vad';
 
 const session = new VoiceAgentSession({
@@ -22,12 +22,12 @@ const session = new VoiceAgentSession({
   endpointingOwner: 'smart_turn',
 });
 session.registerPlugin('vad', new SileroVADPlugin());
-session.registerPlugin('eos', new PipecatEOSPlugin());
+session.registerPlugin('eos', new TurnDetectorPlugin());
 ```
 
 Add `stt`, `bridge` and `tts` plugins to complete the agent. Set `emit_eos_on_final: false` on STT, so that only one component ends the turn.
 
-The same code runs on Workers. If your bundler does not use the `workerd` condition, import from `@kuralle-syrinx/pipecat-smart-turn/workers`.
+The same code runs on Workers. If your bundler does not use the `workerd` condition, import from `@kuralle-syrinx/turn-detector/workers`.
 
 ## How it decides
 
@@ -48,15 +48,15 @@ The model gives a new score every 160 ms, also while the caller is silent. The t
 
 ## Use as an interaction policy
 
-`SmartTurnInteractionPolicy` makes the same decision from the session's policy seam. Do not register `PipecatEOSPlugin` with it.
+`TurnDetectorInteractionPolicy` makes the same decision from the session's policy seam. Do not register `TurnDetectorPlugin` with it.
 
 ```ts
 import { VoiceAgentSession } from '@kuralle-syrinx/core';
-import { SmartTurnInteractionPolicy } from '@kuralle-syrinx/pipecat-smart-turn';
+import { TurnDetectorInteractionPolicy } from '@kuralle-syrinx/turn-detector';
 
 export const session = new VoiceAgentSession({
   plugins: { stt: {}, vad: {}, bridge: {}, tts: {} },
-  interactionPolicy: new SmartTurnInteractionPolicy(),
+  interactionPolicy: new TurnDetectorInteractionPolicy(),
 });
 ```
 
@@ -65,9 +65,9 @@ export const session = new VoiceAgentSession({
 Pass a function that opens one `TurnModel` for each call:
 
 ```ts
-import { PipecatEOSPlugin, type TurnModel } from '@kuralle-syrinx/pipecat-smart-turn';
+import { TurnDetectorPlugin, type TurnModel } from '@kuralle-syrinx/turn-detector';
 
-export const createEos = (openModel: () => TurnModel) => new PipecatEOSPlugin(openModel);
+export const createEos = (openModel: () => TurnModel) => new TurnDetectorPlugin(openModel);
 ```
 
 `hear(samples)` takes 16 kHz audio and returns a score when it has a new one. `score()` returns the score as of the last sample. Set `probability_threshold` to suit your model.
@@ -80,7 +80,7 @@ The model is [turn-1-mini](https://huggingface.co/p99lab/turn-1-mini) by p99lab,
 
 - [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
 - [Providers](https://syrinx.asyncdot.com/providers/overview/)
-- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/pipecat-smart-turn)
+- [Source code](https://github.com/kuralle/syrinx/tree/main/packages/turn-detector)
 
 ## License
 

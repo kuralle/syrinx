@@ -25,7 +25,7 @@ You no longer need `forceReasoning: true`. You still need `reasoningEffort: 'non
 **Four guardrails.**
 
 - **Errors are never silent.** A failed LLM call reaches the session's `error` event, the server log and the browser client.
-- **`speculative: true` warns when it does nothing.** The session names the plugins that support it: Deepgram Flux and `PipecatEOSPlugin`.
+- **`speculative: true` warns when it does nothing.** The session names the plugins that support it: Deepgram Flux and `TurnDetectorPlugin`.
 - **Retrieval has its own number.** Reasoners can yield `stage-timing`, and the browser receives `retrievalMs`.
 - **Long session IDs are safe.** `boundPromptCacheKey` keeps OpenAI's cache key within 64 characters.
 

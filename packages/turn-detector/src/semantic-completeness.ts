@@ -72,20 +72,20 @@ export function scoreSemanticCompleteness(text: string): SemanticCompletenessSco
 }
 
 export function fuseEndpointDecision(
-  smartTurnComplete: boolean,
+  soundComplete: boolean,
   semantic: SemanticCompletenessScore,
   speechMs: number,
   config: SemanticEndpointFusionConfig,
 ): EndpointFusionDecision {
   if (!config.enabled) {
     return {
-      release: smartTurnComplete,
-      requestFinalize: smartTurnComplete,
+      release: soundComplete,
+      requestFinalize: soundComplete,
       finalizeDelayMs: config.finalizeDelayMs,
     };
   }
 
-  if (smartTurnComplete && semantic.complete && speechMs >= (config.minSpeechMs ?? 0)) {
+  if (soundComplete && semantic.complete && speechMs >= (config.minSpeechMs ?? 0)) {
     return {
       release: true,
       requestFinalize: true,
@@ -93,7 +93,7 @@ export function fuseEndpointDecision(
     };
   }
 
-  if (smartTurnComplete && !semantic.complete) {
+  if (soundComplete && !semantic.complete) {
     return {
       release: false,
       requestFinalize: false,
@@ -104,7 +104,7 @@ export function fuseEndpointDecision(
 
   return {
     release: false,
-    requestFinalize: !smartTurnComplete && semantic.complete,
+    requestFinalize: !soundComplete && semantic.complete,
     finalizeDelayMs: config.incompleteFallbackMs,
   };
 }

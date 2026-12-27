@@ -95,7 +95,7 @@ All packages are at version `6.1.0`. The scope is `@kuralle-syrinx`, except for 
 | Realtime models | [`realtime`](./packages/realtime) |
 | Provider engines | [`stt-core`](./packages/stt-core) · [`tts-core`](./packages/tts-core) |
 | Agent frameworks | [`aisdk`](./packages/aisdk) · [`kuralle`](./packages/kuralle) · [`mastra`](./packages/mastra) |
-| Turn taking | [`silero-vad`](./packages/silero-vad) · [`pipecat-smart-turn`](./packages/pipecat-smart-turn) · [`vap`](./packages/vap) |
+| Turn taking | [`silero-vad`](./packages/silero-vad) · [`turn-detector`](./packages/turn-detector) · [`vap`](./packages/vap) |
 | Hosts and clients | [`server-websocket`](./packages/server-websocket) · [`cf-agents`](./packages/cf-agents) · [`browser-client`](./packages/browser-client) |
 | Reference Workers | [`server-workers`](./packages/server-workers) · [`server-workers-mastra`](./packages/server-workers-mastra) |
 | Recording and tools | [`recorder`](./packages/recorder) · [`cli`](./packages/cli) · [`create-syrinx-agent`](./packages/create-syrinx-agent) · [`test`](./packages/test) |

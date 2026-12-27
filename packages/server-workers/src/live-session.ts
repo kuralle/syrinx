@@ -1,7 +1,7 @@
 import type { Reasoner } from "@kuralle-syrinx/core";
 import type { VoicePipelineFields, VoicePipelineContext } from "@kuralle-syrinx/cf-agents";
 import { DeepgramSTTPlugin, DeepgramTTSPlugin } from "@kuralle-syrinx/deepgram";
-import { PipecatEOSPlugin } from "@kuralle-syrinx/pipecat-smart-turn";
+import { TurnDetectorPlugin } from "@kuralle-syrinx/turn-detector";
 import { SileroVADPlugin } from "@kuralle-syrinx/silero-vad";
 import { createWorkersSocket } from "@kuralle-syrinx/ws/workers";
 import type { VectorizeIndex } from "@cloudflare/workers-types";
@@ -45,7 +45,7 @@ export const liveCascadedPipeline: VoicePipelineFields<LiveSessionEnv> = {
     },
   }),
   vad: () => ({ plugin: new SileroVADPlugin() }),
-  eos: () => ({ plugin: new PipecatEOSPlugin() }),
+  eos: () => ({ plugin: new TurnDetectorPlugin() }),
   endpointingOwner: "smart_turn",
   sttForceFinalizeTimeoutMs: 3500,
 };

@@ -46,7 +46,7 @@ interface TurnState {
   finalSegments: string[];
   latestInterim: string;
   boundaryAnalyzed: boolean;
-  smartTurnComplete: boolean;
+  soundComplete: boolean;
   semanticComplete: boolean;
   speechActive: boolean;
   finalized: boolean;
@@ -67,7 +67,7 @@ type CommitRule = "if_finished" | "regardless";
 
 type EarlyFlush = "declined" | "requested" | "answered";
 
-export class PipecatEOSPlugin implements VoicePlugin {
+export class TurnDetectorPlugin implements VoicePlugin {
   readonly endpointingCapability = { owner: "smart_turn" as const, supportsSpeculative: true };
 
   private bus: PipelineBus | null = null;
@@ -180,13 +180,13 @@ export class PipecatEOSPlugin implements VoicePlugin {
     if (this.earlyAnalysisMs > 0 && !state.earlyFlush && state.speechActive && state.quietMs >= this.earlyAnalysisMs) {
       this.flushEarly(state);
     }
-    if (score !== null && score > this.probabilityThreshold && state.waitingOut && !state.smartTurnComplete) {
+    if (score !== null && score > this.probabilityThreshold && state.waitingOut && !state.soundComplete) {
       this.hearFinishDuringSilence(state);
     }
   }
 
   private hearFinishDuringSilence(state: TurnState): void {
-    state.smartTurnComplete = true;
+    state.soundComplete = true;
     this.requestFlush(state);
     if (state.finalPackets.length > 0 && state.speechMs >= this.minSpeechMs && this.soundsFinished(state)) {
       this.scheduleFinalize(state, this.finalizeDelayMs);
@@ -241,11 +241,11 @@ export class PipecatEOSPlugin implements VoicePlugin {
     const semantic = scoreSemanticCompleteness(transcript);
     state.semanticComplete = semantic.complete;
 
-    if (state.smartTurnComplete && state.semanticComplete && state.speechMs >= this.minSpeechMs) {
+    if (state.soundComplete && state.semanticComplete && state.speechMs >= this.minSpeechMs) {
       this.scheduleFinalize(state, this.finalizeDelayMs);
       return;
     }
-    if (state.boundaryAnalyzed && state.smartTurnComplete && !state.semanticComplete) {
+    if (state.boundaryAnalyzed && state.soundComplete && !state.semanticComplete) {
       this.scheduleSemanticDefer(state);
       return;
     }
@@ -275,7 +275,7 @@ export class PipecatEOSPlugin implements VoicePlugin {
     const readyEarly =
       state.earlyFlush === "answered" &&
       state.boundaryAnalyzed &&
-      state.smartTurnComplete &&
+      state.soundComplete &&
       state.semanticComplete &&
       state.speechMs >= this.minSpeechMs;
     const rule = state.heldCommit ?? (readyEarly ? "if_finished" : null);
@@ -294,7 +294,7 @@ export class PipecatEOSPlugin implements VoicePlugin {
     }
     if (startsTurn) state.speechMs = 0;
     state.boundaryAnalyzed = false;
-    state.smartTurnComplete = false;
+    state.soundComplete = false;
     state.semanticComplete = false;
     state.speechActive = true;
     this.noteVoice(state);
@@ -316,19 +316,19 @@ export class PipecatEOSPlugin implements VoicePlugin {
   private analyzeBoundary(state: TurnState): void {
     state.speechActive = false;
     state.boundaryAnalyzed = true;
-    state.smartTurnComplete = this.soundsOver();
+    state.soundComplete = this.soundsOver();
 
     const transcript = latestTranscript(state.finalSegments, state.latestInterim);
     const semantic = transcript.trim()
       ? scoreSemanticCompleteness(transcript)
-      : { complete: state.smartTurnComplete, label: "complete" as const, confidence: 0 };
+      : { complete: state.soundComplete, label: "complete" as const, confidence: 0 };
     state.semanticComplete = semantic.complete;
 
     const fusion = transcript.trim()
-      ? fuseEndpointDecision(state.smartTurnComplete, semantic, state.speechMs, this.fusionConfig())
+      ? fuseEndpointDecision(state.soundComplete, semantic, state.speechMs, this.fusionConfig())
       : {
-          release: state.smartTurnComplete && state.speechMs >= this.minSpeechMs,
-          requestFinalize: state.smartTurnComplete && state.speechMs >= this.minSpeechMs,
+          release: state.soundComplete && state.speechMs >= this.minSpeechMs,
+          requestFinalize: state.soundComplete && state.speechMs >= this.minSpeechMs,
           finalizeDelayMs: this.finalizeDelayMs,
         };
 
@@ -366,7 +366,7 @@ export class PipecatEOSPlugin implements VoicePlugin {
       finalSegments: [],
       latestInterim: "",
       boundaryAnalyzed: false,
-      smartTurnComplete: false,
+      soundComplete: false,
       semanticComplete: false,
       speechActive: false,
       finalized: false,
@@ -464,7 +464,7 @@ export class PipecatEOSPlugin implements VoicePlugin {
     this.cancelCommitTimer(state);
     state.heldCommit = null;
     state.semanticComplete = false;
-    if (state.smartTurnComplete) this.scheduleSemanticDefer(state);
+    if (state.soundComplete) this.scheduleSemanticDefer(state);
     else this.scheduleIncompleteFallback(state);
   }
 
@@ -474,7 +474,7 @@ export class PipecatEOSPlugin implements VoicePlugin {
   }
 
   private flushThenCommit(state: TurnState): void {
-    state.smartTurnComplete = true;
+    state.soundComplete = true;
     const alreadyFlushed = state.flush !== "none";
     this.requestFlush(state);
     if (state.finalPackets.length === 0) return;

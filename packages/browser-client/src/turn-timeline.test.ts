@@ -91,7 +91,7 @@ it("builds one timeline lane per turn off a SessionRecord", () => {
 describe("turn timeline — endpointing marker", () => {
   it.each([
     ["provider_stt", /speech-to-text provider/i],
-    ["smart_turn", /smart turn/i],
+    ["smart_turn", /turn model/i],
     ["timer", /timer/i],
   ])("names the %s owner in plain language, never the raw enum value", (owner, name) => {
     const { text } = endpointingMarker(owner, "end_of_speech");

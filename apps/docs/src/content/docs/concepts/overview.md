@@ -48,7 +48,7 @@ Ending a turn too early cuts the caller off. Ending it too late feels slow. No s
 1. **Voice activity.** `SileroVADPlugin` from `@kuralle-syrinx/silero-vad` detects speech and silence. It runs Silero VAD v5 in pure WebAssembly on Node and Workers.
 2. **A turn decision.** One component owns the end of the turn. You choose it with `endpointingOwner`:
    - `'provider_stt'`: the STT provider decides. Deepgram Flux does this from meaning, not only silence.
-   - `'smart_turn'`: a turn model decides, such as `PipecatEOSPlugin` from `@kuralle-syrinx/pipecat-smart-turn`.
+   - `'smart_turn'`: a turn model decides, such as `TurnDetectorPlugin` from `@kuralle-syrinx/turn-detector`.
    - `'timer'`: another component, such as a realtime model, owns turns.
 3. **A marker from the reasoner.** With turn-completion tagging on, the model starts its reply with a marker. It says whether the caller finished, paused briefly or asked for time. Syrinx removes the marker and holds the reply when the caller is not done.
 

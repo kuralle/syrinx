@@ -149,7 +149,7 @@ export function buildVoiceSession<Env>(
   if (endpointingOwner === "smart_turn" && !eos) {
     throw new Error(
       'withVoice: a cascaded pipeline with endpointingOwner "smart_turn" must provide an `eos` stage ' +
-        "(e.g. a PipecatEOSPlugin); otherwise no component owns end-of-speech and turns never complete.",
+        "(e.g. a TurnDetectorPlugin); otherwise no component owns end-of-speech and turns never complete.",
     );
   }
 

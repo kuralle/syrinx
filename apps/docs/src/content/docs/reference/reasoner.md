@@ -149,7 +149,7 @@ Set these in `plugins.bridge`:
 
 ### Speculative replies need an early signal
 
-`speculative: true` works only when a plugin sends `eos.interim`. Of the plugins Syrinx ships, `DeepgramFluxSTTPlugin` and `PipecatEOSPlugin` do. With any other setup, the session prints a warning when it starts and records the metric `speculative.unsupported_stt`.
+`speculative: true` works only when a plugin sends `eos.interim`. Of the plugins Syrinx ships, `DeepgramFluxSTTPlugin` and `TurnDetectorPlugin` do. With any other setup, the session prints a warning when it starts and records the metric `speculative.unsupported_stt`.
 
 Keep tools with side effects out of speculative replies. A draft can run a tool and then be discarded.
 

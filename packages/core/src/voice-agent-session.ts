@@ -2135,7 +2135,7 @@ export class VoiceAgentSession {
     if (plugins.some((plugin) => plugin.endpointingCapability?.supportsSpeculative)) return;
     console.warn(
       "VoiceAgentSession: `speculative: true` has no effect because no active STT or EOS plugin emits eos.interim. " +
-        "Use Deepgram Flux or PipecatEOSPlugin, or remove `speculative`.",
+        "Use Deepgram Flux or TurnDetectorPlugin, or remove `speculative`.",
     );
     this.bus.push(Route.Background, make.metric("", "speculative.unsupported_stt", "1"));
   }

@@ -7,7 +7,7 @@ export const TTS_PROVIDERS = ["cartesia", "elevenlabs", "gemini", "openai-tts", 
 export const REALTIME_PROVIDERS = ["realtime", "grok"] as const;
 export const REASONER_PROVIDERS = ["aisdk", "kuralle", "mastra"] as const;
 export const VAD_PROVIDERS = ["silero-vad"] as const;
-export const ENDPOINTING_PROVIDERS = ["pipecat-smart-turn", "vap"] as const;
+export const ENDPOINTING_PROVIDERS = ["turn-detector", "vap"] as const;
 export const TRANSPORTS = ["browser", "twilio", "telnyx", "smartpbx"] as const;
 export const RUNTIMES = ["node", "cloudflare"] as const;
 

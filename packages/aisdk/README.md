@@ -58,7 +58,7 @@ Pass these as the second argument of `ReasoningBridge`:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `speculative` | Off | Start the reply on an early end-of-turn signal. Needs Deepgram Flux or `PipecatEOSPlugin` |
+| `speculative` | Off | Start the reply on an early end-of-turn signal. Needs Deepgram Flux or `TurnDetectorPlugin` |
 | `turnCompletionTagging` | Off | Ask the model whether the caller has finished |
 | `historyCompaction` | Off | Summarise old messages |
 | `sessionStore`, `sessionId` | None | Save history between sessions |
