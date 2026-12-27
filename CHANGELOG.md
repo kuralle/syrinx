@@ -29,12 +29,28 @@ longer dependencies.
 - **Custom models:** pass `() => TurnModel` in place of a `SmartTurnPredictor`. The `/eos` subpath and
   `LocalSmartTurnV3Predictor` are gone. Import from the package root on Workers too.
 
+### Breaking — `kuralle` needs Kuralle 0.29 and keeps the saved conversation true
+
+One Kuralle agent can now answer chats and calls with one memory. See
+[the guide](https://syrinx.asyncdot.com/guides/kuralle/).
+
+- **Peer dependency:** `@kuralle-agents/core` 0.29.0 or later. Flows are gone from Kuralle, so use procedures.
+- **`earlyKnowledge`:** takes `{ retriever, topK }`. Remove `embedder`.
+- **Removed exports:** `runKuralleTurn`, `awaitKuralleTurn`, `buildKuralleTurnRunOptions`, `reconcileSpokenPrefix`
+  and `rewriteLastAssistant`. Call `runtime.run` for a turn outside a call. The adapter corrects history itself.
+- **Instructions:** Syrinx system messages and `injectContext` notes are not sent to Kuralle.
+- **`speculative`:** a Kuralle turn no longer starts on a draft, because it could run a tool for a caller who
+  had not finished.
+
 ### Changed
 
 - **`server-workers`:** the cascade now ends turns inside the Worker with `silero-vad` and the turn model.
   The Workers AI binding and `wrangler.smartturn-spike.jsonc` are gone.
 - **`turn-detector`:** when only the words sound unfinished, the turn now ends after 1.5 seconds of silence,
   not 4. On 43 recorded calls this spoke over callers no more often.
+- **`aisdk`:** `historyCompaction` summarises in the background, so the caller never waits for it. It starts
+  before `max_history_turns` drops anything, and `sessionStore` keeps the full conversation.
+- **`server-workers`:** the Kuralle Worker uses Kuralle 0.30, with a procedure instead of a flow.
 - **`server-websocket`:** the `thinking` sound now plays from the end of the caller's turn until the reply,
   not only while a tool runs, and continues where it left off. Without a `thinking` sound nothing changes.
 - **`server-websocket`:** background sound now dips by 4 dB under the voice instead of 6, and glides instead
@@ -46,6 +62,11 @@ longer dependencies.
 
 - **`core`:** `officeBackground()` from `@kuralle-syrinx/core/office-sounds`, a ready-made office room with
   typing, for `backgroundAudio` on a phone host or `background` in the browser.
+- **`core`:** a reasoner that stores its own history can implement `settle(messages)`, called when the call ends.
+  `ReasonerTurn` has `turnId` and `confirmed`, and messages have `turnId` and `cutShort`.
+- **`kuralle`:** `approvalMessage` sets what the caller hears when a tool waits for staff approval.
+- **`cf-agents`:** `isVoiceConnection` lets one Agent take chats and calls, and an Agent can supply its reasoner
+  with a `voiceReasoner()` method.
 - **`browser-client`:** `background` plays the room in the browser for the whole call.
 - **`server-websocket`:** `voiceRoom` gives the agent's voice a light echo of the room. `followVoiceLevel`
   keeps the background in proportion to the voice.
@@ -59,6 +80,12 @@ longer dependencies.
 - **`core`:** the agent forgot what the caller had said in earlier turns, and sometimes its own replies too.
   This happened when the client or phone host opened the next turn, which all of ours do. Versions 5.0.0 to
   6.1.0 are affected. The same fault logged `transcript emission without ledger entry`.
+- **`server-websocket`:** a browser client that sends audio without a turn ID, as the README shows, and every
+  WebRTC client, had its whole call treated as one turn. The model did not see earlier turns. The host now opens
+  a new turn when the caller speaks again.
+- **`kuralle`:** after an interruption, a tool call that had finished was lost, or words the caller never heard
+  stayed. An action with `requiresConfirmation` could run on a "yes" said before the details were heard.
+- **`core`:** when a call ends during a reply, the history now keeps only the part that was heard.
 - **`aisdk`:** inside a session, `max_history_turns` now limits what the model is sent. A conversation loaded
   from `sessionStore` now stays in the history after the first turn, and is no longer overwritten in the store.
 - **`aisdk`:** an "okay" or "mm-hmm" while the agent is talking no longer gets an answer of its own.

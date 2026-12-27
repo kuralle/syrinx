@@ -47,10 +47,12 @@ export function useReasoner(session: VoiceAgentSession, reasoner: Reasoner): voi
 | `userText` | `string` | What the user said |
 | `messages` | `ReasonerMessage[]` | Earlier messages |
 | `signal` | `AbortSignal` | Aborts on interruption |
+| `turnId` | `string`, optional | The caller's turn. It stays the same if the reply is started again |
+| `confirmed` | `Promise<void>`, optional | Set on an early draft. Resolves when the caller has really finished |
 | `toolArgs` | `object`, optional | Arguments from a realtime model that delegated |
 | `resume` | `{ runId, data }`, optional | Continues a suspended run |
 
-A `ReasonerMessage` has a `role` (`system`, `user`, `assistant` or `tool`), a `content` string and an optional `toolCallId`.
+A `ReasonerMessage` has a `role` (`system`, `user`, `assistant` or `tool`), a `content` string and an optional `toolCallId`. Messages from this call also have a `turnId`. An assistant message has `cutShort: true` when the caller did not hear all of it, and its `content` then holds only what they heard.
 
 ## Stream parts
 
@@ -97,6 +99,16 @@ Add `prepare` to start slow, read-only work while the caller is still speaking. 
 
 For a Kuralle runtime, `earlyKnowledge` does this for you. Pass its `knowledge` to `createRuntime` and its `prepare` to `fromKuralleRuntime`. The [package README](https://github.com/kuralle/syrinx/tree/main/packages/kuralle#look-up-knowledge-early) has the full example.
 
+### Keep your own history
+
+If your framework stores the conversation, two things go wrong after an interruption: it saved words the caller never heard, and a draft may have run a tool. Handle both:
+
+- **Wait for `turn.confirmed`** before you do anything that can't be undone.
+- **Correct your copy** from `turn.messages` at the start of each turn.
+- **Add `settle(messages)`** for the last turn. `ReasoningBridge` calls it when the call ends, with everything that was said and heard.
+
+`fromKuralleRuntime` does all three.
+
 ## Ready-made adapters
 
 | Function | Package | Wraps |
@@ -107,7 +119,7 @@ For a Kuralle runtime, `earlyKnowledge` does this for you. Pass its `knowledge` 
 | `fromKuralleRuntime(runtime, options)` | `@kuralle-syrinx/kuralle` | A Kuralle runtime |
 | `fromMastraAgent(agent)` | `@kuralle-syrinx/mastra` | A Mastra agent |
 
-Kuralle stores its own conversation history. The others receive history from `ReasoningBridge`.
+Kuralle stores its own conversation history, and the adapter keeps it true to what the caller heard. See [one Kuralle agent for text and voice](/guides/kuralle/). The others receive history from `ReasoningBridge`.
 
 The AI SDK adapters need `ai` version 7. The history can contain messages with the `system` role, which AI SDK 7 rejects by default. `fromStreamText` allows them for you. With the other two adapters, set `allowSystemInMessages: true` yourself:
 
@@ -151,7 +163,7 @@ Set these in `plugins.bridge`:
 |---|---|---|
 | `timeout_ms` | `30000` | Limit for one reply |
 | `prewarm_timeout_ms` | `10000` | Limit for warm-up |
-| `max_history_turns` | `12` | Turns of history sent to the reasoner |
+| `max_history_turns` | `12` | Turns of history sent to the reasoner. With `historyCompaction`, older turns are summarised instead of left out |
 
 ### Speculative replies need an early signal
 
@@ -175,7 +187,9 @@ export const createBridge = (main: Reasoner, summariser: Reasoner): ReasoningBri
   });
 ```
 
-Compaction starts above `highWaterTokens` and keeps the newest `retainMessages` messages.
+The summary is written in the background, so the caller never waits for it. It starts when the history passes `highWaterTokens` or `max_history_turns`. From then on, the reasoner receives the summary and the messages after it, with at least the newest `retainMessages` word for word.
+
+`sessionStore` always keeps the full conversation. If the summary fails, the reasoner keeps receiving every message, and the bridge tries again after a later turn.
 
 ## Combine reasoners
 

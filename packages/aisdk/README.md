@@ -60,7 +60,7 @@ Pass these as the second argument of `ReasoningBridge`:
 |---|---|---|
 | `speculative` | Off | Start the reply on an early end-of-turn signal. Needs Deepgram Flux or `TurnDetectorPlugin` |
 | `turnCompletionTagging` | Off | Ask the model whether the caller has finished |
-| `historyCompaction` | Off | Summarise old messages |
+| `historyCompaction` | Off | Summarise old messages in the background. `sessionStore` keeps the full conversation |
 | `sessionStore`, `sessionId` | None | Save history between sessions |
 | `runStore` | None | Remember suspended runs |
 
@@ -70,7 +70,7 @@ Set these in `plugins.bridge`:
 |---|---|---|
 | `timeout_ms` | `30000` | Limit for one reply |
 | `prewarm_timeout_ms` | `10000` | Limit for warm-up |
-| `max_history_turns` | `12` | Turns of history sent to the reasoner |
+| `max_history_turns` | `12` | Turns of history sent to the reasoner. With `historyCompaction`, older turns are summarised instead of left out |
 
 ## Upgrade from AI SDK 6
 

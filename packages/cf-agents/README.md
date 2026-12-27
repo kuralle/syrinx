@@ -73,7 +73,8 @@ The fields that you set decide the pipeline:
 | `twilio` | None | Returns `restCredentials`, `transferRedirectUrl` and `warmTransferSummarizer` for DTMF and transfer |
 | `telnyx` | None | Returns `callControlCredentials`, `callControlWebhookUrl` and `warmTransferSummarizer` for DTMF and transfer |
 | `stt`, `tts`, `vad`, `eos`, `realtime` | None | Functions that create each part |
-| `reasoner` | The Agent's Kuralle `runtime` | Your LLM or agent |
+| `reasoner` | The Agent's `voiceReasoner()` method, then its Kuralle `runtime` | Your LLM or agent |
+| `isVoiceConnection` | Every connection | Returns `true` for requests that start a call. Other connections go to your Agent |
 | `endpointingOwner` | From the pipeline | `smart_turn` needs `eos` |
 | `speculative` | Off | Start replies early. Cascade only |
 | `delegateToolName` | `consult_knowledge` | Tool that a realtime model calls to reach the reasoner |
@@ -85,6 +86,20 @@ The fields that you set decide the pipeline:
 | `onToolCallStart`, `onDelegateQuery`, `onDelegateResult` | None | Run around each delegated question |
 
 Call `forceEndVoice(connection)` on the Agent to end a call.
+
+## Add voice to an Agent that already chats
+
+Give the Agent a `voiceReasoner()` method, and use `isVoiceConnection` to tell calls from chats:
+
+```ts
+export class ClinicDesk extends withVoice<Env, typeof TextDesk>(TextDesk, {
+  isVoiceConnection: (request) => new URL(request.url).searchParams.has('voice'),
+  stt,
+  tts,
+}) {}
+```
+
+[One Kuralle agent for text and voice](https://syrinx.asyncdot.com/guides/kuralle/) has the full code.
 
 ## Send DTMF and transfer calls
 

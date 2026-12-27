@@ -53,6 +53,7 @@ export default defineConfig({
           label: 'How-to guides',
           items: [
             { slug: 'guides/building-a-voice-agent' },
+            { slug: 'guides/kuralle' },
             { slug: 'guides/talking-thinking' },
             { slug: 'guides/background-observer' },
             { slug: 'guides/background-sound' },
