@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/media-wasm",
-  "version": "6.1.0",
+  "version": "6.1.1",
   "private": false,
   "description": "Syrinx media-plane DSP kernel: SIMD128 WebAssembly resampling, G.711 and loudness for Node, Workers and browsers",
   "keywords": [

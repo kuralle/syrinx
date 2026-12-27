@@ -77,17 +77,12 @@ One Kuralle agent can now answer chats and calls with one memory. See
 
 ### Fixed
 
-- **`core`:** the agent forgot what the caller had said in earlier turns, and sometimes its own replies too.
-  This happened when the client or phone host opened the next turn, which all of ours do. Versions 5.0.0 to
-  6.1.0 are affected. The same fault logged `transcript emission without ledger entry`.
-- **`server-websocket`:** a browser client that sends audio without a turn ID, as the README shows, and every
-  WebRTC client, had its whole call treated as one turn. The model did not see earlier turns. The host now opens
-  a new turn when the caller speaks again.
+- **`server-websocket`:** when a browser client sent audio without a turn ID, as the README shows, or a WebRTC
+  client did not send `turn_change`, the whole call was one turn and the model did not see earlier turns. The host
+  now opens a new turn when the caller speaks again.
 - **`kuralle`:** after an interruption, a tool call that had finished was lost, or words the caller never heard
   stayed. An action with `requiresConfirmation` could run on a "yes" said before the details were heard.
 - **`core`:** when a call ends during a reply, the history now keeps only the part that was heard.
-- **`aisdk`:** inside a session, `max_history_turns` now limits what the model is sent. A conversation loaded
-  from `sessionStore` now stays in the history after the first turn, and is no longer overwritten in the store.
 - **`aisdk`:** an "okay" or "mm-hmm" while the agent is talking no longer gets an answer of its own.
 - **`core`:** when the caller carries on after their turn was ended, a reply they have not heard yet no longer
   starts over them. The session holds it back, cancels it once the caller says real words, and plays it if it
@@ -108,6 +103,19 @@ One Kuralle agent can now answer chats and calls with one memory. See
 - **`server-websocket`:** Node.js phone hosts now play background sound between replies too. On all phone
   hosts it no longer stops for the rest of a reply that the caller interrupted.
 - **`core`:** `turn_latency` now reaches clients that open the next turn before the reply starts, as Studio does.
+
+## 6.1.1 — 2026-12-28
+
+Update if you use 5.0.0 to 6.1.0: in a call, the agent forgot what the caller had said. There are no API changes.
+
+### Fixed
+
+- **`core`:** the agent forgot what the caller had said in earlier turns, and sometimes its own replies too.
+  This happened when the client or phone host opened the next turn, which all of ours do. The same fault
+  logged `transcript emission without ledger entry`.
+- **`aisdk`:** inside a session, `max_history_turns` now limits what the model is sent. The default is 12 turns.
+- **`aisdk`:** a conversation loaded from `sessionStore` now stays in the history after the first turn, and is
+  no longer overwritten in the store.
 
 ## 6.1.0 — 2026-12-25
 

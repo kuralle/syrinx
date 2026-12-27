@@ -1,6 +1,6 @@
 ---
 title: Deploy on Cloudflare Workers
-description: SOP for deploying Syrinx 6.1.0 to Cloudflare Workers with US-East Durable Object placement and live verification.
+description: SOP for deploying Syrinx 6.1.1 to Cloudflare Workers with US-East Durable Object placement and live verification.
 ---
 
 ## Purpose and scope
@@ -116,7 +116,7 @@ Replace `<worker>` with your Worker's host name.
    ```text
    x-syrinx-colo: <three-letter code>
    x-syrinx-location-hint: enam
-   x-syrinx-version: 6.1.0
+   x-syrinx-version: 6.1.1
    ```
 
    `x-syrinx-colo` shows where your request entered Cloudflare, not where the session runs. `x-syrinx-location-hint` shows the configured hint, not the actual location.

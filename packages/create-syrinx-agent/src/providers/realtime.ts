@@ -1,7 +1,7 @@
 import type { RealtimeProvider } from "../options.js";
 import type { RealtimeProviderEmission } from "./types.js";
 
-const PKG_VERSION = "^6.1.0";
+const PKG_VERSION = "^6.1.1";
 
 export const REALTIME_PROVIDERS: Readonly<Record<RealtimeProvider, RealtimeProviderEmission | undefined>> = {
   realtime: {
