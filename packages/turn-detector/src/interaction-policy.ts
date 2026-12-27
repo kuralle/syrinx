@@ -52,7 +52,7 @@ export class TurnDetectorInteractionPolicy implements LifecycleInteractionPolicy
   private semanticEndpointingEnabled = true;
   private finalizeDelayMs = 250;
   private incompleteFallbackMs = 2000;
-  private semanticDeferFallbackMs = 4000;
+  private semanticDeferFallbackMs = 1500;
   private minSpeechMs = 0;
   private model: TurnModel | null = null;
 
@@ -64,7 +64,7 @@ export class TurnDetectorInteractionPolicy implements LifecycleInteractionPolicy
     this.semanticEndpointingEnabled = readBoolean(config["semantic_endpointing_enabled"], true);
     this.finalizeDelayMs = readNonNegativeNumber(config["finalize_delay_ms"], 250);
     this.incompleteFallbackMs = readNonNegativeNumber(config["incomplete_fallback_ms"], 2000);
-    this.semanticDeferFallbackMs = readNonNegativeNumber(config["semantic_defer_fallback_ms"], 4000);
+    this.semanticDeferFallbackMs = readNonNegativeNumber(config["semantic_defer_fallback_ms"], 1500);
     this.minSpeechMs = readNonNegativeNumber(config["min_speech_ms"], 0);
     this.model = this.openModel();
   }

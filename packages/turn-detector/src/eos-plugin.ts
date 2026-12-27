@@ -77,7 +77,7 @@ export class TurnDetectorPlugin implements VoicePlugin {
   private sttQuietFallbackMs = 2500;
   private maxDelayMs = 2000;
   private incompleteFallbackMs = 2000;
-  private semanticDeferFallbackMs = 4000;
+  private semanticDeferFallbackMs = 1500;
   private minSpeechMs = 0;
   private earlyAnalysisMs = 0;
   private maxTurnDurationMs = 60000;
@@ -100,7 +100,7 @@ export class TurnDetectorPlugin implements VoicePlugin {
     this.sttQuietFallbackMs = readNonNegativeNumber(config["stt_quiet_fallback_ms"], 2500);
     this.maxDelayMs = readNonNegativeNumber(config["max_delay_ms"], 2000);
     this.incompleteFallbackMs = readNonNegativeNumber(config["incomplete_fallback_ms"], 2000);
-    this.semanticDeferFallbackMs = readNonNegativeNumber(config["semantic_defer_fallback_ms"], 4000);
+    this.semanticDeferFallbackMs = readNonNegativeNumber(config["semantic_defer_fallback_ms"], 1500);
     this.minSpeechMs = readNonNegativeNumber(config["min_speech_ms"], 0);
     this.earlyAnalysisMs = readNonNegativeNumber(config["early_analysis_ms"], 0);
     this.maxTurnDurationMs = readNonNegativeNumber(config["max_turn_duration_ms"], 60000);

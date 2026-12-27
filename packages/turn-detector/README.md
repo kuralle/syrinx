@@ -40,7 +40,7 @@ The model gives a new score every 160 ms, also while the caller is silent. The t
 | `probability_threshold` | `0.17` | Score needed to end the turn. Raise it to interrupt callers less and answer later. `0.3` suits callers who pause a lot |
 | `finalize_delay_ms` | `250` | Wait after a complete sentence. If STT reports a flush in progress, the turn also waits for its last words, up to `max_delay_ms`. If they leave the sentence unfinished, the turn stays open |
 | `incomplete_fallback_ms` | `2000` | Longest silence before the turn ends when the model still hears an unfinished turn |
-| `semantic_defer_fallback_ms` | `4000` | Longest silence before the turn ends when only the words sound unfinished |
+| `semantic_defer_fallback_ms` | `1500` | Longest silence before the turn ends when only the words sound unfinished |
 | `max_delay_ms` | `2000` | Longest wait for STT |
 | `max_turn_duration_ms` | `60000` | Longest turn, counted from the caller's first speech. It still ends if background noise never lets the line go quiet |
 | `early_analysis_ms` | `0` (off) | Quiet time before checking the score early. On a yes, STT is flushed during the pause, so the turn can end as soon as VAD confirms it. Try `96`. Adds STT flushes, and answers callers who pause while explaining too soon more often |
