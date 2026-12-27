@@ -208,7 +208,7 @@ export class ReasoningBridge implements VoicePlugin {
     }
 
     this.disposers.push(
-      bus.on("eos.turn_complete", async (pkt: unknown) => {
+      bus.on(this.sessionOwnsSegmentation ? "user.input" : "eos.turn_complete", async (pkt: unknown) => {
         const eos = pkt as { text: string; contextId: string };
         const held = this.releaseHeldTurn();
         if (held) {

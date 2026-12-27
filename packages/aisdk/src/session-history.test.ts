@@ -64,3 +64,25 @@ describe("what the model is told about earlier turns in a call", () => {
     ]);
   });
 });
+
+describe("an \"okay\" while the agent is talking", () => {
+  it("gets no second answer", async () => {
+    const { reasoner, turns } = scriptedReasoner(replyParts("It ships today."));
+    session = new VoiceAgentSession({ plugins: { bridge: {} } });
+    session.registerPlugin("bridge", new ReasoningBridge(reasoner));
+    await session.start();
+    const { bus } = session;
+    pushPacket(bus, "eos.turn_complete", "turn-1", { text: "Where is my order?", transcripts: [] });
+    await pause(20);
+    pushPacket(bus, "tts.audio", "turn-1", { audio: new Uint8Array(32000), sampleRateHz: 16000 });
+    await pause(5);
+
+    pushPacket(bus, "eos.turn_complete", "turn-2", { text: "Okay.", transcripts: [] });
+    await pause(20);
+    expect(turns).toHaveLength(1);
+
+    pushPacket(bus, "eos.turn_complete", "turn-3", { text: "Which carrier?", transcripts: [] });
+    await pause(20);
+    expect(turns).toHaveLength(2);
+  });
+});
