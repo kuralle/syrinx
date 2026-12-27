@@ -270,6 +270,12 @@ function admittedPacket<T extends UserAudioReceivedPacket | TextToSpeechAudioPac
   return { ...pkt, audio, sampleRateHz, encoding };
 }
 
+const CALLER_WORDS_TIMER = "caller_words";
+const LONGEST_NOISE_MS = 700;
+const LATE_WORDS_AFTER_NOISE_LIMIT_MS = 700;
+const LATE_WORDS_AFTER_SPEECH_LIMIT_MS = 2000;
+const WORDLESS_SPEECH_LIMIT_MS = 4000;
+
 function toolCueTimerKey(contextId: string, toolId: string): string {
   return `tool_cue:${contextId}:${toolId}`;
 }
@@ -362,6 +368,8 @@ export class VoiceAgentSession {
   private userSpeaking = false;
   private unheardReplyContextId: string | null = null;
   private carriedOnContextId: string | null = null;
+  private awaitingCallerWords = false;
+  private callerSoundStartedAtMs = 0;
   private heldReply: Array<TextToSpeechAudioPacket | TextToSpeechEndPacket> = [];
   private lastFinalizedContextId = "";
   private readonly sttPartialWordTimings = new Map<string, readonly WordTiming[]>();
@@ -638,6 +646,7 @@ export class VoiceAgentSession {
     this.idleTimeout.dispose();
     this.interaction.dispose();
     this.watchdogs.dispose();
+    this.stopAwaitingCallerWords();
     this.observabilityObserver.dispose();
     this.playout.clearAll();
     for (const contextId of this.pendingInteractionPlayoutTimers) {
@@ -774,7 +783,7 @@ export class VoiceAgentSession {
       const reply = pkt as TextToSpeechAudioPacket | TextToSpeechEndPacket;
       if (this.admittedPackets.delete(pkt)) return pkt;
       if (reply.contextId === this.unheardReplyContextId) {
-        if (this.userSpeaking && this.carriedOnContextId) {
+        if (this.awaitingCallerWords) {
           this.heldReply.push(reply);
           return null;
         }
@@ -1149,6 +1158,8 @@ export class VoiceAgentSession {
     const interruptedContextId = this.latestActiveTtsContextId();
     if (!interruptedContextId) {
       this.carriedOnContextId = pkt.contextId;
+      this.callerSoundStartedAtMs = pkt.timestampMs;
+      if (this.unheardReplyContextId) this.awaitCallerWords(WORDLESS_SPEECH_LIMIT_MS);
       this.speakerEnrollmentContextId = pkt.contextId;
     }
 
@@ -1172,11 +1183,23 @@ export class VoiceAgentSession {
   private withdrawReplyIfCallerCarriedOn(contextId: string, text: string, timestampMs: number): void {
     const reply = this.unheardReplyContextId;
     if (!reply || contextId === reply || contextId !== this.carriedOnContextId) return;
-    if (!text.trim() || isBackchannel(text)) return;
-    this.cancelStaleGeneration(reply, timestampMs);
+    if (!text.trim()) return;
+    if (!isBackchannel(text)) this.cancelStaleGeneration(reply, timestampMs);
+    else if (!this.userSpeaking) this.releaseHeldReply();
+  }
+
+  private awaitCallerWords(limitMs: number): void {
+    this.awaitingCallerWords = true;
+    this.scheduler.schedule(CALLER_WORDS_TIMER, limitMs, () => this.releaseHeldReply());
+  }
+
+  private stopAwaitingCallerWords(): void {
+    this.awaitingCallerWords = false;
+    this.scheduler.cancel(CALLER_WORDS_TIMER);
   }
 
   private releaseHeldReply(): void {
+    this.stopAwaitingCallerWords();
     for (const pkt of this.heldReply.splice(0)) {
       this.bus.push(pkt.kind === "tts.audio" ? Route.Media : Route.Main, { ...pkt, timestampMs: Date.now() });
     }
@@ -1192,7 +1215,10 @@ export class VoiceAgentSession {
 
   private handleVadSpeechEnded(pkt: VadSpeechEndedPacket): void {
     this.userSpeaking = false;
-    this.releaseHeldReply();
+    if (this.awaitingCallerWords) {
+      const isSpeech = pkt.timestampMs - this.callerSoundStartedAtMs >= LONGEST_NOISE_MS;
+      this.awaitCallerWords(isSpeech ? LATE_WORDS_AFTER_SPEECH_LIMIT_MS : LATE_WORDS_AFTER_NOISE_LIMIT_MS);
+    }
     this.emit("user_stopped_speaking", {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
@@ -1959,6 +1985,7 @@ export class VoiceAgentSession {
     if (contextId === this.unheardReplyContextId) {
       this.unheardReplyContextId = null;
       this.heldReply = [];
+      this.stopAwaitingCallerWords();
     }
     this.cancelInteractionPlayoutTick(contextId);
     this.commitHeardReply(contextId);

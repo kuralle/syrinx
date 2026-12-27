@@ -64,7 +64,8 @@ longer dependencies.
 - **`aisdk`:** an "okay" or "mm-hmm" while the agent is talking no longer gets an answer of its own.
 - **`core`:** when the caller carries on after their turn was ended, a reply they have not heard yet no longer
   starts over them. The session holds it back, cancels it once the caller says real words, and plays it if it
-  was only a noise. The next answer covers everything they said.
+  was only a noise. If the words come late, it waits up to 700 ms after a short sound and 2 s after a longer
+  one. A noise that never stops can hold it for 4 s at most. The next answer covers everything they said.
 - **`core`:** a reply that was cancelled before the caller heard it no longer stays in the history, in full or
   as an empty message.
 - **`core`, `server-websocket`:** when a session ends by itself, after a fatal provider error or the idle limit,

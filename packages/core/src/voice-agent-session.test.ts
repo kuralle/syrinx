@@ -1573,8 +1573,14 @@ describe("VoiceAgentSession", () => {
   });
 
   describe("a caller who carries on before the reply is heard", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     async function callerCarriesOn() {
       const session = await startSession({ minInterruptionMs: 280 }, { tts: stubPlugin({}) });
+      vi.useFakeTimers();
+      const sleep = (ms: number) => vi.advanceTimersByTimeAsync(ms);
       const played = collectPackets(session.bus, "tts.audio");
       const ended = collectPackets(session.bus, "tts.end");
       const interrupts = collectPackets(session.bus, "interrupt.tts");
@@ -1601,6 +1607,7 @@ describe("VoiceAgentSession", () => {
           pushPacket(session.bus, "vad.speech_ended", "turn-2");
           await sleep(5);
         },
+        wait: sleep,
       };
     }
 
@@ -1624,38 +1631,77 @@ describe("VoiceAgentSession", () => {
       expect(call.interrupted()).toEqual(["turn-1"]);
     });
 
-    it("cancels the reply when the words arrive after they stop talking", async () => {
+    it.each([
+      ["before", true],
+      ["after", false],
+    ])("never hears a reply that was ready %s they stopped, when their words come late", async (_when, readyFirst) => {
       const call = await callerCarriesOn();
+      if (readyFirst) await call.reply();
       await call.stopTalking();
+      if (!readyFirst) await call.reply();
+      await call.wait(400);
       await call.hear("It was due on Tuesday");
-      await call.reply();
+      await call.wait(5000);
 
       expect(call.played()).toEqual([]);
       expect(call.interrupted()).toEqual(["turn-1"]);
     });
 
-    it("hears the whole reply once a cough or a hum is over", async () => {
+    it("never hears the reply when they spoke for a second and the words took longer still", async () => {
       const call = await callerCarriesOn();
       await call.reply();
-      await call.hear("Mm-hmm.");
+      await call.wait(1000);
+      await call.stopTalking();
+      await call.wait(1500);
+      await call.hear("five four");
+      await call.wait(5000);
+
+      expect(call.played()).toEqual([]);
+      expect(call.interrupted()).toEqual(["turn-1"]);
+    });
+
+    it("hears the whole reply soon after a cough", async () => {
+      const call = await callerCarriesOn();
+      await call.reply();
+      await call.stopTalking();
       expect(call.played()).toEqual([]);
       expect(call.ended()).toEqual([]);
-      await call.stopTalking();
+      await call.wait(800);
 
       expect(call.played()).toEqual(["turn-1", "turn-1"]);
       expect(call.ended()).toEqual(["turn-1"]);
       expect(call.interrupted()).toEqual([]);
     });
 
+    it("hears the reply as soon as a hum turns out to be a hum", async () => {
+      const call = await callerCarriesOn();
+      await call.reply();
+      await call.stopTalking();
+      await call.hear("Mm-hmm.");
+
+      expect(call.played()).toEqual(["turn-1", "turn-1"]);
+      expect(call.interrupted()).toEqual([]);
+    });
+
+    it("still gets an answer when a noise starts and never stops", async () => {
+      const call = await callerCarriesOn();
+      await call.reply();
+      await call.wait(1000);
+      expect(call.played()).toEqual([]);
+      await call.wait(4000);
+
+      expect(call.played()).toEqual(["turn-1", "turn-1"]);
+    });
+
     it("keeps both halves of what they said, and not the answer they never heard", async () => {
       const call = await callerCarriesOn();
       pushPacket(call.session.bus, "llm.delta", "turn-1", { text: "What is your order number?" });
       pushPacket(call.session.bus, "llm.done", "turn-1", { text: "What is your order number?" });
-      await sleep(5);
+      await call.wait(5);
       await call.reply();
       await call.hear("It was due on Tuesday");
       completeTurn(call.session, "turn-2", "It was due on Tuesday.");
-      await sleep(5);
+      await call.wait(5);
 
       expect(call.session.committedTranscript().map(({ role, text }) => [role, text])).toEqual([
         ["user", "I'm calling about my order."],
@@ -1669,7 +1715,7 @@ describe("VoiceAgentSession", () => {
       completeTurn(call.session, "turn-2", "Okay.");
       await call.stopTalking();
       pushAudio(call.session, "turn-2");
-      await sleep(5);
+      await call.wait(5);
 
       expect(call.played()).toEqual(["turn-2"]);
     });
