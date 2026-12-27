@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { VoiceAgentSession } from "@kuralle-syrinx/core";
+import { ErrorCategory, Route, type VoiceAgentSession, type VoicePacket } from "@kuralle-syrinx/core";
 import { runConnection, resolveLimits, type ConnectionHost, type ConnectionProtocol } from "./connection.js";
 import { InMemorySessionStore } from "./session-store.js";
 import { sendJsonCapped } from "./socket-io.js";
@@ -100,6 +100,38 @@ describe("session_start", () => {
       createSession,
     );
     expect(createSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("a session that ends during the call", () => {
+  it.each([
+    ["a fatal provider error", "tts.error", { component: "tts", category: ErrorCategory.Authentication, cause: new Error("bad key"), isRecoverable: false }],
+    ["the idle limit", "session.disconnect", { reason: "idle_timeout: 3 consecutive" }],
+  ] as const)("hangs up instead of leaving the caller on a silent line after %s", async (_case, kind, fields) => {
+    const sessionStore = new InMemorySessionStore();
+    const { socket, session, running } = connect((session) => session, {
+      sessionStore,
+      limits: resolveLimits({ keepAliveIntervalMs: 0, resumeWindowMs: 60_000 }),
+    });
+    await running;
+    session.bus.push(Route.Critical, { ...fields, kind, contextId: "turn-0", timestampMs: Date.now() } as VoicePacket);
+    await vi.waitFor(() => expect(socket.closed).not.toBeNull());
+
+    expect(await sessionStore.get("s1")).toBeNull();
+  });
+
+  it("hangs up on a caller who comes back to a session that ended while they were away", async () => {
+    const sessionStore = new InMemorySessionStore();
+    const host = { sessionStore, limits: resolveLimits({ keepAliveIntervalMs: 0, resumeWindowMs: 60_000 }) };
+    const first = connect((session) => session, host);
+    await first.running;
+    first.socket.close(1006, "");
+    await first.session.close();
+    const again = connect((session) => session, host);
+    await again.running;
+
+    expect(again.socket.closed).not.toBeNull();
+    expect(await sessionStore.get("s1")).toBeNull();
   });
 });
 

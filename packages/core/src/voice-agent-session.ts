@@ -624,12 +624,15 @@ export class VoiceAgentSession {
 
   async close(): Promise<void> {
     if (this._state === SessionState.Closed) return;
-    if (this.closePromise) return await this.closePromise;
-    this.closePromise = this.closeOnce();
-    return await this.closePromise;
+    await this.end("closed");
   }
 
-  private async closeOnce(): Promise<void> {
+  private async end(reason: string): Promise<void> {
+    this.closePromise ??= this.closeOnce(reason);
+    await this.closePromise;
+  }
+
+  private async closeOnce(reason: string): Promise<void> {
     this._state = SessionState.Finalizing;
 
     this.idleTimeout.dispose();
@@ -673,6 +676,7 @@ export class VoiceAgentSession {
     this.emitDebug("session", "disconnected", { reason: "close" });
 
     this._state = SessionState.Closed;
+    this.emit("closed", { tsMs: Date.now(), reason });
   }
 
   async switchMode(mode: "text" | "audio"): Promise<void> {
@@ -1999,7 +2003,7 @@ export class VoiceAgentSession {
     this.generatingContextIds.delete(pkt.contextId);
     const recoverable = typeof pkt.isRecoverable === "boolean" ? pkt.isRecoverable : isRecoverable(pkt.category);
     if (!recoverable) {
-      void this.close().catch(() => {});
+      void this.end(`${pkt.component}_error: ${pkt.category}`).catch(() => {});
       return;
     }
     this.maybeSpeakErrorFallback(pkt);
@@ -2058,9 +2062,8 @@ export class VoiceAgentSession {
   }
 
   private handleDisconnect(pkt: DisconnectRequestedPacket): void {
-    this.emit("closed", { tsMs: pkt.timestampMs, reason: pkt.reason });
     this.emitDebug("session", "disconnect_requested", { reason: pkt.reason }, pkt.timestampMs);
-    void this.close().catch(() => {});
+    void this.end(pkt.reason).catch(() => {});
   }
 
   private buildInitChain(): void {

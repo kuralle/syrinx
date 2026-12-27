@@ -209,6 +209,12 @@ describe("attachWebRtcSession", () => {
     expect(peer.of("<close>")).toEqual([]);
   });
 
+  it("hangs up when the session ends", async () => {
+    const { session, peer } = await call();
+    await session.close();
+    expect(peer.of("<close>")).toHaveLength(1);
+  });
+
   it("detaches completely on close and leaves the session running", async () => {
     const { session, peer, handle, heard, speak, control } = await call({ outputSampleRateHz: 8_000 });
     handle.onUserAudio(new Uint8Array(1_920), 48_000);

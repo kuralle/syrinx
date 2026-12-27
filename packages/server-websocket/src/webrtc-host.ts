@@ -62,6 +62,9 @@ export class WebRtcSessionHost implements WebRtcSessionHandle {
     this.inputSampleRateHz = opts.inputSampleRateHz ?? DEFAULT_SAMPLE_RATE_HZ;
     this.outputSampleRateHz = opts.outputSampleRateHz ?? DEFAULT_SAMPLE_RATE_HZ;
     this.currentContextId = this.newContextId();
+    const hangUp = (): void => this.close(1000, "voice session ended");
+    session.on("closed", hangUp);
+    this.disposers.push(() => session.off("closed", hangUp));
     this.wireTurns();
     forwardSessionEvents(session, this.disposers, (message) => this.send(message));
     this.wireAssistantAudio();

@@ -1,4 +1,4 @@
-import { TimerScheduler, type Scheduler, type VoiceAgentSession } from "@kuralle-syrinx/core";
+import { SessionState, TimerScheduler, type Scheduler, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import type { ManagedSocket, SocketData } from "@kuralle-syrinx/ws";
 import type { ManagedSession, SessionStore } from "./session-store.js";
 import { closeSocket, sendJsonCapped, socketDataByteLength } from "./socket-io.js";
@@ -189,6 +189,16 @@ export async function runConnection(
     }
     managed = leased.managed;
     const { session } = managed;
+    const hangUp = (): void => {
+      expired = true;
+      shutdown(1000, "voice session ended");
+    };
+    if (session.state === SessionState.Closed) {
+      hangUp();
+      return;
+    }
+    session.on("closed", hangUp);
+    disposers.push(() => session.off("closed", hangUp));
 
     if (limits.maxSessionDurationMs > 0) {
       schedule("max_session_duration", limits.maxSessionDurationMs, () => {

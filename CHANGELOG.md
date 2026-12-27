@@ -61,6 +61,9 @@ longer dependencies.
   was only a noise. The next answer covers everything they said.
 - **`core`:** a reply that was cancelled before the caller heard it no longer stays in the history, in full or
   as an empty message.
+- **`core`, `server-websocket`:** when a session ends by itself, after a fatal provider error or the idle limit,
+  the call now hangs up. Before, the caller stayed on a silent open line. `closed` now fires however a session
+  ends.
 - **`aisdk`:** with `speculative: true` and speech-to-text that finalizes a turn in parts, such as Deepgram
   Nova, a draft reply could be spoken while the caller was still talking, and two drafts could be joined into
   one reply. Drafts now stay silent until the turn ends.
