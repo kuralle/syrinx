@@ -45,7 +45,6 @@ export class InteractionCoordinator {
       onBackchannelEmitted?: (contextId: string) => void;
       endpointingOwner?: TurnEndOwner;
       wasForceFinalized?: (contextId: string) => boolean;
-      onDecisionApplied?: (decision: InteractionDecision, obs: InteractionObservation) => void;
     },
   ) {
     this.scheduler = deps.scheduler ?? new TimerScheduler();
@@ -100,7 +99,6 @@ export class InteractionCoordinator {
   }
 
   private apply(d: InteractionDecision, obs: InteractionObservation): void {
-    this.deps.onDecisionApplied?.(d, obs);
     switch (d.kind) {
       case "take_turn":
         this.armTakeTurn(obs.contextId, d.confidence, d.waitMs, obs.timestampMs);

@@ -24,7 +24,7 @@ const FULL_REPLY = "Alpha beta gamma delta epsilon zeta eta theta.";
 
 class BackchannelPolicy implements InteractionPolicy {
   observe(obs: InteractionObservation): readonly InteractionDecision[] {
-    if (obs.kind === "stt_final" && obs.text.trim() === "mm-hmm") {
+    if (obs.kind === "stt_final" && obs.text === "my order") {
       return [{ kind: "backchannel", cue: "mm_hmm" }];
     }
     return [];
@@ -157,26 +157,17 @@ describe("transcript views", () => {
     await session.close();
   });
 
-  it("backchannel creates no ledger entry, no bridge input, and no committed or reasoner history", async () => {
-    const bridge = new HistoryCapturingBridge();
+  it("keeps the caller's words when the agent answers them with a listening sound", async () => {
     const session = new VoiceAgentSession({ plugins: {}, interactionPolicy: new BackchannelPolicy() });
-    session.registerPlugin("bridge", bridge);
-    const inputs = collectPackets(session.bus, "user.input");
-    const replies = collectPackets(session.bus, "llm.done");
+    const sounds = collectPackets(session.bus, "interaction.backchannel");
     await session.start();
 
-    pushPacket(session.bus, "stt.interim", "bc-turn", { text: "mm-hmm" }, 100);
-    pushPacket(session.bus, "stt.result", "bc-turn", { text: "mm-hmm", confidence: 0.9 }, 200);
-    await settle(30);
-    expect(session.iuLedger.get(userId("bc-turn"))).toBeUndefined();
-    expect(session.iuLedger.get(assistantId("bc-turn"))).toBeUndefined();
-    expect(inputs).toEqual([]);
-    expect(replies).toEqual([]);
-
-    pushPacket(session.bus, "eos.turn_complete", "next-turn", { text: "real question", transcripts: [] }, 300);
+    pushPacket(session.bus, "stt.result", "turn", { text: "my order", confidence: 0.9 }, 100);
+    pushPacket(session.bus, "stt.result", "turn", { text: "is late", confidence: 0.9 }, 200);
+    pushPacket(session.bus, "eos.turn_complete", "turn", { text: "my order is late", transcripts: [] }, 300);
     await settle(50);
-    expect(session.committedTranscript()).toEqual([expect.objectContaining({ role: "user", text: "real question" })]);
-    expect(bridge.histories.at(-1)).toEqual([{ role: "user", content: "real question" }]);
+    expect(sounds).toHaveLength(1);
+    expect(session.committedTranscript()).toEqual([expect.objectContaining({ role: "user", text: "my order is late" })]);
     await session.close();
   });
 
@@ -218,15 +209,6 @@ describe("transcript views", () => {
 });
 
 describe("TurnSegmentation", () => {
-  it("drops a hypothesized turn once it is marked as a backchannel", () => {
-    const segmentation = new TurnSegmentation(vi.fn());
-    segmentation.onSttPartial("bc-turn");
-    expect(segmentation.countEntries()).toBe(1);
-
-    segmentation.markBackchannel("bc-turn");
-    expect(segmentation.countEntries()).toBe(0);
-  });
-
   it("records a committed prefix only once the assistant is barged in on", () => {
     const segmentation = new TurnSegmentation(vi.fn());
     segmentation.onAssistantResponseStart("turn-barge");

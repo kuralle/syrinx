@@ -481,11 +481,6 @@ export class VoiceAgentSession {
       onBackchannelEmitted: (contextId) => {
         this.timingFor(contextId).backchannelUsed = true;
       },
-      onDecisionApplied: (decision, obs) => {
-        if (decision.kind === "backchannel") {
-          this.segmentation.markBackchannel(obs.contextId);
-        }
-      },
       endpointingOwner: this.endpointingOwner,
       wasForceFinalized: (contextId) => this.watchdogs.wasForceFinalized(contextId),
     });
@@ -1059,7 +1054,6 @@ export class VoiceAgentSession {
     if (pkt.text.trim()) this.idleTimeout.noteCallerWords();
     this.withdrawReplyIfCallerCarriedOn(pkt.contextId, pkt.text, pkt.timestampMs);
     this.observeSttForBargeIn(pkt.contextId, pkt.timestampMs, pkt.text, "stt_partial");
-    if (this.segmentation.isBackchannel(pkt.contextId)) return;
     this.segmentation.onSttPartial(pkt.contextId);
     this.currentTurnId = pkt.contextId;
     this.segmentation.recordUserTranscript(pkt.contextId, pkt.text);
@@ -1067,7 +1061,7 @@ export class VoiceAgentSession {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
       text: pkt.text,
-      iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "user"),
+      iuId: this.segmentation.userIuId(pkt.contextId),
     });
     this.emitDebug("stt", "interim", { context_id: pkt.contextId, text: pkt.text }, pkt.timestampMs);
   }
@@ -1078,7 +1072,7 @@ export class VoiceAgentSession {
     if (pkt.isTurnFinal === true) this.watchdogs.clearSttForceFinalizeIfContext(contextId);
     this.withdrawReplyIfCallerCarriedOn(contextId, text, timestampMs);
     this.observeSttForBargeIn(contextId, timestampMs, text, "stt_final", confidence);
-    if (!this.segmentation.isBackchannel(contextId)) this.recordUserSegment(contextId, timestampMs, text, confidence);
+    this.recordUserSegment(contextId, timestampMs, text, confidence);
     this.emitDebug("stt", "final", { context_id: contextId, text, confidence: String(confidence) }, timestampMs);
   }
 
@@ -1103,7 +1097,7 @@ export class VoiceAgentSession {
       turnId: contextId,
       text: this.segmentation.userTranscript(contextId) || text,
       confidence,
-      iuId: this.segmentation.requireTranscriptIu(contextId, "user"),
+      iuId: this.segmentation.userIuId(contextId),
     });
   }
 
@@ -1484,7 +1478,7 @@ export class VoiceAgentSession {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
       delta: deltaText,
-      iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "assistant"),
+      iuId: this.segmentation.assistantIuId(pkt.contextId),
     });
     this.emitDebug("llm", "delta", { context_id: pkt.contextId, text: deltaText }, pkt.timestampMs);
 
@@ -1519,7 +1513,7 @@ export class VoiceAgentSession {
     this.emit("agent_finished", {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
-      iuId: this.segmentation.requireTranscriptIu(pkt.contextId, "assistant"),
+      iuId: this.segmentation.assistantIuId(pkt.contextId),
     });
     this.emitDebug("llm", "done", { context_id: pkt.contextId }, pkt.timestampMs);
 

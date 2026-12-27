@@ -12,7 +12,7 @@ describe("transcript-views", () => {
     expect(applyCommittedPrefix("Hello world", { chars: 5 })).toBe("Hello");
   });
 
-  it("buildTranscriptView excludes revoked and backchannel contexts", () => {
+  it("buildTranscriptView excludes revoked turns", () => {
     const ledger = new InMemoryIuLedger();
     const user = { contextId: "t1", iuId: "t1", epoch: 1 };
     const revoked = { contextId: "t2", iuId: "t2", epoch: 1 };
@@ -26,7 +26,6 @@ describe("transcript-views", () => {
       ledger,
       [user, revoked],
       textByKey,
-      (ctx) => ctx === "bc",
       undefined,
       (state) => state === "committed",
     );

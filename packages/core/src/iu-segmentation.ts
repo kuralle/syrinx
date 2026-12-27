@@ -20,13 +20,6 @@ export class TurnSegmentation {
   readonly ledger: InMemoryIuLedger;
   private readonly epochByContext = new Map<string, number>();
   private turnEpochCounter = 0;
-  private readonly backchannelContexts = new Set<string>();
-  private readonly transcriptIuByContext = new Map<
-    string,
-    { user?: IncrementalUnitId; assistant?: IncrementalUnitId }
-  >();
-  private entryCount = 0;
-  private readonly entryCountByContext = new Map<string, number>();
   private readonly transcriptTextByKey = new Map<string, string>();
   private readonly userCommittedByKey = new Map<string, string>();
   private readonly userLiveByKey = new Map<string, string>();
@@ -38,27 +31,10 @@ export class TurnSegmentation {
     this.ledger = new InMemoryIuLedger(onAnomaly);
   }
 
-  markBackchannel(contextId: string): void {
-    this.backchannelContexts.add(contextId);
-    const removed = this.entryCountByContext.get(contextId) ?? 0;
-    if (removed > 0) {
-      this.entryCount -= removed;
-      this.entryCountByContext.delete(contextId);
-      this.ledger.clear(contextId);
-    }
-    this.transcriptIuByContext.delete(contextId);
-    this.clearTranscriptText(contextId);
-  }
-
-  isBackchannel(contextId: string): boolean {
-    return this.backchannelContexts.has(contextId);
-  }
-
   beginTurn(contextId: string): void {
     if (this.openUserTurns.has(contextId)) return;
     this.turnEpochCounter += 1;
     this.epochByContext.set(contextId, this.turnEpochCounter);
-    this.transcriptIuByContext.delete(contextId);
     this.clearUserTranscriptAccumulation(contextId);
   }
 
@@ -70,35 +46,26 @@ export class TurnSegmentation {
     return { contextId, iuId: `${contextId}#assistant`, epoch: this.epochFor(contextId) };
   }
 
-  onSttPartial(contextId: string): IncrementalUnitId | undefined {
-    if (this.isBackchannel(contextId)) return undefined;
+  onSttPartial(contextId: string): IncrementalUnitId {
     const id = this.userIuId(contextId);
-    this.recordAdd({ id, kind: "user_turn", state: "hypothesized" });
-    this.trackTranscript(contextId, "user", id);
+    this.ledger.add({ id, kind: "user_turn", state: "hypothesized" });
+    this.ensureTranscriptSequence(id);
     return id;
   }
 
   onSttResult(contextId: string): void {
-    if (this.isBackchannel(contextId)) return;
     this.userPendingFinalByKey.set(iuStorageKey(this.userIuId(contextId)), true);
     this.ledger.commit(this.userIuId(contextId));
   }
 
-  onAssistantResponseStart(contextId: string): IncrementalUnitId | undefined {
-    if (this.isBackchannel(contextId)) return undefined;
+  onAssistantResponseStart(contextId: string): IncrementalUnitId {
     const id = this.assistantIuId(contextId);
-    const existing = this.ledger.get(id);
-    if (existing) {
-      this.trackTranscript(contextId, "assistant", id);
-      return id;
-    }
-    this.recordAdd({ id, kind: "assistant_response", state: "hypothesized" });
-    this.trackTranscript(contextId, "assistant", id);
+    if (!this.ledger.get(id)) this.ledger.add({ id, kind: "assistant_response", state: "hypothesized" });
+    this.ensureTranscriptSequence(id);
     return id;
   }
 
   onPlayoutComplete(contextId: string): void {
-    if (this.isBackchannel(contextId)) return;
     const id = this.assistantIuId(contextId);
     if (this.ledger.get(id)?.state === "hypothesized") {
       this.ledger.commit(id);
@@ -106,7 +73,6 @@ export class TurnSegmentation {
   }
 
   onAssistantBargeIn(contextId: string, playedMs: number): void {
-    if (this.isBackchannel(contextId)) return;
     const id = this.assistantIuId(contextId);
     const iu = this.ledger.get(id);
     if (!iu) return;
@@ -118,24 +84,11 @@ export class TurnSegmentation {
     }
   }
 
-  requireTranscriptIu(contextId: string, role: "user" | "assistant"): IncrementalUnitId {
-    const id = this.transcriptIuByContext.get(contextId)?.[role];
-    if (!id) {
-      throw new Error(`transcript emission without ledger entry: ${contextId}/${role}`);
-    }
-    return id;
-  }
-
-  countEntries(): number {
-    return this.entryCount;
-  }
-
   userTranscript(contextId: string): string {
     return this.transcriptTextByKey.get(iuStorageKey(this.userIuId(contextId))) ?? "";
   }
 
   recordUserTranscript(contextId: string, text: string): void {
-    if (this.isBackchannel(contextId)) return;
     const id = this.userIuId(contextId);
     const key = iuStorageKey(id);
     if (this.userPendingFinalByKey.get(key)) {
@@ -151,17 +104,15 @@ export class TurnSegmentation {
   }
 
   completeUserTurn(contextId: string, turnText: string): void {
-    if (!this.isBackchannel(contextId)) {
-      const id = this.userIuId(contextId);
-      const key = iuStorageKey(id);
-      const committed = this.userCommittedByKey.get(key) ?? "";
-      const complete = normalizeSpaces(turnText);
-      if (complete && !normalizeSpaces(committed).includes(complete)) this.userCommittedByKey.set(key, complete);
-      this.userPendingFinalByKey.set(key, false);
-      this.userLiveByKey.set(key, "");
-      this.syncUserTranscriptDisplay(key);
-      this.ensureTranscriptSequence(id);
-    }
+    const id = this.userIuId(contextId);
+    const key = iuStorageKey(id);
+    const committed = this.userCommittedByKey.get(key) ?? "";
+    const complete = normalizeSpaces(turnText);
+    if (complete && !normalizeSpaces(committed).includes(complete)) this.userCommittedByKey.set(key, complete);
+    this.userPendingFinalByKey.set(key, false);
+    this.userLiveByKey.set(key, "");
+    this.syncUserTranscriptDisplay(key);
+    this.ensureTranscriptSequence(id);
     this.endUserTurn(contextId);
   }
 
@@ -170,7 +121,6 @@ export class TurnSegmentation {
   }
 
   appendAssistantTranscript(contextId: string, delta: string): void {
-    if (this.isBackchannel(contextId)) return;
     const id = this.assistantIuId(contextId);
     const key = iuStorageKey(id);
     this.transcriptTextByKey.set(key, (this.transcriptTextByKey.get(key) ?? "") + delta);
@@ -178,7 +128,6 @@ export class TurnSegmentation {
   }
 
   setAssistantTranscript(contextId: string, text: string): void {
-    if (this.isBackchannel(contextId)) return;
     this.onAssistantResponseStart(contextId);
     const id = this.assistantIuId(contextId);
     this.transcriptTextByKey.set(iuStorageKey(id), text);
@@ -186,7 +135,6 @@ export class TurnSegmentation {
   }
 
   setAssistantHeardPrefix(contextId: string, heardText: string, playedMs: number, cutShort: boolean): void {
-    if (this.isBackchannel(contextId)) return;
     const id = this.assistantIuId(contextId);
     this.transcriptTextByKey.set(iuStorageKey(id), heardText);
     this.ensureTranscriptSequence(id);
@@ -200,7 +148,6 @@ export class TurnSegmentation {
       this.ledger,
       this.transcriptSequence,
       this.transcriptTextByKey,
-      (ctx) => this.isBackchannel(ctx),
       contextId,
       (state) => state === "hypothesized" || state === "committed",
     );
@@ -211,7 +158,6 @@ export class TurnSegmentation {
       this.ledger,
       this.transcriptSequence,
       this.transcriptTextByKey,
-      (ctx) => this.isBackchannel(ctx),
       contextId,
       (state) => state === "committed",
     );
@@ -233,39 +179,10 @@ export class TurnSegmentation {
     return epoch;
   }
 
-  private recordAdd(iu: IncrementalUnit): void {
-    const prior = this.ledger.get(iu.id);
-    this.ledger.add(iu);
-    if (!prior) {
-      this.entryCount += 1;
-      const ctx = iu.id.contextId;
-      this.entryCountByContext.set(ctx, (this.entryCountByContext.get(ctx) ?? 0) + 1);
-    }
-  }
-
-  private trackTranscript(contextId: string, role: "user" | "assistant", id: IncrementalUnitId): void {
-    const existing = this.transcriptIuByContext.get(contextId) ?? {};
-    this.transcriptIuByContext.set(contextId, { ...existing, [role]: id });
-    this.ensureTranscriptSequence(id);
-  }
-
   private ensureTranscriptSequence(id: IncrementalUnitId): void {
     const key = iuStorageKey(id);
     if (this.transcriptSequence.some((entry) => iuStorageKey(entry) === key)) return;
     this.transcriptSequence.push({ ...id });
-  }
-
-  private clearTranscriptText(contextId: string): void {
-    this.openUserTurns.delete(contextId);
-    this.clearUserTranscriptAccumulation(contextId);
-    for (const [key] of this.transcriptTextByKey) {
-      if (key.startsWith(`${contextId}\0`)) this.transcriptTextByKey.delete(key);
-    }
-    for (let i = this.transcriptSequence.length - 1; i >= 0; i -= 1) {
-      if (this.transcriptSequence[i]?.contextId === contextId) {
-        this.transcriptSequence.splice(i, 1);
-      }
-    }
   }
 
   private clearUserTranscriptAccumulation(contextId: string): void {

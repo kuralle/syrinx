@@ -840,6 +840,22 @@ describe("VoiceAgentSession", () => {
       expect(backchannels[0]).toMatchObject({ contextId: "turn-1", cue: "mm_hmm" });
     });
 
+    it("speaks and keeps the reply after a slow tool", async () => {
+      const { session, backchannels } = await startToolCall({ delayCueAfterMs: 30 });
+      const errors = collectEvents(session, "error");
+      const spoken = collectPackets(session.bus, "tts.text");
+      await sleep(70);
+      pushPacket(session.bus, "llm.tool_result", "turn-1", { ...CALL, result: "answer" });
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "Your visit is booked." });
+      pushPacket(session.bus, "llm.done", "turn-1", { text: "Your visit is booked." });
+      await sleep(20);
+
+      expect(backchannels).toHaveLength(1);
+      expect(errors).toEqual([]);
+      expect(spoken.map(({ text }) => text).join("")).toBe("Your visit is booked.");
+      expect(session.speculativeTranscript("turn-1")).toMatchObject([{ role: "assistant", text: "Your visit is booked." }]);
+    });
+
     it("G3/WBS-3: tool-call lifecycle cues fire started → delayed → complete", async () => {
       const { session, cues, phases } = await startToolCall({ delayCueAfterMs: 30 });
       await sleep(70);

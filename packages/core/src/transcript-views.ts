@@ -33,14 +33,12 @@ export function buildTranscriptView(
   ledger: IuLedger,
   sequence: readonly IncrementalUnitId[],
   textByKey: ReadonlyMap<string, string>,
-  isBackchannel: (contextId: string) => boolean,
   contextId: string | undefined,
   includeState: (state: IuState) => boolean,
 ): readonly TranscriptMessage[] {
   const out: TranscriptMessage[] = [];
   for (const id of sequence) {
     if (contextId !== undefined && id.contextId !== contextId) continue;
-    if (isBackchannel(id.contextId)) continue;
     const iu = ledger.get(id);
     if (!iu || !includeState(iu.state)) continue;
     if (iu.kind === "tts_segment") continue;
