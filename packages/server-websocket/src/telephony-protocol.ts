@@ -95,7 +95,7 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
 
   wire(link: SessionLink): void {
     const { session, disposers } = link;
-    const { socket, outboundFrameDurationMs, backgroundAudio, backgroundIdleFrameMs } = this.options;
+    const { socket, outboundFrameDurationMs, backgroundAudio, backgroundIdleFrameMs = 20 } = this.options;
     this.session = session;
     this.onWire(link);
     const mixer = backgroundAudio ? new BackgroundAudioMixer(backgroundAudio) : undefined;
@@ -128,15 +128,7 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
       },
     });
     this.outbound = outbound;
-    if (mixer && backgroundIdleFrameMs) {
-      const idleTimer = setInterval(() => {
-        if (!this.active || !outbound.isIdle()) return;
-        const frame = mixer.idleFrame(backgroundIdleFrameMs, this.outboundSampleRateHz);
-        if (!frame) return;
-        for (const payload of this.encodeOutbound(frame, this.outboundSampleRateHz, "pcm_s16le")) this.sendMedia(payload);
-      }, backgroundIdleFrameMs);
-      disposers.push(() => clearInterval(idleTimer));
-    }
+    if (mixer) disposers.push(this.fillPauses(mixer, outbound, backgroundIdleFrameMs));
     installTelephonyTurnRotation(session, disposers, this);
   }
 
@@ -229,6 +221,22 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
       }
     }
     this.lastTimestampMs = actual;
+  }
+
+  private fillPauses(mixer: BackgroundAudioMixer, outbound: TelephonyOutboundHandle, frameMs: number): () => void {
+    let filledUntilMs = 0;
+    const timer = setInterval(() => {
+      if (!this.active || !outbound.isIdle()) return;
+      const now = Date.now();
+      filledUntilMs = Math.max(filledUntilMs, now);
+      while (filledUntilMs < now + 2 * frameMs) {
+        filledUntilMs += frameMs;
+        const frame = mixer.idleFrame(frameMs, this.outboundSampleRateHz);
+        if (!frame) return;
+        for (const payload of this.encodeOutbound(frame, this.outboundSampleRateHz, "pcm_s16le")) this.sendMedia(payload);
+      }
+    }, frameMs);
+    return () => clearInterval(timer);
   }
 
   private get active(): boolean {

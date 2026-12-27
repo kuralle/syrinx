@@ -45,10 +45,12 @@ import {
   type EncodeBrowserAudioOptions,
   type AudioJitterBufferOptions,
 } from "./audio.js";
+import { BackgroundPlayer, type ClientBackground } from "./background-player.js";
 import type { ClientTransport } from "./transport.js";
 import { WebSocketClientTransport } from "./websocket-transport.js";
 
 export type { ClientTransport, ClientTransportHandlers } from "./transport.js";
+export type { ClientBackground, ClientBackgroundSound } from "./background-player.js";
 export { WebSocketClientTransport } from "./websocket-transport.js";
 export {
   WebRtcClientTransport,
@@ -172,6 +174,7 @@ export interface SyrinxBrowserClientOptions {
   };
   readonly keepaliveIntervalMs?: number | false;
   readonly audioContext?: AudioContext;
+  readonly background?: ClientBackground;
   readonly audioMode?: AudioMode;
   readonly jitterBuffer?: Omit<AudioJitterBufferOptions, "sampleRateHz">;
   readonly bargeIn?: false | {
@@ -208,6 +211,7 @@ export class SyrinxBrowserClient {
   private playoutProgressTimer: ReturnType<typeof setInterval> | null = null;
   private lastProgressContextId: string | null = null;
   private jitterBuffer: AudioJitterBuffer | null = null;
+  private readonly backgroundPlayer: BackgroundPlayer | null;
   private outputSampleRateHz = 16000;
   private wireCodec: BrowserWireCodec = "pcm_s16le";
   private inputSampleRateHz = 16000;
@@ -232,6 +236,8 @@ export class SyrinxBrowserClient {
       onMessage: (data) => this.handleTransportMessage(data),
       onAudio: (data) => this.handleTransportAudio(data),
     });
+    this.backgroundPlayer =
+      options.audioContext && options.background ? new BackgroundPlayer(options.audioContext, options.background) : null;
     if (options.audioContext) {
       this.jitterBuffer = new AudioJitterBuffer(options.audioContext, {
         sampleRateHz: this.outputSampleRateHz,
@@ -271,6 +277,7 @@ export class SyrinxBrowserClient {
     this.cancelReconnect();
     this.stopKeepalive();
     this.jitterBuffer?.clear();
+    this.backgroundPlayer?.stop();
     for (const resamplers of [this.micResamplers, this.uplinkResamplers, this.downlinkResamplers]) {
       for (const resampler of resamplers.values()) resampler.close();
       resamplers.clear();
@@ -388,7 +395,7 @@ export class SyrinxBrowserClient {
       this.jitterBuffer?.clear();
     }
     if (this.cleanClose) {
-      this.emit({ type: "close", code, reason });
+      this.giveUp(code, reason);
       return;
     }
     this.scheduleReconnect(code, reason);
@@ -402,10 +409,15 @@ export class SyrinxBrowserClient {
     this.handleBinaryMessage(data);
   }
 
+  private giveUp(code: number, reason: string): void {
+    this.backgroundPlayer?.stop();
+    this.emit({ type: "close", code, reason });
+  }
+
   private scheduleReconnect(code: number, reason: string): void {
     const opts = this.options.reconnect;
     if (opts === false) {
-      this.emit({ type: "close", code, reason });
+      this.giveUp(code, reason);
       return;
     }
 
@@ -424,7 +436,7 @@ export class SyrinxBrowserClient {
       this.quickFailures += 1;
       if (this.quickFailures >= maxQuickFailures) {
         this.quickFailures = 0;
-        this.emit({ type: "close", code, reason });
+        this.giveUp(code, reason);
         return;
       }
     }
@@ -432,7 +444,7 @@ export class SyrinxBrowserClient {
     this.reconnectAttempt += 1;
 
     if (maxAttempts > 0 && this.reconnectAttempt > maxAttempts) {
-      this.emit({ type: "close", code, reason });
+      this.giveUp(code, reason);
       return;
     }
 
@@ -529,6 +541,7 @@ export class SyrinxBrowserClient {
       }
       const message = parseStudioMessage(parsed);
       if (message.type === "ready") {
+        this.backgroundPlayer?.start();
         if (message.sessionId !== undefined) this.currentSessionId = message.sessionId;
         this.turnEpochs.clear();
         this.currentContextId = message.turnId;
@@ -561,6 +574,11 @@ export class SyrinxBrowserClient {
       }
       if ((message.type === "audio_clear" || message.type === "agent_interrupted") && this.jitterBuffer) {
         this.jitterBuffer.clear(message.turnId);
+        this.backgroundPlayer?.voiceCleared();
+      }
+      if (message.type === "turn_complete") this.backgroundPlayer?.replyPending();
+      if (message.type === "speech_started" || message.type === "tts_end" || message.type === "error") {
+        this.backgroundPlayer?.replySettled();
       }
       this.emit({ type: "message", message });
       if (message.type === "ready" && message.resumed === true) {
@@ -718,6 +736,11 @@ export class SyrinxBrowserClient {
   private handleAudioData(data: ArrayBuffer, metadata?: BrowserAssistantAudioMetadata): void {
     if (this.jitterBuffer) {
       this.jitterBuffer.enqueue(data, metadata?.contextId);
+      this.backgroundPlayer?.voice(
+        new Int16Array(data),
+        this.outputSampleRateHz,
+        this.jitterBuffer.bufferedDurationMs / 1000,
+      );
     }
     this.emit({ type: "audio", data, metadata });
   }

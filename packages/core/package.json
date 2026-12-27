@@ -28,6 +28,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./audio": "./src/audio/index.ts",
+    "./office-sounds": "./src/office-sounds.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {
@@ -55,6 +56,10 @@
       "./audio": {
         "types": "./dist/audio/index.d.ts",
         "default": "./dist/audio/index.js"
+      },
+      "./office-sounds": {
+        "types": "./dist/office-sounds.d.ts",
+        "default": "./dist/office-sounds.js"
       },
       "./testing": {
         "types": "./dist/testing.d.ts",

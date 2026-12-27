@@ -32,6 +32,7 @@ Facts to get right when you write code with Syrinx:
 - [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/): Recipes for cascade, realtime and half-cascade pipelines, tools and turn detection
 - [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/): A fast talker with a slower thinker, in realtime and cascade pipelines
 - [Background observer](https://syrinx.asyncdot.com/guides/background-observer/): Watch a conversation and step in
+- [Background sound](https://syrinx.asyncdot.com/guides/background-sound/): Room sound for the whole call, and typing while the agent thinks
 - [Failover and resilience](https://syrinx.asyncdot.com/guides/failover-and-resilience/): Failover pools and the circuit breaker
 - [WebRTC transport](https://syrinx.asyncdot.com/guides/webrtc-transport/): Carry a session over a peer connection
 - [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/): Deploy, place in US-East, verify and roll back

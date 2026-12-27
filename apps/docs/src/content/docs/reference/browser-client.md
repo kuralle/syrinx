@@ -64,6 +64,7 @@ The page needs HTTPS, or `localhost`, to use the microphone. Capture runs in an 
 | `reconnect` | On | Retry settings, or `false` |
 | `keepaliveIntervalMs` | `10000` | Ping interval, or `false` |
 | `jitterBuffer` | On | `{ targetBufferMs }` |
+| `background` | None | Room sound, and typing while the caller waits. See [Background sound](/guides/background-sound/) |
 | `bargeIn` | On | Local interruption settings, or `false` |
 
 `reconnect` accepts `maxAttempts` (10), `baseDelayMs` (1000), `maxDelayMs` (30000), `minStableMs` (5000) and `maxQuickFailures` (3).

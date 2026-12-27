@@ -34,7 +34,7 @@ afterEach(() => {
 
 const CALLER_BYTES = Uint8Array.from({ length: 160 }, (_, index) => (index * 37) & 0xff);
 const AGENT_BYTES = Uint8Array.from({ length: 480 }, (_, index) => (index * 91 + 7) & 0xff);
-const BACKGROUND_AUDIO = { ambient: { pcm: new Int16Array(320), sampleRateHz: 16_000 } };
+const BACKGROUND_AUDIO = { cues: { mm_hmm: { pcm: new Int16Array(320), sampleRateHz: 16_000 } } };
 
 type WireMessage = { readonly event?: string; readonly media?: { readonly payload: string } };
 type Law = Extract<AudioEncoding, "mulaw" | "alaw">;
@@ -127,7 +127,7 @@ async function edgeCall(
     sessionStore: new InMemorySessionStore(),
     createSession: () => session,
     keepAliveIntervalMs: 0,
-    ...(backgroundAudio ? { backgroundAudio, backgroundIdleFrameMs: 60_000 } : {}),
+    ...(backgroundAudio ? { backgroundAudio } : {}),
   });
   socket.emit(start(carrier, law));
   return {

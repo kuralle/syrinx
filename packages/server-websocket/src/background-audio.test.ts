@@ -1,7 +1,6 @@
+import { officeBackground } from "@kuralle-syrinx/core/office-sounds";
 import { describe, expect, it } from "vitest";
 import { BackgroundAudioMixer, type BackgroundAudioConfig } from "./background-audio.js";
-
-const T0 = 1_000_000;
 
 function source(pcm: Int16Array, gain = 1, sampleRateHz = 16000) {
   return { pcm, sampleRateHz, gain };
@@ -19,10 +18,9 @@ function createMixer(config: BackgroundAudioConfig) {
     Array.from(new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2));
   return {
     mixer,
-    mix: (samples: number[], atMs = T0): number[] =>
-      samplesOf(mixer.mix(new Uint8Array(Int16Array.from(samples).buffer), 16000, atMs)),
-    idle: (durationMs: number, atMs = T0): number[] | null => {
-      const frame = mixer.idleFrame(durationMs, 16000, atMs);
+    mix: (samples: number[]): number[] => samplesOf(mixer.mix(new Uint8Array(Int16Array.from(samples).buffer), 16000)),
+    idle: (durationMs: number): number[] | null => {
+      const frame = mixer.idleFrame(durationMs, 16000);
       return frame && samplesOf(frame);
     },
   };
@@ -32,23 +30,14 @@ describe("BackgroundAudioMixer", () => {
   it("mixes ducked ambient into a TTS chunk and full-gain ambient into idle frames", () => {
     const { mix, idle } = createMixer({ ambient: source(constant(1000), 0.5), duckWhileSpeaking: 0.5 });
     expect(mix([0, 0, 0, 0])).toEqual([250, 250, 250, 250]);
-    expect(idle(1, T0 + 10_000)).toEqual(Array(16).fill(500));
-  });
-
-  it("suppresses idle frames while speech is still playing out", () => {
-    const { mixer, mix, idle } = createMixer({ ambient: { pcm: constant(1000), sampleRateHz: 16000 } });
-    mix(Array(160).fill(0));
-    expect(mixer.isSpeaking(T0 + 5)).toBe(true);
-    expect(idle(20, T0 + 5)).toBeNull();
-    expect(mixer.isSpeaking(T0 + 11)).toBe(false);
-    expect(idle(20, T0 + 11)).not.toBeNull();
+    expect(idle(1)).toEqual(Array(16).fill(500));
   });
 
   it("keeps the ambient position continuous across mix and idle frames", () => {
     const { mix, idle } = createMixer({ ambient: source(ramp(1000)), duckWhileSpeaking: 1 });
     expect(mix([0, 0, 0, 0])).toEqual([0, 1, 2, 3]);
-    expect(idle(1, T0 + 1000)![0]).toBe(4);
-    expect(mix([0, 0], T0 + 2000)).toEqual([20, 21]);
+    expect(idle(1)![0]).toBe(4);
+    expect(mix([0, 0])).toEqual([20, 21]);
   });
 
   it.each([
@@ -59,7 +48,7 @@ describe("BackgroundAudioMixer", () => {
     expect(createMixer({ ambient, duckWhileSpeaking: 1 }).mix(speech)).toEqual(expected);
   });
 
-  it("plays the thinking loop only while thinking, and restarts it fresh each episode", () => {
+  it("plays the thinking loop only while thinking, and carries on where it left off", () => {
     const { mixer, idle } = createMixer({ thinking: source(ramp(100)) });
     expect(idle(1)).toBeNull();
     mixer.setThinking(true);
@@ -67,7 +56,13 @@ describe("BackgroundAudioMixer", () => {
     mixer.setThinking(false);
     expect(idle(1)).toBeNull();
     mixer.setThinking(true);
-    expect(idle(1)![0]).toBe(0);
+    expect(idle(1)![0]).toBe(16);
+  });
+
+  it("waits before the thinking sound when asked to", () => {
+    const { mixer, idle } = createMixer({ thinking: source(constant(1000)) });
+    mixer.setThinking(true, 2);
+    expect(idle(3)).toEqual([...Array(32).fill(0), ...Array(16).fill(1000)]);
   });
 
   it("passes TTS through untouched when no sources are configured", () => {
@@ -83,20 +78,20 @@ describe("BackgroundAudioMixer", () => {
     expect(samples[0]).toBe(0);
     expect(samples[8]!).toBeGreaterThan(400);
     expect(samples[8]!).toBeLessThan(900);
-    expect(idle(1, T0 + 100)).toEqual(Array(16).fill(1000));
+    expect(idle(1)).toEqual(Array(16).fill(1000));
   });
 
   it("fades each thinking episode in from silence and out on stop, then goes silent", () => {
     const { mixer, idle } = createMixer({ thinking: source(constant(1000, 1000)), fadeMs: 1 });
     mixer.setThinking(true);
     expect(idle(2)![0]).toBe(0);
-    expect(idle(1, T0 + 100)).toEqual(Array(16).fill(1000));
+    expect(idle(1)).toEqual(Array(16).fill(1000));
 
     mixer.setThinking(false);
-    const fading = idle(1, T0 + 200)!;
+    const fading = idle(1)!;
     expect(fading[0]).toBe(1000);
     expect(fading[15]!).toBeLessThan(250);
-    expect(idle(1, T0 + 300)).toBeNull();
+    expect(idle(1)).toBeNull();
   });
 
   it("IP-C3: plays a one-shot cue in an idle frame with thinking ducked under it", () => {
@@ -117,9 +112,9 @@ describe("BackgroundAudioMixer", () => {
     mixer.setThinking(true);
     expect(idle(1)![0]).toBe(0);
     mixer.queueCue("mm_hmm");
-    idle(1, T0 + 100);
+    idle(1);
     mixer.setThinking(true);
-    expect(idle(1, T0 + 200)![0]).toBeGreaterThan(0);
+    expect(idle(1)![0]).toBeGreaterThan(0);
   });
 
   it("IP-C3: resolves cues from config bytes without filesystem access", () => {
@@ -127,5 +122,57 @@ describe("BackgroundAudioMixer", () => {
     expect(mixer.hasCue("mm_hmm")).toBe(true);
     expect(mixer.queueCue("mm_hmm")).toBe(true);
     expect(idle(5)!.some((s) => s !== 0)).toBe(true);
+  });
+
+  it("repeats a recording without a jump where its end meets its start", () => {
+    const { idle } = createMixer({ ambient: source(ramp(16000)) });
+    const twoRounds = idle(2000)!;
+    const steps = twoRounds.slice(1).map((sample, i) => Math.abs(sample - twoRounds[i]!));
+    expect(Math.max(...steps)).toBeLessThan(50);
+  });
+
+  it("lowers and restores the room gradually around speech", () => {
+    const { mix, idle } = createMixer({ ambient: source(constant(10_000)), duckWhileSpeaking: 0.5, fadeMs: 1 });
+    idle(1000);
+    const down = mix(Array(16_000).fill(0));
+    const up = idle(3000)!;
+    expect(down.at(-1)).toBeCloseTo(5000, -2);
+    expect(up.at(-1)).toBeCloseTo(10_000, -2);
+    for (const samples of [down, up]) {
+      expect(Math.max(...samples.slice(1).map((sample, i) => Math.abs(sample - samples[i]!)))).toBeLessThan(20);
+    }
+  });
+
+  it("raises the room to match a louder voice", () => {
+    const loudness = (voiceLevel: number): number => {
+      const { mix, idle } = createMixer({ ambient: source(constant(100)), followVoiceLevel: true });
+      mix(Array(16_000).fill(voiceLevel));
+      return idle(1)![0]!;
+    };
+    expect(loudness(2000)).toBe(100);
+    expect(loudness(6000)).toBe(300);
+  });
+
+  it("gives the voice a short echo of the room that dies away", () => {
+    const { mix } = createMixer({ voiceRoom: 0.1 });
+    const click = mix([20_000, ...Array(7999).fill(0)]);
+    const energy = (fromMs: number, toMs: number): number =>
+      Math.sqrt(click.slice(fromMs * 16, toMs * 16).reduce((sum, sample) => sum + sample * sample, 0));
+    expect(click[0]).toBe(20_000);
+    expect(energy(5, 200) / 20_000).toBeCloseTo(0.1, 1);
+    expect(energy(100, 200)).toBeLessThan(energy(5, 100) / 5);
+    expect(energy(200, 500)).toBe(0);
+  });
+
+  it("keeps the ready-made office well under the voice", () => {
+    const { mixer, idle } = createMixer(officeBackground());
+    const rms = (samples: number[]): number => Math.sqrt(samples.reduce((sum, s) => sum + s * s, 0) / samples.length);
+    const room = rms(idle(5000)!);
+    mixer.setThinking(true);
+    const typing = rms(idle(5000)!);
+    expect(room).toBeGreaterThan(100);
+    expect(room).toBeLessThan(200);
+    expect(typing).toBeGreaterThan(room);
+    expect(typing).toBeLessThan(300);
   });
 });

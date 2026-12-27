@@ -350,13 +350,49 @@ describe.each(CARRIERS)("$name call", (carrier) => {
         duckWhileSpeaking: 0.5,
         fadeMs: 0,
       },
-      backgroundIdleFrameMs: 25,
     });
     const level = (frame: Buffer): number => decodeMuLawToPcm16(frame)[80]!;
     await waitForCondition(() => payloads(socket).length > 0);
     expect(Math.abs(level(payloads(socket)[0]!) - 2000)).toBeLessThan(220);
     speak(session, contextId, 640);
     await waitForCondition(() => payloads(socket).some((frame) => Math.abs(level(frame) - 1000) < 120));
+  });
+
+  it("keeps the room going without gaps, also right after the caller interrupts", async () => {
+    const { socket, session } = await openCall(carrier, {
+      backgroundAudio: { ambient: { pcm: new Int16Array(320).fill(4000), sampleRateHz: 16000 } },
+    });
+    const sentMs = (): number => payloads(socket).reduce((sum, frame) => sum + frame.length / 8, 0);
+    const startedAt = Date.now();
+    await sleep(200);
+    expect(sentMs()).toBeGreaterThanOrEqual(Date.now() - startedAt - 25);
+
+    speak(session, contextId, 48_000);
+    await sleep(60);
+    session.bus.push(Route.Critical, { kind: "interrupt.tts", contextId, timestampMs: Date.now() });
+    await sleep(20);
+    const interruptedAt = Date.now();
+    const before = sentMs();
+    await sleep(200);
+    expect(sentMs() - before).toBeGreaterThanOrEqual(Date.now() - interruptedAt - 45);
+  });
+
+  it("plays the thinking sound from the end of the caller's turn until the reply", async () => {
+    const { socket, session } = await openCall(carrier, {
+      backgroundAudio: { thinking: { pcm: new Int16Array(320).fill(4000), sampleRateHz: 16000, gain: 1 }, fadeMs: 0 },
+    });
+    await sleep(60);
+    expect(payloads(socket)).toEqual([]);
+    session.bus.push(Route.Main, { kind: "eos.turn_complete", contextId, timestampMs: Date.now(), text: "hi", transcripts: [] });
+    const heard = (): boolean => payloads(socket).some((frame) => decodeMuLawToPcm16(frame)[80]! > 3500);
+    await sleep(120);
+    expect(heard()).toBe(false);
+    await waitForCondition(heard);
+    speak(session, contextId, 320);
+    await sleep(80);
+    const settled = payloads(socket).length;
+    await sleep(80);
+    expect(payloads(socket)).toHaveLength(settled);
   });
 });
 

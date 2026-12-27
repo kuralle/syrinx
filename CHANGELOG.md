@@ -35,9 +35,20 @@ longer dependencies.
   The Workers AI binding and `wrangler.smartturn-spike.jsonc` are gone.
 - **`turn-detector`:** when only the words sound unfinished, the turn now ends after 1.5 seconds of silence,
   not 4. On 43 recorded calls this spoke over callers no more often.
+- **`server-websocket`:** the `thinking` sound now plays from the end of the caller's turn until the reply,
+  not only while a tool runs, and continues where it left off. Without a `thinking` sound nothing changes.
+- **`server-websocket`:** background sound now dips by 4 dB under the voice instead of 6, and glides instead
+  of jumping. `backgroundIdleFrameMs` now defaults to 20 on Workers, not 200, so a reply waits up to 40 ms
+  behind the room sound instead of up to 200. `BackgroundAudioMixer.isSpeaking` is gone, and
+  `mix` and `idleFrame` no longer take a time.
 
 ### Added
 
+- **`core`:** `officeBackground()` from `@kuralle-syrinx/core/office-sounds`, a ready-made office room with
+  typing, for `backgroundAudio` on a phone host or `background` in the browser.
+- **`browser-client`:** `background` plays the room in the browser for the whole call.
+- **`server-websocket`:** `voiceRoom` gives the agent's voice a light echo of the room. `followVoiceLevel`
+  keeps the background in proportion to the voice.
 - **`core`, `aisdk`:** a reasoner can implement `prepare(userTextSoFar)` to start read-only work while the
   caller is still speaking.
 - **`kuralle`:** `earlyKnowledge` uses it to search the knowledge base before the turn ends. In the reference
@@ -52,6 +63,8 @@ longer dependencies.
   words, so a draft for a turn of several sentences can be used.
 - **`tts-core`:** a provider that rejects a request, and then rejects the message that closes it, no longer
   ends the session. Cartesia does this when its concurrency limit is reached.
+- **`server-websocket`:** Node.js phone hosts now play background sound between replies too. On all phone
+  hosts it no longer stops for the rest of a reply that the caller interrupted.
 - **`core`:** `turn_latency` now reaches clients that open the next turn before the reply starts, as Studio does.
 
 ## 6.1.0 — 2026-12-25

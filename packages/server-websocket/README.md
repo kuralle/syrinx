@@ -60,7 +60,7 @@ To send touch-tones or transfer calls, set `restCredentials` for Twilio or `call
 | `maxSessionDurationMs` | 30 minutes | Longest call |
 | `resumeWindowMs` | `15000` | Time to resume after a drop. Browser only |
 | `heartbeatIntervalMs` | `30000` | Ping interval |
-| `backgroundAudio` | None | Ambient sound and thinking sounds |
+| `backgroundAudio` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.asyncdot.com/guides/background-sound/) |
 | `onTransportMetric` | None | Receives transport metrics |
 
 ## Other exports

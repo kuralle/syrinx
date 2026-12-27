@@ -62,6 +62,7 @@ The page needs HTTPS, or `localhost`, to use the microphone.
 | `transport` | WebSocket | A `WebRtcClientTransport` for WebRTC |
 | `reconnect` | On | Retry settings, or `false` |
 | `jitterBuffer` | On | `{ targetBufferMs }` |
+| `background` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.asyncdot.com/guides/background-sound/) |
 | `bargeIn` | On | Local interruption settings, or `false` |
 
 ## Subpaths

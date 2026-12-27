@@ -53,7 +53,7 @@ export function edgeTelephonyConnection<TStart>(
       outboundFrameDurationMs: 20,
       maxQueuedOutputAudioMs: 60_000,
       backgroundAudio: options.backgroundAudio,
-      backgroundIdleFrameMs: options.backgroundIdleFrameMs ?? 200,
+      backgroundIdleFrameMs: options.backgroundIdleFrameMs,
       onStop: () => socket.dispose(),
     },
   };

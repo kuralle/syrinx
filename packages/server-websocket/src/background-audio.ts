@@ -1,6 +1,6 @@
 import type { InteractionBackchannelPacket, VoiceAgentSession } from "@kuralle-syrinx/core";
 import { Route } from "@kuralle-syrinx/core";
-import { pcm16BytesToSamples, pcm16SamplesToBytes, resamplePcm16 } from "@kuralle-syrinx/core/audio";
+import { VoiceLevel, pcm16BytesToSamples, pcm16SamplesToBytes, resamplePcm16 } from "@kuralle-syrinx/core/audio";
 
 export interface BackgroundAudioSource {
   readonly pcm: Int16Array;
@@ -14,140 +14,177 @@ export interface BackgroundAudioConfig {
   readonly cues?: Readonly<Record<string, BackgroundAudioSource>>;
   readonly duckWhileSpeaking?: number;
   readonly fadeMs?: number;
+  readonly voiceRoom?: number;
+  readonly followVoiceLevel?: boolean;
 }
 
 const DEFAULT_AMBIENT_GAIN = 0.25;
 const DEFAULT_THINKING_GAIN = 0.4;
 const DEFAULT_CUE_GAIN = 0.65;
-const DEFAULT_DUCK = 0.5;
+const DEFAULT_DUCK = 0.63;
 const DEFAULT_FADE_MS = 250;
+const DUCK_DOWN_MS = 60;
+const DUCK_UP_MS = 500;
 const CUE_THINKING_DUCK = 0.25;
+const LOOP_JOIN_MS = 2000;
+const THINKING_DELAY_MS = 250;
 
-interface LoopedSource {
-  readonly original: BackgroundAudioSource;
-  readonly gain: number;
-  readonly byRate: Map<number, Int16Array>;
-  position: number;
-  positionRateHz: number;
-}
+class Clip {
+  private readonly byRate = new Map<number, Int16Array>();
+  private position = 0;
+  private positionRateHz: number;
 
-interface OneShotSource {
-  readonly original: BackgroundAudioSource;
-  readonly gain: number;
-  readonly byRate: Map<number, Int16Array>;
-  position: number;
-  positionRateHz: number;
-}
-
-function loopedSource(source: BackgroundAudioSource, defaultGain: number): LoopedSource {
-  return {
-    original: source,
-    gain: source.gain ?? defaultGain,
-    byRate: new Map(),
-    position: 0,
-    positionRateHz: source.sampleRateHz,
-  };
-}
-
-function oneShotSource(source: BackgroundAudioSource, defaultGain: number): OneShotSource {
-  return {
-    original: source,
-    gain: source.gain ?? defaultGain,
-    byRate: new Map(),
-    position: 0,
-    positionRateHz: source.sampleRateHz,
-  };
-}
-
-function samplesAtRate(
-  source: LoopedSource | OneShotSource,
-  rateHz: number,
-): Int16Array {
-  let samples = source.byRate.get(rateHz);
-  if (!samples) {
-    samples = resamplePcm16(source.original.pcm, source.original.sampleRateHz, rateHz);
-    source.byRate.set(rateHz, samples);
+  constructor(
+    private readonly source: BackgroundAudioSource,
+    readonly gain: number,
+    private readonly loops: boolean,
+  ) {
+    this.positionRateHz = source.sampleRateHz;
   }
-  if (source.positionRateHz !== rateHz) {
-    source.position = Math.round((source.position * rateHz) / source.positionRateHz);
-    source.positionRateHz = rateHz;
-  }
-  return samples;
-}
 
-function addLooped(
-  target: Float64Array,
-  source: LoopedSource,
-  rateHz: number,
-  scale: number,
-  envelope?: (i: number) => number,
-): void {
-  const samples = samplesAtRate(source, rateHz);
-  if (samples.length === 0 || scale === 0) return;
-  let pos = source.position % samples.length;
-  for (let i = 0; i < target.length; i += 1) {
-    const gain = envelope ? scale * envelope(i) : scale;
-    target[i]! += samples[pos]! * gain;
-    pos += 1;
-    if (pos >= samples.length) pos = 0;
+  get finished(): boolean {
+    return !this.loops && this.position >= this.samples(this.positionRateHz).length;
   }
-  source.position = pos;
-}
 
-function addOneShot(target: Float64Array, source: OneShotSource, rateHz: number): boolean {
-  const samples = samplesAtRate(source, rateHz);
-  if (samples.length === 0 || source.gain === 0) return true;
-  let pos = source.position;
-  for (let i = 0; i < target.length; i += 1) {
-    if (pos >= samples.length) {
-      source.position = samples.length;
-      return true;
+  addTo(target: Float64Array, rateHz: number, gainAt: (i: number) => number): void {
+    const samples = this.samples(rateHz);
+    if (samples.length === 0) return;
+    for (let i = 0; i < target.length; i += 1) {
+      if (this.position >= samples.length) {
+        if (!this.loops) return;
+        this.position = 0;
+      }
+      target[i]! += samples[this.position]! * this.gain * gainAt(i);
+      this.position += 1;
     }
-    target[i]! += samples[pos]! * source.gain;
-    pos += 1;
   }
-  source.position = pos;
-  return pos >= samples.length;
-}
 
-function fadeInGain(n: number, total: number): number {
-  if (total <= 0 || n >= total) return 1;
-  return Math.sin((n / total) * (Math.PI / 2));
-}
-
-function fadeOutGain(n: number, total: number): number {
-  if (total <= 0 || n >= total) return 0;
-  return Math.cos((n / total) * (Math.PI / 2));
-}
-
-function clipToPcm16Bytes(mix: Float64Array): Uint8Array {
-  const out = new Int16Array(mix.length);
-  for (let i = 0; i < mix.length; i += 1) {
-    const v = Math.round(mix[i]!);
-    out[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+  private samples(rateHz: number): Int16Array {
+    let samples = this.byRate.get(rateHz);
+    if (!samples) {
+      samples = resamplePcm16(this.source.pcm, this.source.sampleRateHz, rateHz);
+      if (this.loops) samples = joinEnds(samples, rateHz);
+      this.byRate.set(rateHz, samples);
+    }
+    if (this.positionRateHz !== rateHz) {
+      this.position = Math.round((this.position * rateHz) / this.positionRateHz);
+      this.positionRateHz = rateHz;
+    }
+    return samples;
   }
-  return pcm16SamplesToBytes(out);
+}
+
+function joinEnds(samples: Int16Array, rateHz: number): Int16Array {
+  if (samples.length < rateHz) return samples;
+  const joinLength = Math.min(Math.round((LOOP_JOIN_MS / 1000) * rateHz), Math.floor(samples.length / 10));
+  const bodyLength = samples.length - joinLength;
+  const joined = samples.slice(0, bodyLength);
+  for (let i = 0; i < joinLength; i += 1) {
+    const angle = (i / joinLength) * (Math.PI / 2);
+    joined[i] = clamp16(samples[i]! * Math.sin(angle) + samples[bodyLength + i]! * Math.cos(angle));
+  }
+  return joined;
+}
+
+class Fade {
+  private progress = 0;
+
+  constructor(private readonly durationMs: number) {}
+
+  audible(open: boolean): boolean {
+    return open || (this.durationMs > 0 && this.progress > 0);
+  }
+
+  next(open: boolean, rateHz: number): number {
+    const step = this.durationMs > 0 ? 1000 / (this.durationMs * rateHz) : 1;
+    if (this.durationMs <= 0) this.progress = open ? 1 : 0;
+    const gain = Math.sin(this.progress * (Math.PI / 2));
+    this.progress = Math.min(1, Math.max(0, this.progress + (open ? step : -step)));
+    return gain;
+  }
+}
+
+class VoiceRoom {
+  private static readonly TAPS = 160;
+  private static readonly TAIL_MS = 180;
+  private static readonly DECAY_MS = 35;
+  private rateHz = 0;
+  private readonly delays = new Int32Array(VoiceRoom.TAPS);
+  private readonly gains = new Float64Array(VoiceRoom.TAPS);
+  private history = new Float64Array(0);
+  private cursor = 0;
+
+  constructor(private readonly wet: number) {}
+
+  addTo(target: Float64Array, speech: Int16Array, rateHz: number): void {
+    if (rateHz !== this.rateHz) this.build(rateHz);
+    const { history, delays, gains } = this;
+    const mask = history.length - 1;
+    for (let i = 0; i < speech.length; i += 1) {
+      history[this.cursor & mask] = speech[i]!;
+      let reflected = 0;
+      for (let tap = 0; tap < delays.length; tap += 1) {
+        reflected += history[(this.cursor - delays[tap]!) & mask]! * gains[tap]!;
+      }
+      target[i]! += reflected;
+      this.cursor += 1;
+    }
+  }
+
+  private build(rateHz: number): void {
+    const tailLength = Math.round((VoiceRoom.TAIL_MS / 1000) * rateHz);
+    this.rateHz = rateHz;
+    this.cursor = 0;
+    this.history = new Float64Array(2 ** Math.ceil(Math.log2(tailLength + 1)));
+    let seed = 7;
+    const random = (): number => {
+      seed = (seed * 48271) % 2147483647;
+      return seed / 2147483647;
+    };
+    let energy = 0;
+    for (let tap = 0; tap < VoiceRoom.TAPS; tap += 1) {
+      const atMs = 6 + ((tap + random()) / VoiceRoom.TAPS) * (VoiceRoom.TAIL_MS - 6);
+      this.delays[tap] = Math.min(tailLength, Math.round((atMs / 1000) * rateHz));
+      this.gains[tap] = (random() < 0.5 ? -1 : 1) * Math.exp(-atMs / VoiceRoom.DECAY_MS);
+      energy += this.gains[tap]! ** 2;
+    }
+    const scale = this.wet / Math.sqrt(energy);
+    for (let tap = 0; tap < VoiceRoom.TAPS; tap += 1) this.gains[tap]! *= scale;
+  }
+}
+
+function clamp16(value: number): number {
+  const rounded = Math.round(value);
+  return rounded > 32767 ? 32767 : rounded < -32768 ? -32768 : rounded;
 }
 
 export class BackgroundAudioMixer {
-  private readonly ambient: LoopedSource | null;
-  private readonly thinking: LoopedSource | null;
+  private readonly ambient: Clip | null;
+  private readonly thinking: Clip | null;
   private readonly cueCatalog: ReadonlyMap<string, BackgroundAudioSource>;
   private readonly duck: number;
   private readonly fadeMs: number;
-  private thinkingState: "off" | "on" | "stopping" = "off";
-  private thinkingFadeInPos = 0;
-  private thinkingFadeOutPos = 0;
-  private ambientFadeInPos = 0;
-  private speakingUntilMs = 0;
-  private pendingCue: OneShotSource | null = null;
+  private readonly voiceRoom: VoiceRoom | null;
+  private readonly voiceLevel: VoiceLevel | null;
+  private readonly ambientFade: Fade;
+  private readonly thinkingFade: Fade;
+  private duckGain = 1;
+  private thinkingOn = false;
+  private thinkingDelayMs = 0;
+  private pendingCue: Clip | null = null;
 
   constructor(config: BackgroundAudioConfig) {
-    this.ambient = config.ambient ? loopedSource(config.ambient, DEFAULT_AMBIENT_GAIN) : null;
-    this.thinking = config.thinking ? loopedSource(config.thinking, DEFAULT_THINKING_GAIN) : null;
+    this.ambient = config.ambient ? new Clip(config.ambient, config.ambient.gain ?? DEFAULT_AMBIENT_GAIN, true) : null;
+    this.thinking = config.thinking
+      ? new Clip(config.thinking, config.thinking.gain ?? DEFAULT_THINKING_GAIN, true)
+      : null;
     this.cueCatalog = new Map(Object.entries(config.cues ?? {}));
     this.duck = config.duckWhileSpeaking ?? DEFAULT_DUCK;
     this.fadeMs = config.fadeMs ?? DEFAULT_FADE_MS;
+    this.voiceRoom = config.voiceRoom ? new VoiceRoom(config.voiceRoom) : null;
+    this.voiceLevel = config.followVoiceLevel ? new VoiceLevel() : null;
+    this.ambientFade = new Fade(this.fadeMs);
+    this.thinkingFade = new Fade(this.fadeMs);
   }
 
   get hasSources(): boolean {
@@ -158,105 +195,90 @@ export class BackgroundAudioMixer {
     return this.cueCatalog.has(cueId);
   }
 
-  isSpeaking(nowMs = Date.now()): boolean {
-    return nowMs < this.speakingUntilMs;
-  }
-
   queueCue(cueId: string): boolean {
     const source = this.cueCatalog.get(cueId);
     if (!source) return false;
-    this.pendingCue = oneShotSource(source, DEFAULT_CUE_GAIN);
+    this.pendingCue = new Clip(source, source.gain ?? DEFAULT_CUE_GAIN, false);
     return true;
   }
 
-  setThinking(on: boolean): void {
-    if (on) {
-      if (this.thinkingState === "on") return;
-      this.thinkingState = "on";
-      this.thinkingFadeInPos = 0;
-      if (this.thinking) this.thinking.position = 0;
-      return;
-    }
-    if (this.thinkingState !== "on") return;
-    this.thinkingState = this.fadeMs > 0 ? "stopping" : "off";
-    this.thinkingFadeOutPos = 0;
+  setThinking(on: boolean, delayMs = 0): void {
+    if (on && !this.thinkingOn) this.thinkingDelayMs = delayMs;
+    this.thinkingOn = on;
   }
 
-  private thinkingScale(bedScale: number): number {
-    return this.pendingCue ? bedScale * CUE_THINKING_DUCK : bedScale;
-  }
-
-  private addBed(mixBuf: Float64Array, sampleRateHz: number, bedScale: number): void {
-    const fadeSamples = Math.round((this.fadeMs / 1000) * sampleRateHz);
-    const thinkingScale = this.thinkingScale(bedScale);
-
-    if (this.ambient) {
-      const startPos = this.ambientFadeInPos;
-      const envelope = startPos >= fadeSamples
-        ? undefined
-        : (i: number) => fadeInGain(startPos + i, fadeSamples);
-      addLooped(mixBuf, this.ambient, sampleRateHz, this.ambient.gain * bedScale, envelope);
-      this.ambientFadeInPos = Math.min(fadeSamples, startPos + mixBuf.length);
-    }
-
-    if (this.thinking && this.thinkingState !== "off") {
-      if (this.thinkingState === "on") {
-        const startPos = this.thinkingFadeInPos;
-        const envelope = startPos >= fadeSamples
-          ? undefined
-          : (i: number) => fadeInGain(startPos + i, fadeSamples);
-        addLooped(mixBuf, this.thinking, sampleRateHz, this.thinking.gain * thinkingScale, envelope);
-        this.thinkingFadeInPos = Math.min(fadeSamples, startPos + mixBuf.length);
-      } else {
-        const startPos = this.thinkingFadeOutPos;
-        addLooped(
-          mixBuf,
-          this.thinking,
-          sampleRateHz,
-          this.thinking.gain * thinkingScale,
-          (i: number) => fadeOutGain(startPos + i, fadeSamples),
-        );
-        this.thinkingFadeOutPos = startPos + mixBuf.length;
-        if (this.thinkingFadeOutPos >= fadeSamples) this.thinkingState = "off";
-      }
-    }
-  }
-
-  private addPendingCue(mixBuf: Float64Array, sampleRateHz: number): void {
-    if (!this.pendingCue) return;
-    const finished = addOneShot(mixBuf, this.pendingCue, sampleRateHz);
-    if (finished) this.pendingCue = null;
-  }
-
-  mix(chunk: Uint8Array, sampleRateHz: number, nowMs = Date.now()): Uint8Array {
+  mix(chunk: Uint8Array, sampleRateHz: number): Uint8Array {
+    if (!this.hasSources && !this.voiceRoom) return chunk;
     const speech = pcm16BytesToSamples(chunk);
-    const durationMs = (speech.length / sampleRateHz) * 1000;
-    this.speakingUntilMs = Math.max(this.speakingUntilMs, nowMs) + durationMs;
-
-    if (!this.hasSources && !this.pendingCue) return chunk;
-    const mixBuf = new Float64Array(speech.length);
-    for (let i = 0; i < speech.length; i += 1) mixBuf[i] = speech[i]!;
+    this.voiceLevel?.hear(speech, sampleRateHz);
+    const mixBuf = Float64Array.from(speech);
+    this.voiceRoom?.addTo(mixBuf, speech, sampleRateHz);
     this.addBed(mixBuf, sampleRateHz, this.duck);
-    return clipToPcm16Bytes(mixBuf);
+    return pcm16SamplesToBytes(Int16Array.from(mixBuf, clamp16));
   }
 
-  idleFrame(frameMs: number, sampleRateHz: number, nowMs = Date.now()): Uint8Array | null {
-    if (this.isSpeaking(nowMs)) return null;
-    const playThinking = this.thinking !== null && this.thinkingState !== "off";
-    if (!this.ambient && !playThinking && !this.pendingCue) return null;
-
-    const sampleCount = Math.max(1, Math.round((frameMs / 1000) * sampleRateHz));
-    const mixBuf = new Float64Array(sampleCount);
+  idleFrame(frameMs: number, sampleRateHz: number): Uint8Array | null {
+    if (!this.ambient && !this.thinkingAudible && !this.pendingCue) return null;
+    const mixBuf = new Float64Array(Math.max(1, Math.round((frameMs / 1000) * sampleRateHz)));
     this.addBed(mixBuf, sampleRateHz, 1);
-    this.addPendingCue(mixBuf, sampleRateHz);
-    return clipToPcm16Bytes(mixBuf);
+    if (this.pendingCue) {
+      this.pendingCue.addTo(mixBuf, sampleRateHz, () => 1);
+      if (this.pendingCue.finished) this.pendingCue = null;
+    }
+    return pcm16SamplesToBytes(Int16Array.from(mixBuf, clamp16));
+  }
+
+  private get thinkingAudible(): boolean {
+    return this.thinking !== null && this.thinkingFade.audible(this.thinkingOn);
+  }
+
+  private addBed(mixBuf: Float64Array, rateHz: number, duckTarget: number): void {
+    const bed = this.bedGains(mixBuf.length, rateHz, duckTarget);
+    this.ambient?.addTo(mixBuf, rateHz, (i) => bed[i]! * this.ambientFade.next(true, rateHz));
+
+    const delaySamples = Math.round((this.thinkingDelayMs / 1000) * rateHz);
+    this.thinkingDelayMs = Math.max(0, this.thinkingDelayMs - (mixBuf.length / rateHz) * 1000);
+    if (!this.thinkingAudible) return;
+    const cueDuck = this.pendingCue ? CUE_THINKING_DUCK : 1;
+    this.thinking?.addTo(
+      mixBuf,
+      rateHz,
+      (i) => bed[i]! * cueDuck * this.thinkingFade.next(this.thinkingOn && i >= delaySamples, rateHz),
+    );
+  }
+
+  private bedGains(length: number, rateHz: number, target: number): Float64Array {
+    const gains = new Float64Array(length);
+    const level = this.voiceLevel?.scale ?? 1;
+    const glideMs = target < this.duckGain ? DUCK_DOWN_MS : DUCK_UP_MS;
+    const share = this.fadeMs > 0 ? 1 - Math.exp(-1000 / (glideMs * rateHz)) : 1;
+    for (let i = 0; i < length; i += 1) {
+      this.duckGain += (target - this.duckGain) * share;
+      gains[i] = this.duckGain * level;
+    }
+    return gains;
   }
 }
 
 export function wireBackgroundThinking(session: VoiceAgentSession, mixer: BackgroundAudioMixer): void {
+  let toolRunning = false;
+  let replyPending = false;
+  const update = (): void => mixer.setThinking(toolRunning || replyPending, toolRunning ? 0 : THINKING_DELAY_MS);
+  const replySettled = (): void => {
+    replyPending = false;
+    update();
+  };
   session.on("tool_call_cue", (event) => {
-    mixer.setThinking(event.phase === "started" || event.phase === "delayed");
+    toolRunning = event.phase === "started" || event.phase === "delayed";
+    update();
   });
+  session.bus.on("eos.turn_complete", () => {
+    replyPending = true;
+    update();
+  });
+  for (const kind of ["tts.audio", "tts.end", "tts.error", "llm.error", "interrupt.tts", "vad.speech_started"] as const) {
+    session.bus.on(kind, replySettled);
+  }
 }
 
 export function wireBackgroundBackchannel(session: VoiceAgentSession, mixer: BackgroundAudioMixer): void {

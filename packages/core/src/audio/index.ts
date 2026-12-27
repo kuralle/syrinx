@@ -20,3 +20,4 @@ export {
 } from "./resample.js";
 export { createLoudnessState, normalizeLoudness, type LoudnessConfig, type LoudnessState } from "./loudness.js";
 export { pcm16ToWav, wavHeader } from "./wav.js";
+export { VoiceLevel } from "./voice-level.js";

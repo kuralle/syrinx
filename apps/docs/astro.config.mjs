@@ -55,6 +55,7 @@ export default defineConfig({
             { slug: 'guides/building-a-voice-agent' },
             { slug: 'guides/talking-thinking' },
             { slug: 'guides/background-observer' },
+            { slug: 'guides/background-sound' },
             { slug: 'guides/failover-and-resilience' },
             { slug: 'guides/webrtc-transport' },
             { slug: 'guides/deploy-on-cloudflare' },
