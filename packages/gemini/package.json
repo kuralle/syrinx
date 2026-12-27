@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/gemini",
-  "version": "6.1.1",
+  "version": "7.0.0",
   "private": false,
   "description": "Google Gemini TTS adapter for Syrinx",
   "keywords": [

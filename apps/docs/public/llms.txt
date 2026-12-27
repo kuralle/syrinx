@@ -1,6 +1,6 @@
 # Syrinx
 
-> Syrinx is an open-source TypeScript engine for real-time voice agents. It connects browsers, phone carriers and WebRTC peers to any LLM or agent framework, and runs on Node.js 22 and Cloudflare Workers. Current version: 6.1.1. License: MIT.
+> Syrinx is an open-source TypeScript engine for real-time voice agents. It connects browsers, phone carriers and WebRTC peers to any LLM or agent framework, and runs on Node.js 22 and Cloudflare Workers. Current version: 7.0.0. License: MIT.
 
 Facts to get right when you write code with Syrinx:
 
@@ -11,7 +11,7 @@ Facts to get right when you write code with Syrinx:
 - `ReasoningBridge` from `@kuralle-syrinx/aisdk` goes in the `bridge` slot and runs any `Reasoner`.
 - `@kuralle-syrinx/aisdk` needs `ai` 7. For low latency with `gpt-6-luna`, set `providerOptions: { openai: { reasoningEffort: 'none' } }`. `@ai-sdk/openai` 4 needs no `forceReasoning` flag.
 - `createTalkerThinkerReasoner({ talker, thinker })` from `@kuralle-syrinx/core` lets a fast model speak a lead-in while a slower one works, in one turn. Add `TALKER_THINKER_PROMPT_MIXIN` to the talker's prompt. `BackgroundThinker` speaks an answer in a later turn.
-- To put a voice on a Kuralle agent, use `fromKuralleRuntime(runtime, { sessionId })` from `@kuralle-syrinx/kuralle` with Kuralle 0.29 or later. The same `sessionId` joins text chats and calls. Put instructions in the Kuralle agent.
+- To put a voice on a Kuralle agent, use `fromKuralleRuntime(runtime, { sessionId })` from `@kuralle-syrinx/kuralle` with Kuralle 0.31 or later. The same `sessionId` joins text chats and calls. Put instructions in the Kuralle agent.
 - `speculative: true` works only with Deepgram Flux or `TurnDetectorPlugin`.
 - On Cloudflare Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to WebSocket provider plugins, and host the agent with `withVoice` from `@kuralle-syrinx/cf-agents`.
 - Session audio is mono PCM16. The browser wire format is `syrinx.audio.v2`.

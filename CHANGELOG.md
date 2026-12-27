@@ -2,7 +2,7 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
-## Unreleased
+## 7.0.0 — 2026-12-28
 
 ### Breaking — `pipecat-smart-turn` is now `turn-detector`, with a streaming WebAssembly model
 
@@ -29,18 +29,29 @@ longer dependencies.
 - **Custom models:** pass `() => TurnModel` in place of a `SmartTurnPredictor`. The `/eos` subpath and
   `LocalSmartTurnV3Predictor` are gone. Import from the package root on Workers too.
 
-### Breaking — `kuralle` needs Kuralle 0.29 and keeps the saved conversation true
+### Breaking — `kuralle` needs Kuralle 0.31 and keeps the saved conversation true
 
 One Kuralle agent can now answer chats and calls with one memory. See
 [the guide](https://syrinx.asyncdot.com/guides/kuralle/).
 
-- **Peer dependency:** `@kuralle-agents/core` 0.29.0 or later. Flows are gone from Kuralle, so use procedures.
+- **Peer dependency:** `@kuralle-agents/core` 0.31.0 or later. Flows are gone from Kuralle, so use procedures.
+- **`KuralleRuntimeLike`:** removed. Use `Runtime` from `@kuralle-agents/core`. `fromKuralleRuntime` also takes a
+  function that returns the runtime, and calls it before each turn.
+- **`withVoice` on a Kuralle agent:** it no longer looks for a `runtime` field. Set
+  `reasoner: (env, ctx, agent) => fromKuralleRuntime(() => agent.getRuntime(), { sessionId: agent.getDurableObjectId() })`.
+  `cf-agents` no longer installs `@kuralle-syrinx/kuralle`, so add it yourself.
 - **`earlyKnowledge`:** takes `{ retriever, topK }`. Remove `embedder`.
 - **Removed exports:** `runKuralleTurn`, `awaitKuralleTurn`, `buildKuralleTurnRunOptions`, `reconcileSpokenPrefix`
   and `rewriteLastAssistant`. Call `runtime.run` for a turn outside a call. The adapter corrects history itself.
 - **Instructions:** Syrinx system messages and `injectContext` notes are not sent to Kuralle.
 - **`speculative`:** a Kuralle turn no longer starts on a draft, because it could run a tool for a caller who
   had not finished.
+
+### Breaking — smaller API changes in `core`
+
+- **`TurnSegmentation`:** `markBackchannel`, `isBackchannel`, `countEntries` and `requireTranscriptIu` are gone.
+- **`buildTranscriptView`:** no longer takes `isBackchannel`.
+- **`InteractionCoordinator`:** no longer takes `onDecisionApplied`.
 
 ### Changed
 
@@ -50,7 +61,7 @@ One Kuralle agent can now answer chats and calls with one memory. See
   not 4. On 43 recorded calls this spoke over callers no more often.
 - **`aisdk`:** `historyCompaction` summarises in the background, so the caller never waits for it. It starts
   before `max_history_turns` drops anything, and `sessionStore` keeps the full conversation.
-- **`server-workers`:** the Kuralle Worker uses Kuralle 0.30, with a procedure instead of a flow.
+- **`server-workers`:** the Kuralle Worker uses Kuralle 0.31, with a procedure instead of a flow.
 - **`server-websocket`:** the `thinking` sound now plays from the end of the caller's turn until the reply,
   not only while a tool runs, and continues where it left off. Without a `thinking` sound nothing changes.
 - **`server-websocket`:** background sound now dips by 4 dB under the voice instead of 6, and glides instead
@@ -65,8 +76,8 @@ One Kuralle agent can now answer chats and calls with one memory. See
 - **`core`:** a reasoner that stores its own history can implement `settle(messages)`, called when the call ends.
   `ReasonerTurn` has `turnId` and `confirmed`, and messages have `turnId` and `cutShort`.
 - **`kuralle`:** `approvalMessage` sets what the caller hears when a tool waits for staff approval.
-- **`cf-agents`:** `isVoiceConnection` lets one Agent take chats and calls, and an Agent can supply its reasoner
-  with a `voiceReasoner()` method.
+- **`cf-agents`:** `isVoiceConnection` lets one Agent take chats and calls, and `reasoner` receives the Agent, with
+  its own type, as a third argument.
 - **`browser-client`:** `background` plays the room in the browser for the whole call.
 - **`server-websocket`:** `voiceRoom` gives the agent's voice a light echo of the room. `followVoiceLevel`
   keeps the background in proportion to the voice.
@@ -77,11 +88,16 @@ One Kuralle agent can now answer chats and calls with one memory. See
 
 ### Fixed
 
+- **`core`:** the agent lost its reply after any tool that took longer than 2 seconds. The caller heard nothing, and
+  the session reported `transcript emission without ledger entry`. The "mm-hmm" that the agent makes while a tool
+  runs was taken for one from the caller, and that turn was dropped. An interaction policy that makes the agent say
+  "mm-hmm" while the caller talks no longer drops the caller's words either.
 - **`server-websocket`:** when a browser client sent audio without a turn ID, as the README shows, or a WebRTC
   client did not send `turn_change`, the whole call was one turn and the model did not see earlier turns. The host
   now opens a new turn when the caller speaks again.
 - **`kuralle`:** after an interruption, a tool call that had finished was lost, or words the caller never heard
-  stayed. An action with `requiresConfirmation` could run on a "yes" said before the details were heard.
+  stayed. An action with `requiresConfirmation` could run on a "yes" said before the details were heard. Kuralle now
+  makes these corrections itself, so the adapter no longer edits its saved state.
 - **`core`:** when a call ends during a reply, the history now keeps only the part that was heard.
 - **`aisdk`:** an "okay" or "mm-hmm" while the agent is talking no longer gets an answer of its own.
 - **`core`:** when the caller carries on after their turn was ended, a reply they have not heard yet no longer

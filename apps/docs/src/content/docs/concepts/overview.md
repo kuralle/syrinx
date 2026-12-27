@@ -1,9 +1,9 @@
 ---
 title: How Syrinx works
-description: The design behind Syrinx 6.1.1 — sessions, the media plane, the packet bus, turn detection, interruption and Node/Workers parity.
+description: The design behind Syrinx 7.0.0 — sessions, the media plane, the packet bus, turn detection, interruption and Node/Workers parity.
 ---
 
-This page explains how Syrinx 6.1.1 is built and why. For step-by-step work, see [Build a voice agent](/guides/building-a-voice-agent/).
+This page explains how Syrinx 7.0.0 is built and why. For step-by-step work, see [Build a voice agent](/guides/building-a-voice-agent/).
 
 ## One session per conversation
 

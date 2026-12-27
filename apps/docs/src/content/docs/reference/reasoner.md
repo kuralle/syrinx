@@ -1,6 +1,6 @@
 ---
 title: Reasoners
-description: The Reasoner interface in Syrinx 6.1.1, its stream parts, the ReasoningBridge options and the ready-made adapters.
+description: The Reasoner interface in Syrinx 7.0.0, its stream parts, the ReasoningBridge options and the ready-made adapters.
 ---
 
 A `Reasoner` turns the user's words into a streamed reply. It is the only contract between Syrinx and your LLM or agent framework. The types come from `@kuralle-syrinx/core`.

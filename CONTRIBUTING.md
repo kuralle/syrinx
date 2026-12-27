@@ -228,7 +228,7 @@ Maintainers only. All 28 packages share one version and are published together. 
 11. Commit the version change, then tag it.
 
     ```bash
-    git tag v6.1.1
+    git tag v7.0.0
     ```
 
 12. Push the branch and the tag, then create a GitHub release from the changelog entry.

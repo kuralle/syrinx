@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/google",
-  "version": "6.1.1",
+  "version": "7.0.0",
   "private": false,
   "description": "Google Cloud Speech-to-Text v2 STT adapter for Syrinx",
   "keywords": [
