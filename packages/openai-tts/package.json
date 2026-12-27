@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/openai-tts",
-  "version": "6.1.0",
+  "version": "6.1.1",
   "private": false,
   "description": "OpenAI-compatible streaming TTS plugin for Syrinx",
   "keywords": [

@@ -1,6 +1,6 @@
 ---
 title: Build a voice agent
-description: Wire a cascade, realtime or half-cascade pipeline with Syrinx 6.1.0, then add tools, turn detection and your own agent framework.
+description: Wire a cascade, realtime or half-cascade pipeline with Syrinx 6.1.1, then add tools, turn detection and your own agent framework.
 ---
 
 This guide has a recipe for each common setup. If you have not built an agent yet, start with the [Quickstart](/getting-started/quickstart/).

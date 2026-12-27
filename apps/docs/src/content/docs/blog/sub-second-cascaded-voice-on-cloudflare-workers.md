@@ -603,8 +603,8 @@ It does not cover phone carriers, native realtime models or the caller's own net
 1. Install the packages.
 
    ```bash
-   npm install agents@0.19 ai@7 @ai-sdk/openai@4 @kuralle-syrinx/core@6.1.0 @kuralle-syrinx/aisdk@6.1.0 \
-     @kuralle-syrinx/cf-agents@6.1.0 @kuralle-syrinx/deepgram@6.1.0 @kuralle-syrinx/ws@6.1.0
+   npm install agents@0.19 ai@7 @ai-sdk/openai@4 @kuralle-syrinx/core@6.1.1 @kuralle-syrinx/aisdk@6.1.1 \
+     @kuralle-syrinx/cf-agents@6.1.1 @kuralle-syrinx/deepgram@6.1.1 @kuralle-syrinx/ws@6.1.1
    ```
 
 2. Save this probe as `measure.mjs`. It sends five typed questions and prints the server timing for each reply.
@@ -708,7 +708,7 @@ It does not cover phone carriers, native realtime models or the caller's own net
     npx wrangler deploy
     ```
 
-11. Optional: try Cartesia Sonic-3. Install `@kuralle-syrinx/cartesia@6.1.0`, add `CARTESIA_API_KEY` to `Env`, and replace the `tts` field with this stage:
+11. Optional: try Cartesia Sonic-3. Install `@kuralle-syrinx/cartesia@6.1.1`, add `CARTESIA_API_KEY` to `Env`, and replace the `tts` field with this stage:
 
     ```ts
     import { CartesiaTTSPlugin } from '@kuralle-syrinx/cartesia';
