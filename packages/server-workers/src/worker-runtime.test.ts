@@ -303,6 +303,52 @@ export default {
   }, 30_000);
 });
 
+describe("turn detection in workerd", () => {
+  it("ends the caller's turn after a real recording goes quiet", async () => {
+    const { mf } = await startProbe(
+      "turn-probe",
+      `import { PipelineBusImpl, Route } from "@kuralle-syrinx/core";
+import { SileroVADPlugin } from "@kuralle-syrinx/silero-vad/workers";
+import { PipecatEOSPlugin } from "@kuralle-syrinx/pipecat-smart-turn/workers";
+export default {
+  async fetch(request) {
+    const pcm = new Uint8Array(await request.arrayBuffer());
+    const bus = new PipelineBusImpl();
+    const turns = [];
+    let atMs = 0;
+    bus.on("eos.turn_complete", ({ text }) => { turns.push({ text, atMs }); });
+    bus.on("stt.finalize", ({ contextId }) => {
+      bus.push(Route.Main, { kind: "stt.result", contextId, timestampMs: 0, text: "What can you do?", confidence: 1 });
+    });
+    const running = bus.start();
+    const vad = new SileroVADPlugin();
+    const eos = new PipecatEOSPlugin();
+    await vad.initialize(bus, {});
+    await eos.initialize(bus, { finalize_delay_ms: 0, incomplete_fallback_ms: 60000, max_delay_ms: 0 });
+    for (let offset = 0; offset < pcm.byteLength; offset += 640) {
+      atMs = offset / 32;
+      bus.push(Route.Media, { kind: "vad.audio", contextId: "call", timestampMs: atMs, audio: pcm.subarray(offset, offset + 640) });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    await eos.close();
+    await vad.close();
+    bus.stop();
+    await running;
+    return Response.json(turns);
+  },
+};
+`,
+    );
+    const speech = readWav16kMono(TURN_DETECTION_FIXTURE);
+    const pcm = new Int16Array(speech.length + 2 * WORKER_INPUT_RATE_HZ);
+    pcm.set(speech);
+    const response = await mf.dispatchFetch("http://localhost/", { method: "POST", body: new Uint8Array(pcm.buffer) });
+    const turns = (await response.json()) as Array<{ text: string; atMs: number }>;
+    expect(turns).toEqual([{ text: "What can you do?", atMs: expect.any(Number) }]);
+    expect(turns[0]!.atMs).toBeGreaterThan((speech.length / WORKER_INPUT_RATE_HZ) * 1_000 - 1_000);
+  }, 30_000);
+});
+
 describe("voice worker runtime", () => {
   it.each([
     ["browser", "/ws?sessionId=boot-smoke"],

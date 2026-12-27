@@ -60,7 +60,7 @@ See [Reasoners](/reference/reasoner/).
 | Provider | Package | Class | Runs on Workers |
 |---|---|---|---|
 | Silero VAD | `@kuralle-syrinx/silero-vad` | `SileroVADPlugin` | Yes |
-| Pipecat Smart Turn v3 | `@kuralle-syrinx/pipecat-smart-turn` | `PipecatEOSPlugin` | With your own predictor |
+| Turn model (English) | `@kuralle-syrinx/pipecat-smart-turn` | `PipecatEOSPlugin` | Yes |
 | Voice activity projection | `@kuralle-syrinx/vap` | `VapInteractionPolicy` | Yes, from `/workers` |
 
 ### Silero VAD
@@ -88,11 +88,11 @@ session.registerPlugin('vad', new SileroVADPlugin());
 
 The VAD makes barge-in faster and more reliable. It reads PCM16, so it turns off inbound telephony passthrough.
 
-### Smart Turn
+### Turn model
 
-`PipecatEOSPlugin` decides whether a pause ends the turn. Set `endpointingOwner: 'smart_turn'` on the session and `emit_eos_on_final: false` on the STT plugin. The default predictor uses a native ONNX runtime, so it runs on Node.js only.
+`PipecatEOSPlugin` decides whether a pause ends the turn. Set `endpointingOwner: 'smart_turn'` on the session and `emit_eos_on_final: false` on the STT plugin. It needs the VAD.
 
-For Workers, import `PipecatEOSPlugin` from `@kuralle-syrinx/pipecat-smart-turn/eos` and pass your own predictor.
+The model listens to the whole call and scores the silence every 160 ms. It is compiled into the package as WebAssembly and runs on Node.js and Workers. It understands English. Raise `probability_threshold` from `0.17` to interrupt callers less and answer later.
 
 ## Run a provider on Workers
 

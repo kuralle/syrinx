@@ -1,8 +1,8 @@
 # @kuralle-syrinx/pipecat-smart-turn
 
-End-of-turn detection for [Syrinx](https://github.com/kuralle/syrinx) voice agents. It uses the Pipecat Smart Turn v3 model to decide whether a pause means that the caller has finished.
+End-of-turn detection for [Syrinx](https://github.com/kuralle/syrinx) voice agents. A small audio model listens to the whole call and decides whether a pause means that the caller has finished.
 
-The default model runs on `onnxruntime-node`, so it needs Node.js 22. On Cloudflare Workers, supply your own predictor.
+The model runs as WebAssembly on Node.js 22 and Cloudflare Workers. It is compiled into the package, so there is nothing to download and no native dependency. It understands English.
 
 ## Install
 
@@ -27,16 +27,23 @@ session.registerPlugin('eos', new PipecatEOSPlugin());
 
 Add `stt`, `bridge` and `tts` plugins to complete the agent. Set `emit_eos_on_final: false` on STT, so that only one component ends the turn.
 
+The same code runs on Workers. If your bundler does not use the `workerd` condition, import from `@kuralle-syrinx/pipecat-smart-turn/workers`.
+
+## How it decides
+
+The model gives a new score every 160 ms, also while the caller is silent. The turn ends when the score passes the threshold. If the words sound unfinished, such as "and" or "um", the turn stays open. Words alone never end a turn.
+
 ## Options
 
 | Key | Default | Meaning |
 |---|---|---|
-| `probability_threshold` | `0.5` | Confidence needed to end the turn |
+| `probability_threshold` | `0.17` | Score needed to end the turn. Raise it to interrupt callers less and answer later. `0.3` suits callers who pause a lot |
 | `finalize_delay_ms` | `250` | Wait after a complete sentence. If STT reports a flush in progress, the turn also waits for its last words, up to `max_delay_ms`. If they leave the sentence unfinished, the turn stays open |
-| `incomplete_fallback_ms` | `2000` | Wait after an incomplete sentence |
-| `max_delay_ms` | `2000` | Longest wait |
+| `incomplete_fallback_ms` | `2000` | Longest silence before the turn ends when the model still hears an unfinished turn |
+| `semantic_defer_fallback_ms` | `4000` | Longest silence before the turn ends when only the words sound unfinished |
+| `max_delay_ms` | `2000` | Longest wait for STT |
 | `max_turn_duration_ms` | `60000` | Longest turn, counted from the caller's first speech. It still ends if background noise never lets the line go quiet |
-| `early_analysis_ms` | `0` (off) | Quiet time before asking the model early. On a yes, STT is flushed during the pause, so the turn can end as soon as VAD confirms it. Try `96`. Adds STT flushes, and answers callers who pause while explaining too soon more often |
+| `early_analysis_ms` | `0` (off) | Quiet time before checking the score early. On a yes, STT is flushed during the pause, so the turn can end as soon as VAD confirms it. Try `96`. Adds STT flushes, and answers callers who pause while explaining too soon more often |
 | `semantic_endpointing_enabled` | `true` | Also check whether the words form a finished thought |
 
 ## Use as an interaction policy
@@ -53,23 +60,21 @@ export const session = new VoiceAgentSession({
 });
 ```
 
-## Use on Workers
+## Use your own model
 
-Import the plugin from the `/eos` subpath, which has no Node.js dependency. Pass an object that implements `SmartTurnPredictor`:
+Pass a function that opens one `TurnModel` for each call:
 
 ```ts
-import { PipecatEOSPlugin } from '@kuralle-syrinx/pipecat-smart-turn/eos';
+import { PipecatEOSPlugin, type TurnModel } from '@kuralle-syrinx/pipecat-smart-turn';
 
-type Predictor = ConstructorParameters<typeof PipecatEOSPlugin>[0];
-
-export const createEos = (predictor: Predictor) => new PipecatEOSPlugin(predictor);
+export const createEos = (openModel: () => TurnModel) => new PipecatEOSPlugin(openModel);
 ```
 
-The reference Worker in `@kuralle-syrinx/server-workers` has a predictor that calls Workers AI.
+`hear(samples)` takes 16 kHz audio and returns a score when it has a new one. `score()` returns the score as of the last sample. Set `probability_threshold` to suit your model.
 
 ## Model license
 
-The bundled model comes from [Pipecat](https://github.com/pipecat-ai/pipecat), under the BSD 2-Clause License.
+The model is [turn-1-mini](https://huggingface.co/p99lab/turn-1-mini) by p99lab, under the Apache License 2.0. See `wasm/LICENSE` and `wasm/NOTICE`. The weights are p99lab's 8-bit weights, repacked. The code that runs them is a rewrite in Rust.
 
 ## Documentation
 
@@ -79,4 +84,4 @@ The bundled model comes from [Pipecat](https://github.com/pipecat-ai/pipecat), u
 
 ## License
 
-MIT
+MIT for the code. Apache-2.0 for the model.

@@ -13,7 +13,6 @@ export interface Env extends LiveSessionEnv {
   TWILIO_VOICE_CONVERSATIONS: DurableObjectNamespace;
   TELNYX_VOICE_CONVERSATIONS: DurableObjectNamespace;
   RECORDINGS?: R2Bucket;
-  AI?: import("./workers-ai-smart-turn.js").Ai;
 }
 
 const INPUT_SAMPLE_RATE_HZ = 16000;

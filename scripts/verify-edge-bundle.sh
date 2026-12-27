@@ -73,7 +73,7 @@ if (offenders.length > 0 || hostLoaders.length > 0) {
 }
 NODE
 
-for module in syrinx_media.wasm opus_simd.wasm; do
+for module in syrinx_media.wasm opus_simd.wasm silero_vad.wasm turn_model.wasm; do
   if ! grep -Fq "$module\"" "$OUT_FILE"; then
     echo "edge bundle does not import $module as a WebAssembly module" >&2
     exit 1

@@ -14,7 +14,7 @@ Facts to get right when you write code with Syrinx:
 - `speculative: true` works only with Deepgram Flux or `PipecatEOSPlugin`.
 - On Cloudflare Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to WebSocket provider plugins, and host the agent with `withVoice` from `@kuralle-syrinx/cf-agents`.
 - Session audio is mono PCM16. The browser wire format is `syrinx.audio.v2`.
-- `silero-vad` is pure WebAssembly with the model inside. `pipecat-smart-turn` uses a native ONNX runtime and needs Node.js, unless you pass your own predictor.
+- `silero-vad` and `pipecat-smart-turn` are pure WebAssembly with the model inside. Both run on Node.js and Workers. The turn model understands English.
 - Voice servers accept any connection by default. Add authentication before you expose one.
 
 ## Tutorials

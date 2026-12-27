@@ -2,6 +2,27 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## Unreleased
+
+### Breaking — `pipecat-smart-turn`: a streaming WebAssembly model replaces Smart Turn v3 and ONNX Runtime
+
+The turn model now listens to the whole call and scores the silence every 160 ms, instead of judging
+each pause once. On 43 recorded calls it spoke over 7% of mid-turn pauses instead of 14%, with the same
+typical wait. It runs on Node.js and Workers. `onnxruntime-node` and `@huggingface/transformers` are no
+longer dependencies.
+
+- **`probability_threshold`:** the default is now `0.17`, on a new scale. Remove a value tuned for Smart Turn.
+- **Languages:** the model understands English only. Smart Turn v3 supported more languages.
+- **Removed settings:** `semantic_shortcut_delay_ms`, `max_audio_samples` and `model_path`. A full stop in
+  the transcript no longer ends a turn when the model hears an unfinished one.
+- **Custom models:** pass `() => TurnModel` in place of a `SmartTurnPredictor`. The `/eos` subpath and
+  `LocalSmartTurnV3Predictor` are gone. Import from the package root on Workers too.
+
+### Changed
+
+- **`server-workers`:** the cascade now ends turns inside the Worker with `silero-vad` and the turn model.
+  The Workers AI binding and `wrangler.smartturn-spike.jsonc` are gone.
+
 ## 6.1.0 — 2026-12-25
 
 This release moves to AI SDK 7, adds two ways to pair a fast talker with a slower thinker, and makes

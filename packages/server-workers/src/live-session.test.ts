@@ -1,10 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DeepgramSTTPlugin, DeepgramTTSPlugin } from "@kuralle-syrinx/deepgram";
-import { PipecatEOSPlugin } from "@kuralle-syrinx/pipecat-smart-turn/eos";
 import {
   createLiveReasoner,
-  createWorkersAiSmartTurnPredictor,
   hasLiveSessionCredentials,
   liveCascadedPipeline,
   type LiveSessionEnv,
@@ -14,11 +12,6 @@ const VECTORIZE = {} as import("@cloudflare/workers-types").VectorizeIndex;
 const ctx = { sessionId: "s1" };
 const env: LiveSessionEnv = { DEEPGRAM_API_KEY: "dg-key", OPENAI_API_KEY: "oa-key", VECTORIZE };
 
-function resolveOwner(env: LiveSessionEnv): "provider_stt" | "smart_turn" {
-  const owner = liveCascadedPipeline.endpointingOwner;
-  return typeof owner === "function" ? owner(env) : (owner ?? "provider_stt");
-}
-
 describe("liveCascadedPipeline", () => {
   it("is a cascaded pipeline with a tightened force-finalize timeout", () => {
     expect(liveCascadedPipeline.stt).toBeDefined();
@@ -26,27 +19,21 @@ describe("liveCascadedPipeline", () => {
     expect(liveCascadedPipeline.sttForceFinalizeTimeoutMs).toBe(3500);
   });
 
-  it("defaults to provider_stt with no eos when env.AI is absent", () => {
-    expect(resolveOwner(env)).toBe("provider_stt");
-    expect(liveCascadedPipeline.eos?.(env, ctx)).toBeUndefined();
-    expect(createWorkersAiSmartTurnPredictor(env)).toBeUndefined();
+  it("ends turns with the turn model inside the Worker, not with Deepgram", () => {
+    expect(liveCascadedPipeline.endpointingOwner).toBe("smart_turn");
+    expect(liveCascadedPipeline.vad?.(env, ctx)).toBeDefined();
+    expect(liveCascadedPipeline.eos?.(env, ctx)).toBeDefined();
+    expect(liveCascadedPipeline.stt!(env, ctx).config).toMatchObject({
+      emit_eos_on_final: false,
+      finalize_on_speech_final: false,
+    });
   });
 
-  it("selects smart_turn + PipecatEOSPlugin when env.AI is present", () => {
-    const withAi: LiveSessionEnv = { ...env, AI: { run: async () => ({ is_complete: true, probability: 0.9 }) } };
-    expect(resolveOwner(withAi)).toBe("smart_turn");
-    expect(createWorkersAiSmartTurnPredictor(withAi)).toBeTruthy();
-    expect(liveCascadedPipeline.eos?.(withAi, ctx)?.plugin).toBeInstanceOf(PipecatEOSPlugin);
-  });
-
-  it("builds Deepgram Nova-3 STT (VAD events) and Aura TTS stages from the env", () => {
+  it("builds Deepgram Nova-3 STT and Aura TTS stages from the env", () => {
     const stt = liveCascadedPipeline.stt!(env, ctx);
     expect(stt.plugin).toBeInstanceOf(DeepgramSTTPlugin);
     expect(stt.config).toMatchObject({
       model: "nova-3",
-      endpointing: 500,
-      vad_events: true,
-      utterance_end_ms: 1000,
       api_key: "dg-key",
     });
 

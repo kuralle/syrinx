@@ -115,9 +115,9 @@ Create the runtime once per process. Create the bridge once per conversation. To
 
 Flux decides that a turn ended from what the caller said. It needs no local model, so it also works on Cloudflare Workers. Replace `DeepgramSTTPlugin` with `DeepgramFluxSTTPlugin` and keep `endpointingOwner: 'provider_stt'`.
 
-### Use Smart Turn on Node.js
+### Use the built-in turn model
 
-`PipecatEOSPlugin` from `@kuralle-syrinx/pipecat-smart-turn` runs a local turn model. Add Silero VAD and set the owner to `'smart_turn'`.
+`PipecatEOSPlugin` from `@kuralle-syrinx/pipecat-smart-turn` runs an English turn model on Node.js and Cloudflare Workers. Add Silero VAD and set the owner to `'smart_turn'`.
 
 This example shows only the turn-detection plugins. Add the `stt`, `bridge` and `tts` plugins from [Build a cascade](#build-a-cascade).
 

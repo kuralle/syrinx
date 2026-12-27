@@ -9,7 +9,6 @@ import { SEMANTIC_LABELED_UTTERANCES } from "./semantic-fixtures.js";
 const fusionConfig: SemanticEndpointFusionConfig = {
   enabled: true,
   finalizeDelayMs: 250,
-  semanticShortcutDelayMs: 50,
   incompleteFallbackMs: 2000,
 };
 
@@ -71,9 +70,9 @@ describe("fuseEndpointDecision", () => {
       },
     },
     {
-      name: "shortcuts only high-confidence semantics when Smart Turn is uncertain",
+      name: "never ends a turn on the words alone",
       actual: () => fuse(false, COMPLETE),
-      expected: { ...release, finalizeDelayMs: 50, shortcutReason: "semantic_complete" },
+      expected: { ...waitForFallback, requestFinalize: true },
     },
     {
       name: "waits for fallback when semantics are weak and Smart Turn is uncertain",
@@ -116,15 +115,6 @@ describe("fuseEndpointDecision", () => {
 });
 
 describe("labeled fusion outcomes vs Smart-Turn-only", () => {
-  it("releases complete utterances earlier than Smart-Turn-only when acoustics are uncertain", () => {
-    for (const { id, text } of labeled("complete")) {
-      const fused = fuse(false, text);
-      expect(fused.release, id).toBe(true);
-      expect(fuse(false, text, { enabled: false }).release, id).toBe(false);
-      expect(fused.finalizeDelayMs).toBeLessThan(fusionConfig.incompleteFallbackMs);
-    }
-  });
-
   it("defers mid-thought pauses when Smart Turn would have released", () => {
     for (const { id, text } of labeled("mid_thought_pause")) {
       const fused = fuse(true, text);

@@ -9,7 +9,6 @@ export interface SemanticCompletenessScore {
 export interface SemanticEndpointFusionConfig {
   readonly enabled: boolean;
   readonly finalizeDelayMs: number;
-  readonly semanticShortcutDelayMs: number;
   readonly incompleteFallbackMs: number;
   readonly minSpeechMs?: number;
 }
@@ -19,7 +18,6 @@ export interface EndpointFusionDecision {
   readonly requestFinalize: boolean;
   readonly finalizeDelayMs: number;
   readonly deferReason?: "semantic_incomplete";
-  readonly shortcutReason?: "semantic_complete";
 }
 
 const TRAILING_INCOMPLETE =
@@ -32,7 +30,6 @@ const BACKCHANNEL =
   /^(yeah|yes|yep|yup|uh-?huh|mm-?hmm|mhm|right|okay|ok|sure|got it|thank you|thanks|no|nope|nah)\.?$/i;
 
 const TRAILING_OFF = /(\.{2,}|…)["')]*\s*$/;
-const QUESTION_END = /\?["')]*\s*$/;
 const SENTENCE_END = /[.!?]["')]*\s*$/;
 
 export function scoreSemanticCompleteness(text: string): SemanticCompletenessScore {
@@ -74,10 +71,6 @@ export function scoreSemanticCompleteness(text: string): SemanticCompletenessSco
   return { complete: true, label: "complete", confidence: 0.55 };
 }
 
-export function endsWithQuestion(text: string): boolean {
-  return QUESTION_END.test(text);
-}
-
 export function fuseEndpointDecision(
   smartTurnComplete: boolean,
   semantic: SemanticCompletenessScore,
@@ -106,15 +99,6 @@ export function fuseEndpointDecision(
       requestFinalize: false,
       finalizeDelayMs: config.finalizeDelayMs,
       deferReason: "semantic_incomplete",
-    };
-  }
-
-  if (!smartTurnComplete && semantic.complete && semantic.confidence >= 0.85 && config.semanticShortcutDelayMs > 0) {
-    return {
-      release: true,
-      requestFinalize: true,
-      finalizeDelayMs: config.semanticShortcutDelayMs,
-      shortcutReason: "semantic_complete",
     };
   }
 

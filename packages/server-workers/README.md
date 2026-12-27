@@ -32,7 +32,7 @@ These routes accept any request. Add authentication before you share the address
 
 | File | Pipeline |
 |---|---|
-| `wrangler.jsonc` | Deepgram STT, a Kuralle agent and Deepgram TTS. Browser and phone |
+| `wrangler.jsonc` | Deepgram STT, a Kuralle agent and Deepgram TTS. Voice and turn detection run inside the Worker. Browser and phone |
 | `wrangler.realtime.jsonc` | OpenAI Realtime with a Kuralle agent behind it |
 | `wrangler.realtime-gemini.jsonc` | Gemini Live with a Kuralle agent behind it |
 

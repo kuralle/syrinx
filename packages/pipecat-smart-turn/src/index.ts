@@ -1,24 +1,29 @@
-import { PipecatEOSPlugin as PipecatEOSPluginBase } from "./eos-plugin.js";
-import { LocalSmartTurnV3Predictor, type SmartTurnPredictor } from "./predictor.js";
+import type {} from "./webassembly.js";
+import { readFileSync } from "node:fs";
+import { PipecatEOSPlugin as TurnPlugin } from "./eos-plugin.js";
+import { SmartTurnInteractionPolicy as TurnPolicy } from "./interaction-policy.js";
+import type { OpenTurnModel } from "./turn-model.js";
+import { sharedTurnModel } from "./wasm-turn-model.js";
 
-export class PipecatEOSPlugin extends PipecatEOSPluginBase {
-  constructor(predictor: SmartTurnPredictor = new LocalSmartTurnV3Predictor()) {
-    super(predictor);
+export * from "./exports.js";
+
+type WasmRuntime = {
+  readonly WebAssembly: { readonly Module: new (bytes: Uint8Array) => WebAssembly.Module };
+};
+
+export const openTurnModel = sharedTurnModel(() => {
+  const { WebAssembly: runtime } = globalThis as unknown as WasmRuntime;
+  return new runtime.Module(readFileSync(new URL("../wasm/turn_model.wasm", import.meta.url)));
+});
+
+export class PipecatEOSPlugin extends TurnPlugin {
+  constructor(openModel: OpenTurnModel = openTurnModel) {
+    super(openModel);
   }
 }
 
-export {
-  fuseEndpointDecision,
-  latestTranscript,
-  scoreSemanticCompleteness,
-  type EndpointFusionDecision,
-  type SemanticCompletenessLabel,
-  type SemanticCompletenessScore,
-  type SemanticEndpointFusionConfig,
-} from "./semantic-completeness.js";
-export { SEMANTIC_LABELED_UTTERANCES, type SemanticLabeledUtterance } from "./semantic-fixtures.js";
-export { LocalSmartTurnV3Predictor, type SmartTurnPredictor } from "./predictor.js";
-export {
-  SmartTurnInteractionPolicy,
-  type SmartTurnInteractionPolicyConfig,
-} from "./interaction-policy.js";
+export class SmartTurnInteractionPolicy extends TurnPolicy {
+  constructor(openModel: OpenTurnModel = openTurnModel) {
+    super(openModel);
+  }
+}
