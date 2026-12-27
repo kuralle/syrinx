@@ -36,15 +36,19 @@ type Options = WithVoiceOptions<Record<string, unknown>>;
 function sqliteFake() {
   const history = new Map<string, Array<{ seq: number; role: string; content: string; tool_call_id: string | null }>>();
   const handles = new Map<string, string>();
+  const written: string[] = [];
   const sql = (strings: TemplateStringsArray, ...values: unknown[]): unknown[] => {
     const query = strings.join("?").replace(/\s+/g, " ").trim();
     const sessionId = String(values[0]);
     if (query.includes("SELECT role, content, tool_call_id FROM syrinx_reasoner_history")) {
       return [...(history.get(sessionId) ?? [])].sort((a, b) => a.seq - b.seq);
     }
-    if (query.includes("DELETE FROM syrinx_reasoner_history")) history.delete(sessionId);
+    if (query.includes("DELETE FROM syrinx_reasoner_history")) {
+      history.set(sessionId, (history.get(sessionId) ?? []).filter((row) => row.seq < Number(values[1])));
+    }
     if (query.includes("INSERT INTO syrinx_reasoner_history")) {
       const [, seq, role, content, toolCallId] = values;
+      written.push(String(content));
       const row = {
         seq: Number(seq),
         role: String(role),
@@ -61,7 +65,7 @@ function sqliteFake() {
     if (query.includes("INSERT INTO syrinx_resume_handle")) handles.set(sessionId, String(values[1]));
     return [];
   };
-  return { sql, history, handles };
+  return { sql, history, handles, written };
 }
 
 class FakeFront implements RealtimeAdapter {
@@ -282,6 +286,36 @@ describe("withVoice(Agent)", () => {
       override runtime = { run: () => ({ events: (async function* () {})() }) };
     }
     await openCall(CASCADE, RuntimeAgent);
+  });
+
+  it("asks the agent for its reasoner when the options have none", async () => {
+    const asked: string[] = [];
+    class KuralleHost extends FakeAgentBase {
+      async voiceReasoner({ sessionId }: VoicePipelineContext): Promise<Reasoner> {
+        asked.push(sessionId);
+        return reasonerOf({ type: "text-delta", text: "Hello." }, { type: "finish", reason: "stop", text: "Hello." });
+      }
+    }
+    const { agent, conn } = await openCall(CASCADE, KuralleHost);
+    agent.onMessage(conn, JSON.stringify({ type: "text", text: "Hi", contextId: "t1" }));
+    await vi.waitFor(() => expect(frameOf(conn, "agent_chunk")).toMatchObject({ text: "Hello." }));
+    expect(asked).toEqual(["test-session"]);
+  });
+
+  it.each(["edge", "twilio"] as const)("leaves connections that are not calls to the agent (%s)", (transport) => {
+    const received = vi.spyOn(FakeAgentBase.prototype, "onMessage");
+    const agent = voiceAgent({
+      ...CASCADE_WITH_BRAIN,
+      transport,
+      isVoiceConnection: (request) => new URL(request.url).searchParams.has("voice"),
+    });
+    const chat = fakeConnection("chat");
+    agent.onConnect(chat, ctx(""));
+    agent.onMessage(chat, "a chat message");
+    expect(received).toHaveBeenCalledWith(chat, "a chat message");
+    expect(agent.shouldSendProtocolMessages(chat, ctx(""))).toBe(true);
+    expect(agent.keepAliveCalls).toBe(0);
+    received.mockRestore();
   });
 
   it("reports an initialization error frame when a cascaded agent has no brain", async () => {
@@ -627,11 +661,12 @@ describe("withVoice(Agent)", () => {
     first.agent.onClose(first.conn, 1000, "evicted", true);
 
     await ask("Answer two.", "Second question", "turn-2");
-    await vi.waitFor(() => expect(capturedMessages.length).toBe(2));
+    await vi.waitFor(() => expect(host.db.history.get("test-session")?.length).toBe(4));
     expect(capturedMessages[1]).toEqual([
       { role: "user", content: "First question" },
       { role: "assistant", content: "Answer one." },
     ]);
+    expect(host.db.written.filter((content) => content === "First question")).toHaveLength(1);
   });
 
   it.each([

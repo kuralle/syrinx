@@ -107,6 +107,7 @@ export interface WithVoiceOptions<Env> {
   readonly outputSampleRateHz?: number;
   readonly resumeWindowMs?: number;
   readonly sessionId?: (request: Request, agentName: string) => string;
+  readonly isVoiceConnection?: (request: Request) => boolean;
 }
 
 export interface WithVoiceMembers {
@@ -117,6 +118,7 @@ interface VoiceHostSurface {
   readonly env: unknown;
   readonly name: string;
   readonly runtime?: unknown;
+  voiceReasoner?(ctx: VoicePipelineContext): Reasoner | Promise<Reasoner>;
   keepAlive(): Promise<() => void>;
   onConnect?(connection: Connection, ctx: ConnectionContext): unknown;
   onMessage?(connection: Connection, message: WSMessage): unknown;
@@ -221,6 +223,8 @@ export function withVoice<Env, TBase extends AgentLike>(
   Base: TBase,
   options: WithVoiceOptions<Env>,
 ): TBase & Constructor<WithVoiceMembers> {
+  const isVoiceConnection = options.isVoiceConnection ?? (() => true);
+
   class VoiceAgentMixin extends Base implements WithVoiceMembers {
     readonly #store = new InMemorySessionStore();
     readonly #controllers = new Map<string, ConnectionSocketController>();
@@ -234,7 +238,7 @@ export function withVoice<Env, TBase extends AgentLike>(
       const onClose = host.onClose?.bind(this);
 
       host.onConnect = (connection: Connection, ctx: ConnectionContext) => {
-        this.#startVoice(connection, ctx);
+        if (isVoiceConnection(ctx.request)) this.#startVoice(connection, ctx);
         return onConnect?.(connection, ctx);
       };
 
@@ -254,7 +258,8 @@ export function withVoice<Env, TBase extends AgentLike>(
     }
 
     override shouldSendProtocolMessages(connection: Connection, ctx: ConnectionContext): boolean {
-      return !isCarrierTransport(options.transport) && super.shouldSendProtocolMessages(connection, ctx);
+      const isCarrierCall = isCarrierTransport(options.transport) && isVoiceConnection(ctx.request);
+      return !isCarrierCall && super.shouldSendProtocolMessages(connection, ctx);
     }
 
     forceEndVoice(connection: VoiceConnection): void {
@@ -289,7 +294,7 @@ export function withVoice<Env, TBase extends AgentLike>(
 
       const createSession = async () => {
         const durable = options.durableHistory !== false ? this.#durableStore() : undefined;
-        const liveHistory: ReasonerMessage[] = durable ? [...durable.load(sessionId)] : [];
+        const liveHistory: ReasonerMessage[] = durable ? durable.load(sessionId).slice(-MAX_DURABLE_HISTORY_MESSAGES) : [];
         const providerHandle = durable?.loadResumeHandle(sessionId);
         const ctx: VoicePipelineContext = {
           sessionId,
@@ -498,7 +503,9 @@ export function withVoice<Env, TBase extends AgentLike>(
 
     async #resolveReasoner(env: Env, ctx: VoicePipelineContext): Promise<Reasoner | undefined> {
       if (options.reasoner) return options.reasoner(env, ctx);
-      const runtime = (this as unknown as VoiceHostSurface).runtime;
+      const host = this as unknown as VoiceHostSurface;
+      if (host.voiceReasoner) return host.voiceReasoner(ctx);
+      const { runtime } = host;
       if (isKuralleRuntime(runtime)) return fromKuralleRuntime(runtime, { sessionId: ctx.sessionId });
       return undefined;
     }

@@ -43,8 +43,12 @@ export class SqliteReasonerSessionStore implements ReasonerSessionStore {
   }
 
   save(sessionId: string, messages: readonly ReasonerMessage[]): void {
-    this.sql`DELETE FROM syrinx_reasoner_history WHERE session_id = ${sessionId}`;
-    messages.forEach((message, seq) => {
+    const saved = this.load(sessionId);
+    let unchanged = 0;
+    while (unchanged < saved.length && isSameMessage(saved[unchanged], messages[unchanged])) unchanged += 1;
+    this.sql`DELETE FROM syrinx_reasoner_history WHERE session_id = ${sessionId} AND seq >= ${unchanged}`;
+    messages.slice(unchanged).forEach((message, offset) => {
+      const seq = unchanged + offset;
       this.sql`INSERT INTO syrinx_reasoner_history (session_id, seq, role, content, tool_call_id)
         VALUES (${sessionId}, ${seq}, ${message.role}, ${message.content}, ${message.toolCallId ?? null})`;
     });
@@ -65,4 +69,8 @@ export class SqliteReasonerSessionStore implements ReasonerSessionStore {
     this.sql`DELETE FROM syrinx_resume_handle WHERE session_id = ${sessionId}`;
     this.sql`INSERT INTO syrinx_resume_handle (session_id, handle) VALUES (${sessionId}, ${handle})`;
   }
+}
+
+function isSameMessage(left: ReasonerMessage | undefined, right: ReasonerMessage | undefined): boolean {
+  return left?.role === right?.role && left?.content === right?.content && left?.toolCallId === right?.toolCallId;
 }

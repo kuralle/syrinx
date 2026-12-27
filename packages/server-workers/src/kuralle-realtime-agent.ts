@@ -1,27 +1,13 @@
 import { createOpenAI } from "@ai-sdk/openai";
-import {
-  defineAgent,
-  defineFlow,
-  defineSkill,
-  defineTool,
-  buildToolSet,
-  createRuntime,
-  MemoryStore,
-  reply,
-} from "@kuralle-agents/core";
-import {
-  AiSdkEmbedder,
-  VectorRetriever,
-  type VectorStoreCore,
-} from "@kuralle-agents/rag";
-import { CloudflareVectorizeStore, type VectorizeBinding } from "@kuralle-agents/vectorize-store";
+import { createRuntime, defineAgent, defineProcedure, defineSkill, defineTool, MemoryStore } from "@kuralle-agents/core";
 import type { VectorizeIndex } from "@cloudflare/workers-types";
-import { earlyKnowledge, fromKuralleRuntime, type KuralleRuntimeLike } from "@kuralle-syrinx/kuralle";
+import { earlyKnowledge, fromKuralleRuntime, type EarlyKnowledgeOptions } from "@kuralle-syrinx/kuralle";
 import type { Reasoner } from "@kuralle-syrinx/core";
+import { embed, type EmbeddingModel } from "ai";
 import { z } from "zod";
 
 const DEFAULT_MODEL = "gpt-4.1-mini";
-const INDEX_NAME = "kuralle-university-kb";
+const KNOWLEDGE_SOURCE = "kuralle-university-kb";
 
 const SCHOLARSHIP_SKILL = defineSkill({
   name: "scholarship-guidance",
@@ -36,97 +22,32 @@ const SCHOLARSHIP_SKILL = defineSkill({
 
 let bookingCounter = 0;
 
-const createBookingTool = defineTool({
-  name: "create_booking",
-  description: "Finalize the advisor appointment booking. Only call after the user has explicitly confirmed the details.",
-  input: z.object({}),
-  execute: async () => {
-    bookingCounter += 1;
-    return { bookingRef: `ADV-${bookingCounter}` };
+const advisorAppointment = defineProcedure<{ name: string; program: string; preferredDate: string }>({
+  id: "advisor_appointment",
+  description: "Book an appointment with an academic advisor.",
+  stateSchema: z.object({ name: z.string(), program: z.string(), preferredDate: z.string() }),
+  instructions:
+    "Read the name, program and date back and ask the student to confirm. After booking, say the exact booking reference.",
+  actions: {
+    book: {
+      description: "Book the appointment.",
+      requiresConfirmation: true,
+      effect: "non_idempotent_write",
+      completesProcedure: true,
+      execute: async () => {
+        bookingCounter += 1;
+        return { bookingRef: `ADV-${bookingCounter}` };
+      },
+    },
   },
-});
-
-const recordBookingDetails = defineTool({
-  name: "record_booking_details",
-  description: "Record the student's name, program, and preferred date once all three are known.",
-  input: z.object({ name: z.string(), program: z.string(), preferredDate: z.string() }),
-  execute: async (details) => details,
 });
 
 const requestTranscriptTool = defineTool({
   name: "request_transcript",
-  description: "Submit an official transcript request for the given studentId.",
+  description:
+    "Request an official academic transcript. Ask for the student ID first, and say the exact request reference afterwards.",
   input: z.object({ studentId: z.string() }),
   execute: async ({ studentId }) => ({ requestRef: `TR-${studentId}` }),
-});
-
-const replyBooked = reply({
-  id: "reply-booked",
-  grounding: { knowledge: { autoRetrieve: false } },
-  instructions: ({ state }) =>
-    `The advisor appointment is booked. Confirm it to the user and include this exact reference verbatim: ${String(state["bookingRef"] ?? "")}.`,
-  next: () => ({ end: "booked" }),
-});
-
-const confirmBooking = reply({
-  id: "confirm-booking",
-  grounding: { knowledge: { autoRetrieve: false } },
-  instructions: ({ state }) =>
-    `Summarize the advisor appointment — name: ${String(state["name"] ?? "")}, program: ${String(state["program"] ?? "")}, date: ${String(state["preferredDate"] ?? "")} — and ask the user to confirm. ONLY when the user clearly confirms, call create_booking to finalize. If they want changes, ask for the corrected detail.`,
-  tools: buildToolSet({ create_booking: createBookingTool }),
-  next: (turn) => {
-    const r = turn.toolResults.find((t) => t.name === "create_booking");
-    if (r?.result && typeof r.result === "object") return { goto: replyBooked.id, data: r.result as Record<string, unknown> };
-    return "stay";
-  },
-});
-
-const collectBooking = reply({
-  id: "collect-booking",
-  grounding: { knowledge: { autoRetrieve: false } },
-  instructions:
-    "Help the user book an advisor appointment. If you don't yet have all three of name, program, and preferred date, ask for the missing ones. Once you have all three, call record_booking_details.",
-  tools: buildToolSet({ record_booking_details: recordBookingDetails }),
-  next: (turn) => {
-    const r = turn.toolResults.find((t) => t.name === "record_booking_details");
-    if (r?.result && typeof r.result === "object") return { goto: confirmBooking.id, data: r.result as Record<string, unknown> };
-    return "stay";
-  },
-});
-
-const bookingFlow = defineFlow({
-  name: "book-advisor-appointment",
-  description: "Book an appointment with an academic advisor",
-  start: collectBooking,
-  nodes: [collectBooking, confirmBooking, replyBooked],
-});
-
-const replyTranscript = reply({
-  id: "reply-transcript",
-  grounding: { knowledge: { autoRetrieve: false } },
-  instructions: ({ state }) =>
-    `Confirm the transcript request was submitted. Include this exact request reference verbatim: ${String(state["requestRef"] ?? "")}.`,
-  next: () => ({ end: "requested" }),
-});
-
-const collectTranscript = reply({
-  id: "collect-transcript",
-  grounding: { knowledge: { autoRetrieve: false } },
-  instructions:
-    "Help the user request an official transcript. If you don't have their student ID, ask for it. Once you have it, call request_transcript with that studentId.",
-  tools: buildToolSet({ request_transcript: requestTranscriptTool }),
-  next: (turn) => {
-    const r = turn.toolResults.find((t) => t.name === "request_transcript");
-    if (r?.result && typeof r.result === "object") return { goto: replyTranscript.id, data: r.result as Record<string, unknown> };
-    return "stay";
-  },
-});
-
-const transcriptFlow = defineFlow({
-  name: "request-transcript",
-  description: "Request an official academic transcript",
-  start: collectTranscript,
-  nodes: [collectTranscript, replyTranscript],
 });
 
 export interface KuralleRealtimeEnv {
@@ -142,22 +63,28 @@ export interface CreateRealtimeKuralleReasonerOptions {
 
 let university: ReturnType<typeof createUniversity> | undefined;
 
-function vectorStore(env: KuralleRealtimeEnv): VectorStoreCore {
-  return new CloudflareVectorizeStore({ binding: env.VECTORIZE as unknown as VectorizeBinding });
+function vectorizeRetriever(index: VectorizeIndex, model: EmbeddingModel): EarlyKnowledgeOptions["retriever"] {
+  return {
+    async retrieve(query, { topK } = {}) {
+      const { embedding } = await embed({ model, value: query });
+      const { matches } = await index.query(embedding, { topK, returnMetadata: "all" });
+      return matches.map(({ id, score, metadata }) => ({
+        id,
+        score,
+        text: String(metadata?.["_document"] ?? ""),
+        sourceId: String(metadata?.["sourceDocId"] ?? KNOWLEDGE_SOURCE),
+      }));
+    },
+  };
 }
 
-async function createUniversity(env: KuralleRealtimeEnv) {
+function createUniversity(env: KuralleRealtimeEnv) {
   const apiKey = requireKey(env.OPENAI_API_KEY, "OPENAI_API_KEY");
   const openai = createOpenAI({ apiKey });
   const model = openai(env.OPENAI_MODEL?.trim() || DEFAULT_MODEL);
-  const embedder = new AiSdkEmbedder({ model: openai.embedding("text-embedding-3-small") });
-  const retriever = new VectorRetriever({
-    vectorStore: vectorStore(env),
-    embedder,
-    indexName: INDEX_NAME,
-    topK: 3,
+  const { knowledge, prepare } = earlyKnowledge({
+    retriever: vectorizeRetriever(env.VECTORIZE, openai.embedding("text-embedding-3-small")),
   });
-  const { knowledge, prepare } = earlyKnowledge({ retriever, embedder });
 
   const agent = defineAgent({
     id: "university",
@@ -166,11 +93,8 @@ async function createUniversity(env: KuralleRealtimeEnv) {
       "You are a friendly university support assistant. Answer admissions, program, tuition, and scholarship questions clearly and concisely for voice.",
     knowledge: { autoRetrieve: true },
     skills: [SCHOLARSHIP_SKILL],
-    flows: [bookingFlow, transcriptFlow],
-    tools: {
-      create_booking: createBookingTool,
-      request_transcript: requestTranscriptTool,
-    },
+    procedures: [advisorAppointment],
+    tools: { request_transcript: requestTranscriptTool },
     memory: { workingMemory: { autoLoad: [{ scope: "user", key: "USER" }] } },
   });
 
@@ -187,8 +111,8 @@ export async function createRealtimeKuralleReasoner(
   env: KuralleRealtimeEnv,
   opts: CreateRealtimeKuralleReasonerOptions,
 ): Promise<Reasoner> {
-  const { runtime, prepare } = await (university ??= createUniversity(env));
-  return fromKuralleRuntime(runtime as unknown as KuralleRuntimeLike, {
+  const { runtime, prepare } = (university ??= createUniversity(env));
+  return fromKuralleRuntime(runtime, {
     sessionId: opts.sessionId,
     userId: opts.userId ?? "voice",
     prepare,

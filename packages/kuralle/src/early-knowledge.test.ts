@@ -4,23 +4,17 @@ import { earlyKnowledge } from "./early-knowledge.js";
 function library(failures = 0) {
   const calls: string[] = [];
   const early = earlyKnowledge({
-    embedder: {
-      embed: async (text) => {
-        calls.push(`embed ${text}`);
-        return [text.length];
-      },
-    },
     retriever: {
       retrieve: async (query, options) => {
-        calls.push(`search ${query}`);
+        calls.push(query);
         if (failures-- > 0) throw new Error("search is down");
-        return [`${query}: ${String(options?.topK)}`];
+        return [{ id: query, sourceId: "library", text: `${query}: ${String(options?.topK)}` }];
       },
     },
   });
   const look = async (query: string, options: { topK: number; filter?: Record<string, unknown> } = { topK: 5 }) => {
-    const queryEmbedding = await early.knowledge.embedder.embed(query);
-    return early.knowledge.retriever.retrieve(query, { ...options, queryEmbedding });
+    const results = await early.knowledge.retriever.retrieve(query, options);
+    return results.map((result) => result.text);
   };
   return { calls, look, prepare: early.prepare };
 }
@@ -32,7 +26,7 @@ describe("earlyKnowledge", () => {
     const { calls, look, prepare } = library();
     await prepare("fees");
     expect(await look("fees")).toEqual(["fees: 5"]);
-    expect(calls).toEqual(["embed fees", "search fees"]);
+    expect(calls).toEqual(["fees"]);
   });
 
   it("joins a lookup that is still running", async () => {
@@ -40,7 +34,7 @@ describe("earlyKnowledge", () => {
     const preparing = prepare("fees");
     expect(await look("fees")).toEqual(["fees: 5"]);
     await preparing;
-    expect(calls).toEqual(["embed fees", "search fees"]);
+    expect(calls).toEqual(["fees"]);
   });
 
   it("looks up what was not prepared, what was asked again, and what has gone stale", async () => {
@@ -53,9 +47,7 @@ describe("earlyKnowledge", () => {
     await prepare("deadline");
     vi.advanceTimersByTime(60_000);
     await look("deadline");
-    expect(calls.filter((call) => call.startsWith("search"))).toEqual(
-      ["fees", "fees for labs", "fees", "deadline", "deadline"].map((query) => `search ${query}`),
-    );
+    expect(calls).toEqual(["fees", "fees for labs", "fees", "deadline", "deadline"]);
   });
 
   it("never answers a narrower search with the prepared results", async () => {

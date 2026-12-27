@@ -77,7 +77,12 @@ describe("createRealtimeKuralleReasoner", () => {
     const parts: ReasoningPart[] = [];
     for await (const part of reasoner.stream({ userText: "When is the deadline?", messages: [], signal })) parts.push(part);
 
-    expect(parts.at(-1)).toEqual({ type: "finish", reason: "stop", text: "The deadline is March 31." });
+    expect(parts.at(-1)).toEqual({
+      type: "finish",
+      reason: "stop",
+      text: "The deadline is March 31.",
+      usage: expect.objectContaining({ inputTokens: 5, outputTokens: 3 }),
+    });
     expect(searches).toBe(1);
   });
 
@@ -85,6 +90,11 @@ describe("createRealtimeKuralleReasoner", () => {
     answerModelRequestsWith(() => streamedReply("The deadline is March 31."));
     const parts = await ask("answered");
     expect(parts).toContainEqual({ type: "stage-timing", stage: "retrieval", durationMs: expect.any(Number) });
-    expect(parts.at(-1)).toEqual({ type: "finish", reason: "stop", text: "The deadline is March 31." });
+    expect(parts.at(-1)).toEqual({
+      type: "finish",
+      reason: "stop",
+      text: "The deadline is March 31.",
+      usage: expect.objectContaining({ inputTokens: 5, outputTokens: 3 }),
+    });
   });
 });

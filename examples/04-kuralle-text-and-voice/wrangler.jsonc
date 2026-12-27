@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "syrinx-kuralle-text-and-voice-example",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "ClinicDesk", "class_name": "ClinicDesk" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ClinicDesk"] }]
+}

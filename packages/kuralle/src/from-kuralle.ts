@@ -1,46 +1,12 @@
-import type { Reasoner, ReasonerTurn, ReasoningPart } from "@kuralle-syrinx/core";
+import type { HitlInterrupt, RunOptions, RunStore, StreamPart, TurnHandle } from "@kuralle-agents/core";
+import type { Reasoner, ReasonerTurn, ReasonerUsage, ReasoningPart } from "@kuralle-syrinx/core";
 import { categorizeLlmError, isRecoverable } from "@kuralle-syrinx/core";
-
-export interface KuralleStreamPart {
-  readonly type: string;
-  readonly payload?: unknown;
-}
-
-export interface KuralleMessageLike {
-  readonly role: string;
-  content: unknown;
-}
-
-export interface KuralleStoredSession {
-  readonly id: string;
-  messages: KuralleMessageLike[];
-  durableRuns?: unknown;
-  workingMemory?: unknown;
-}
-
-export interface KuralleSessionStoreLike {
-  get(id: string): Promise<KuralleStoredSession | null>;
-  save(session: KuralleStoredSession): Promise<unknown>;
-}
-
-export interface KuralleTurnHandle {
-  readonly events: AsyncIterable<KuralleStreamPart>;
-  then?: PromiseLike<unknown>["then"];
-}
-
-export interface KuralleRunOptions {
-  readonly input?: string;
-  readonly sessionId?: string;
-  readonly userId?: string;
-  readonly agentId?: string;
-  readonly abortSignal?: AbortSignal;
-  historyDelta?: Array<{ role: "user" | "assistant"; content: string }>;
-}
+import { HeardConversation, type FinishedToolCall } from "./heard-conversation.js";
 
 export interface KuralleRuntimeLike {
-  run(opts: KuralleRunOptions): KuralleTurnHandle;
-  getSession?(sessionId: string): Promise<KuralleStoredSession | null>;
-  getSessionStore?(): KuralleSessionStoreLike;
+  run(opts: Pick<RunOptions, "input" | "sessionId" | "userId" | "agentId" | "abortSignal" | "historyDelta">): TurnHandle;
+  getSession(sessionId: string): Promise<unknown>;
+  getRunStore(sessionId: string): Pick<RunStore, "getRunState" | "putRunState">;
 }
 
 export interface FromKuralleRuntimeOptions {
@@ -48,329 +14,186 @@ export interface FromKuralleRuntimeOptions {
   readonly userId?: string;
   readonly agentId?: string;
   readonly prepare?: Reasoner["prepare"];
+  readonly approvalMessage?: string | ((interrupt: HitlInterrupt) => string);
 }
 
-const DURABLE_RUNS_KEY = "durableRuns";
+const DEFAULT_APPROVAL_MESSAGE = "I need someone on the team to approve that first.";
 
 export function fromKuralleRuntime(runtime: KuralleRuntimeLike, opts: FromKuralleRuntimeOptions): Reasoner {
-  return { prepare: opts.prepare, stream: (turn) => streamFromKuralle(runtime, turn, opts) };
-}
+  const conversation = new HeardConversation(runtime, opts.sessionId);
+  let previousTurn: Promise<unknown> = Promise.resolve();
 
-async function buildKuralleRunOptions(
-  runtime: KuralleRuntimeLike,
-  turn: ReasonerTurn,
-  opts: FromKuralleRuntimeOptions,
-): Promise<KuralleRunOptions> {
-  const base: KuralleRunOptions = {
-    sessionId: opts.sessionId,
-    userId: opts.userId,
-    agentId: opts.agentId,
-    abortSignal: turn.signal,
-  };
-  if (!turn.userText) return base;
-  if (!runtime.getSession) {
-    return { ...base, input: turn.userText };
-  }
-  const session = await runtime.getSession(opts.sessionId);
-  const runState = readActiveRunState(session, opts.sessionId);
-  if (runState?.activeFlow) {
-    const appended = await appendFlowResumeUserMessage(runtime, opts.sessionId, turn.userText);
-    if (appended) return base;
-  }
-  return { ...base, input: turn.userText, ...seedHistoryDelta(session, turn.messages) };
-}
-
-function seedHistoryDelta(
-  session: KuralleStoredSession | null,
-  messages: ReasonerTurn["messages"],
-): Pick<KuralleRunOptions, "historyDelta"> | Record<string, never> {
-  if (session && session.messages.length > 0) return {};
-  const delta = messages
-    .filter(
-      (message): message is typeof message & { role: "user" | "assistant" } =>
-        message.role === "user" || message.role === "assistant",
-    )
-    .map((message) => ({ role: message.role, content: message.content }));
-  return delta.length > 0 ? { historyDelta: delta } : {};
-}
-
-export async function buildKuralleTurnRunOptions(
-  runtime: KuralleRuntimeLike,
-  params: FromKuralleRuntimeOptions & { readonly userText: string; readonly signal?: AbortSignal },
-): Promise<KuralleRunOptions> {
-  const turn: ReasonerTurn = {
-    userText: params.userText,
-    messages: [],
-    signal: params.signal ?? new AbortController().signal,
-  };
-  return buildKuralleRunOptions(runtime, turn, params);
-}
-
-export function runKuralleTurn(
-  runtime: KuralleRuntimeLike,
-  runOpts: KuralleRunOptions,
-): KuralleTurnHandle {
-  return runtime.run(runOpts);
-}
-
-export async function awaitKuralleTurn(handle: KuralleTurnHandle): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    if (typeof handle.then === "function") {
-      handle.then(() => resolve(), reject);
-      return;
-    }
-    resolve();
-  });
-}
-
-function readActiveRunState(
-  session: KuralleStoredSession | null,
-  sessionId: string,
-): { activeFlow?: string } | undefined {
-  if (!session) return undefined;
-  const runs = session[DURABLE_RUNS_KEY];
-  if (!runs || typeof runs !== "object" || Array.isArray(runs)) return undefined;
-  const persisted = (runs as Record<string, unknown>)[sessionId];
-  if (!persisted || typeof persisted !== "object") return undefined;
-  const runState = (persisted as { runState?: { activeFlow?: string } }).runState;
-  return runState;
-}
-
-async function appendFlowResumeUserMessage(
-  runtime: KuralleRuntimeLike,
-  sessionId: string,
-  userText: string,
-): Promise<boolean> {
-  const store = runtime.getSessionStore?.();
-  if (!store) return false;
-
-  const session = await store.get(sessionId);
-  if (!session) return false;
-
-  const userMessage: KuralleMessageLike = { role: "user", content: userText };
-  session.messages = [...session.messages, userMessage];
-
-  const wm = session.workingMemory;
-  if (wm && typeof wm === "object" && !Array.isArray(wm)) {
-    delete (wm as Record<string, unknown>)["__v2_pendingUserInput"];
-  }
-
-  const runs = session[DURABLE_RUNS_KEY];
-  if (runs && typeof runs === "object" && !Array.isArray(runs)) {
-    const persisted = (runs as Record<string, unknown>)[sessionId];
-    if (persisted && typeof persisted === "object") {
-      const runState = (persisted as { runState?: { messages?: KuralleMessageLike[] } }).runState;
-      if (runState) {
-        runState.messages = [...(runState.messages ?? []), userMessage];
-      }
+  async function* stream(turn: ReasonerTurn): AsyncGenerator<ReasoningPart> {
+    if (turn.confirmed) await Promise.race([turn.confirmed, aborted(turn.signal)]);
+    await previousTurn;
+    if (turn.signal.aborted) return;
+    const unsaved = await conversation.open(turn);
+    if (turn.signal.aborted) return;
+    const handle = runtime.run({
+      sessionId: opts.sessionId,
+      userId: opts.userId,
+      agentId: opts.agentId,
+      abortSignal: turn.signal,
+      ...(turn.userText ? { input: turn.userText } : {}),
+      ...(unsaved.length > 0 ? { historyDelta: unsaved } : {}),
+    });
+    const { events, finished } = follow(handle, (call) => conversation.finishedTool(call));
+    previousTurn = finished;
+    for await (const part of readTurn(handle, events, turn.signal, opts)) {
+      if (part.type === "finish") conversation.answered();
+      yield part;
     }
   }
 
-  await store.save(session);
-  return true;
+  return {
+    prepare: opts.prepare,
+    stream,
+    settle: async (heard) => {
+      await previousTurn;
+      await conversation.settle(heard);
+    },
+  };
 }
 
-export async function* streamFromKuralle(
-  runtime: KuralleRuntimeLike,
-  turn: ReasonerTurn,
+async function* readTurn(
+  handle: TurnHandle,
+  events: AsyncIterable<StreamPart>,
+  signal: AbortSignal,
   opts: FromKuralleRuntimeOptions,
 ): AsyncGenerator<ReasoningPart> {
-  const runOpts = await buildKuralleRunOptions(runtime, turn, opts);
-  const handle = runtime.run(runOpts);
-
-  let acc = "";
-  let aborted = false;
+  let text = "";
   let unansweredError: Error | undefined;
-  try {
-    for await (const event of handle.events) {
-      if (turn.signal.aborted) {
-        aborted = true;
+  for await (const { type, payload } of events) {
+    if (signal.aborted) return;
+    switch (type) {
+      case "text-delta":
+        text += payload.delta;
+        if (payload.delta.trim()) unansweredError = undefined;
+        yield { type: "text-delta", text: payload.delta };
         break;
+      case "tool-call":
+        yield {
+          type: "tool-call",
+          toolId: payload.toolCallId ?? "",
+          toolName: payload.toolName,
+          args: (payload.args ?? {}) as Record<string, unknown>,
+        };
+        break;
+      case "tool-result":
+        if (payload.preliminary) break;
+        yield {
+          type: "tool-result",
+          toolId: payload.toolCallId ?? "",
+          toolName: payload.toolName,
+          result: typeof payload.result === "string" ? payload.result : (JSON.stringify(payload.result) ?? ""),
+        };
+        break;
+      case "error":
+        unansweredError = new Error(payload.error);
+        break;
+      case "paused":
+        yield {
+          type: "suspended",
+          runId: opts.sessionId,
+          prompt: approvalMessage(payload.interrupt, opts.approvalMessage),
+          payload,
+        };
+        return;
+      case "safety-blocked":
+        yield { type: "blocked", userFacingMessage: payload.userFacingMessage, payload };
+        return;
+      case "knowledge-search":
+        yield { type: "stage-timing", stage: "retrieval", durationMs: payload.latencyMs };
+        yield { type: "control", name: type, payload };
+        break;
+      case "done": {
+        const failure = (await turnFailure(handle)) ?? unansweredError;
+        if (signal.aborted) return;
+        yield failure
+          ? toErrorPart(failure)
+          : { type: "finish", reason: "stop", text, ...(payload.usage ? { usage: toUsage(payload.usage) } : {}) };
+        return;
       }
-      const part = flattenPart(event);
-      switch (part.type) {
-        case "text-delta": {
-          const t = String(part["delta"] ?? "");
-          acc += t;
-          if (t.trim()) unansweredError = undefined;
-          yield { type: "text-delta", text: t };
-          if (turn.signal.aborted) {
-            aborted = true;
-          }
-          break;
-        }
-        case "tool-call":
-          yield {
-            type: "tool-call",
-            toolId: String(part["toolCallId"] ?? ""),
-            toolName: String(part["toolName"] ?? ""),
-            args: toRecord(part["args"]),
-          };
-          break;
-        case "tool-result":
-          if (part["preliminary"] === true) break;
-          yield {
-            type: "tool-result",
-            toolId: String(part["toolCallId"] ?? ""),
-            toolName: String(part["toolName"] ?? ""),
-            result: stringifyResult(part["result"]),
-          };
-          break;
-        case "error":
-          unansweredError = new Error(String(part["error"] ?? "Kuralle error"));
-          break;
-        case "paused":
-          yield {
-            type: "suspended",
-            runId: opts.sessionId,
-            prompt: optionalString(part["waitingFor"]),
-            payload: part,
-          };
-          return;
-        case "interactive":
-          yield {
-            type: "suspended",
-            runId: opts.sessionId,
-            prompt: optionalString(part["prompt"]),
-            payload: part,
-          };
-          return;
-        case "safety-blocked":
-          yield {
-            type: "blocked",
-            userFacingMessage: String(part["userFacingMessage"] ?? "This request cannot be completed."),
-            payload: part,
-          };
-          return;
-        case "client-message":
-          yield { type: "client-message", payload: part["payload"] };
-          break;
-        case "knowledge-search":
-          if (typeof part["latencyMs"] === "number") {
-            yield { type: "stage-timing", stage: "retrieval", durationMs: part["latencyMs"] };
-          }
-          yield { type: "control", name: part.type, payload: part };
-          break;
-        case "done": {
-          const failure = (await turnFailure(handle)) ?? unansweredError;
-          if (turn.signal.aborted) {
-            aborted = true;
-            break;
-          }
-          yield failure ? toErrorPart(failure) : { type: "finish", reason: "stop", text: acc };
-          return;
-        }
-        default:
-          yield { type: "control", name: part.type, payload: part };
-          break;
-      }
-      if (aborted) break;
-    }
-  } finally {
-    await turnFailure(handle);
-    if (aborted && acc.length > 0) {
-      await reconcileSpokenPrefix(runtime, opts.sessionId, acc);
+      default:
+        yield { type: "control", name: type, payload };
     }
   }
-
-  if (aborted) return;
-
+  if (signal.aborted) return;
   yield toErrorPart((await turnFailure(handle)) ?? unansweredError ?? new Error("Kuralle stream ended without a done part"));
 }
 
-async function turnFailure(handle: KuralleTurnHandle): Promise<Error | undefined> {
-  try {
-    await awaitKuralleTurn(handle);
-    return undefined;
-  } catch (err) {
-    return err instanceof Error ? err : new Error(String(err));
-  }
-}
+function follow(
+  handle: TurnHandle,
+  onToolFinished: (call: FinishedToolCall) => void,
+): { readonly events: AsyncIterable<StreamPart>; readonly finished: Promise<unknown> } {
+  const unread: StreamPart[] = [];
+  const toolInputs = new Map<string, unknown>();
+  let ended = false;
+  let failure: unknown;
+  let wake = (): void => undefined;
 
-function flattenPart(part: KuralleStreamPart): KuralleStreamPart & Readonly<Record<string, unknown>> {
-  if (part.type === "client-message" || !isPlainObject(part.payload)) return { ...part };
-  const { payload, ...envelope } = part;
-  return { ...envelope, ...payload, type: part.type };
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-export async function reconcileSpokenPrefix(
-  runtime: KuralleRuntimeLike,
-  sessionId: string,
-  spokenPrefix: string,
-): Promise<void> {
-  const store = runtime.getSessionStore?.();
-  if (!store) return;
-
-  const session = await store.get(sessionId);
-  if (!session) return;
-
-  let changed = false;
-  const topLevel = rewriteLastAssistant(session.messages, spokenPrefix);
-  if (topLevel !== session.messages) {
-    session.messages = topLevel;
-    changed = true;
-  }
-
-  const runs = session[DURABLE_RUNS_KEY];
-  if (runs && typeof runs === "object" && !Array.isArray(runs)) {
-    for (const persisted of Object.values(runs as Record<string, unknown>)) {
-      if (!persisted || typeof persisted !== "object") continue;
-      const runState = (persisted as { runState?: { messages?: KuralleMessageLike[] } }).runState;
-      if (!runState?.messages) continue;
-      const rewritten = rewriteLastAssistant(runState.messages, spokenPrefix);
-      if (rewritten !== runState.messages) {
-        runState.messages = rewritten;
-        changed = true;
-      }
+  const noteTool = ({ type, payload }: StreamPart): void => {
+    if (type === "tool-call" && payload.toolCallId && !payload.imperative) {
+      toolInputs.set(payload.toolCallId, payload.args);
     }
+    if (type === "tool-result" && payload.toolCallId && !payload.preliminary && toolInputs.has(payload.toolCallId)) {
+      const { toolCallId, toolName, result } = payload;
+      onToolFinished({ toolCallId, toolName, input: toolInputs.get(toolCallId), result });
+    }
+  };
+
+  const readAll = async (): Promise<void> => {
+    try {
+      for await (const part of handle.events) {
+        noteTool(part);
+        unread.push(part);
+        wake();
+      }
+    } catch (err) {
+      failure = err;
+    }
+    ended = true;
+    wake();
+  };
+
+  async function* events(): AsyncGenerator<StreamPart> {
+    for (;;) {
+      for (let part = unread.shift(); part; part = unread.shift()) yield part;
+      if (ended) break;
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    }
+    if (failure) throw failure;
   }
 
-  if (changed) await store.save(session);
+  return { events: events(), finished: readAll().then(() => turnFailure(handle)) };
 }
 
-export function rewriteLastAssistant(
-  messages: ReadonlyArray<KuralleMessageLike>,
-  spokenPrefix: string,
-): KuralleMessageLike[] {
-  if (messages.length === 0) return [...messages];
-  const last = messages[messages.length - 1];
-  if (!last || last.role !== "assistant") return [...messages];
-  const full = assistantText(last);
-  if (spokenPrefix.length >= full.length) return [...messages];
-  return [...messages.slice(0, -1), { role: "assistant", content: spokenPrefix }];
+function approvalMessage(interrupt: HitlInterrupt, message: FromKuralleRuntimeOptions["approvalMessage"]): string {
+  return typeof message === "function" ? message(interrupt) : (message ?? DEFAULT_APPROVAL_MESSAGE);
 }
 
-function assistantText(message: KuralleMessageLike): string {
-  if (typeof message.content === "string") return message.content;
-  if (Array.isArray(message.content)) {
-    return message.content
-      .map((part) => {
-        if (typeof part === "string") return part;
-        if (part && typeof part === "object" && "text" in part) return String(part.text);
-        return "";
-      })
-      .join("");
-  }
-  return String(message.content ?? "");
+function toUsage({
+  inputTokens,
+  outputTokens,
+  cacheReadTokens,
+}: NonNullable<Extract<StreamPart, { type: "done" }>["payload"]["usage"]>): ReasonerUsage {
+  return { inputTokens, outputTokens, cachedInputTokens: cacheReadTokens };
 }
 
-function toErrorPart(error: unknown): ReasoningPart {
-  const cause = error instanceof Error ? error : new Error(String(error));
+function aborted(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+}
+
+function turnFailure(handle: TurnHandle): Promise<Error | undefined> {
+  return handle.then(
+    () => undefined,
+    (err: unknown) => (err instanceof Error ? err : new Error(String(err))),
+  );
+}
+
+function toErrorPart(cause: Error): ReasoningPart {
   return { type: "error", cause, recoverable: isRecoverable(categorizeLlmError(cause)) };
-}
-
-function stringifyResult(r: unknown): string {
-  return typeof r === "string" ? r : JSON.stringify(r);
-}
-
-function toRecord(value: unknown): Record<string, unknown> {
-  return isPlainObject(value) ? value : {};
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
