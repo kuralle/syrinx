@@ -1675,6 +1675,26 @@ describe("VoiceAgentSession", () => {
     });
   });
 
+  it("remembers what both sides said once the client opens the next turn", async () => {
+    const session = await startSession();
+    const errors: unknown[] = [];
+    session.on("error", (error) => errors.push(error));
+    const reply = (kind: "llm.delta" | "llm.done", text: string) => pushPacket(session.bus, kind, "turn-1", { text });
+
+    pushPacket(session.bus, "stt.result", "turn-1", { text: "My name is John Tan.", confidence: 1 });
+    completeTurn(session, "turn-1", "My name is John Tan.");
+    reply("llm.delta", "Thanks, John. ");
+    await sleep(5);
+    pushPacket(session.bus, "turn.change", "turn-2", { previousContextId: "turn-1", reason: "websocket_audio_turn" });
+    await sleep(5);
+    reply("llm.delta", "How can I help?");
+    reply("llm.done", "Thanks, John. How can I help?");
+    await sleep(5);
+
+    expect(textsOf(session.committedTranscript())).toEqual(["My name is John Tan.", "Thanks, John. How can I help?"]);
+    expect(errors).toEqual([]);
+  });
+
   it.each([
     ["an agent without a voice", false],
     ["a call switched to text", true],

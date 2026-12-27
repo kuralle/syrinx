@@ -56,6 +56,11 @@ longer dependencies.
 
 ### Fixed
 
+- **`core`:** the agent forgot what the caller had said in earlier turns, and sometimes its own replies too.
+  This happened when the client or phone host opened the next turn, which all of ours do. Versions 5.0.0 to
+  6.1.0 are affected. The same fault logged `transcript emission without ledger entry`.
+- **`aisdk`:** inside a session, `max_history_turns` now limits what the model is sent. A conversation loaded
+  from `sessionStore` now stays in the history after the first turn, and is no longer overwritten in the store.
 - **`core`:** when the caller carries on after their turn was ended, a reply they have not heard yet no longer
   starts over them. The session holds it back, cancels it once the caller says real words, and plays it if it
   was only a noise. The next answer covers everything they said.

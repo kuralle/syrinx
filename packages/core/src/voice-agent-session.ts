@@ -910,7 +910,6 @@ export class VoiceAgentSession {
       if (pkt.previousContextId) {
         this.watchdogs.clearSttForceFinalizeIfContext(pkt.previousContextId);
         this.sttPartialWordTimings.delete(pkt.previousContextId);
-        this.segmentation.resetContext(pkt.previousContextId);
         this.carryTurnTimingAcrossContextChange(pkt.previousContextId, pkt.contextId);
       }
       this.flushPendingTurnLatency(pkt.contextId);

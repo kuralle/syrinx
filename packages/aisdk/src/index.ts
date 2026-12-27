@@ -25,6 +25,7 @@ import {
   type RetryConfig,
   InMemoryIuLedger,
   type IuLedger,
+  type TranscriptMessage,
   type TranscriptViews,
   type SttInterimPacket,
   type SttResultPacket,
@@ -516,7 +517,7 @@ export class ReasoningBridge implements VoicePlugin {
           const resuming = pending !== null;
           const tagged = tagging?.enabled === true && !resuming;
           let filter = tagged ? new TurnCompletionStreamFilter() : null;
-          const history = this.reasonerMessages(contextId, userText, absorbedContextIds);
+          const history = this.reasonerMessages(contextId, absorbedContextIds);
           const messages =
             tagged && tagging.injectPromptMixin !== false
               ? [{ role: "system" as const, content: TURN_COMPLETION_PROMPT_MIXIN }, ...history]
@@ -848,44 +849,35 @@ export class ReasoningBridge implements VoicePlugin {
     }
   }
 
-  private reasonerMessages(
-    contextId: string,
-    userText: string,
-    absorbedContextIds: readonly string[],
-  ): readonly ReasonerMessage[] {
+  private reasonerMessages(contextId: string, absorbedContextIds: readonly string[]): readonly ReasonerMessage[] {
     if (this.sessionOwnsSegmentation && this.transcriptViews) {
-      const system = this.history.filter((message) => message.role === "system");
-      const priorFromLedger = this.transcriptViews
-        .committedTranscript()
-        .filter((message) => ![contextId, ...absorbedContextIds].some((id) => message.iuId.startsWith(`${id}:`)))
-        .map((message) => ({
-          role: message.role,
-          content: message.text,
-        }));
-      if (priorFromLedger.length > 0) {
-        return [...system, ...priorFromLedger];
-      }
-      const durable = this.history.filter(
-        (message) => !this.transientContextMessages.has(message as { role: "system"; content: string }),
+      const current = [contextId, ...absorbedContextIds];
+      return this.withStoredHistory(
+        this.history,
+        this.transcriptViews
+          .committedTranscript()
+          .filter((message) => !current.some((id) => message.iuId.startsWith(`${id}:`))),
       );
-      return [
-        ...system,
-        ...durable.filter((message) => !(message.role === "user" && message.content === userText)),
-      ];
     }
     return this.history;
   }
 
   private persistedMessages(): readonly ReasonerMessage[] {
-    if (this.sessionOwnsSegmentation && this.transcriptViews) {
-      return this.transcriptViews.committedTranscript().map((message) => ({
-        role: message.role,
-        content: message.text,
-      }));
-    }
-    return this.history.filter(
+    const stored = this.history.filter(
       (message) => !this.transientContextMessages.has(message as { role: "system"; content: string }),
     );
+    if (!this.sessionOwnsSegmentation || !this.transcriptViews) return stored;
+    return this.withStoredHistory(stored, this.transcriptViews.committedTranscript());
+  }
+
+  private withStoredHistory(
+    stored: readonly ReasonerMessage[],
+    transcript: readonly TranscriptMessage[],
+  ): readonly ReasonerMessage[] {
+    const spoken = transcript.map((message) => ({ role: message.role, content: message.text }));
+    const system = stored.filter((message) => message.role === "system");
+    const conversation = [...stored.filter((message) => message.role !== "system"), ...spoken];
+    return [...system, ...conversation.slice(-this.maxHistoryTurns * 2)];
   }
 
   private persistHistory(): void {
