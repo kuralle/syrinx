@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { PipelineBusImpl, VoiceAgentSession } from "@kuralle-syrinx/core";
 import { pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
-import { PipecatEOSPlugin, type SmartTurnPredictor } from "./index.js";
+import { LocalSmartTurnV3Predictor, PipecatEOSPlugin, type SmartTurnPredictor } from "./index.js";
 
 const TURN = "turn-1";
 const FRAME_10_MS = pcm16SamplesToBytes(new Int16Array(160));
@@ -32,10 +32,12 @@ async function openEos(predictions: number[], config: Record<string, unknown>) {
     interims,
     finalized: () => finalizeRequests.map((packet) => packet.contextId),
     speechStarted: () => pushPacket(bus, "vad.speech_started", TURN, { confidence: 0.9 }),
+    speechContinued: () => pushPacket(bus, "vad.speech_activity", TURN, { isAsync: true }),
     speechEnded: () => pushPacket(bus, "vad.speech_ended", TURN),
     audio: (audio: Uint8Array = FRAME_10_MS) => pushPacket(bus, "vad.audio", TURN, { audio }),
     interim: (text: string) => pushPacket(bus, "stt.interim", TURN, { text }),
     final: (text: string) => pushPacket(bus, "stt.result", TURN, { text, confidence: 0.95, language: "en-US" }),
+    flush: (status: "pending" | "settled") => pushPacket(bus, "stt.finalize_status", TURN, { status }),
     ttsAudio: (audio: Uint8Array) => pushPacket(bus, "tts.audio", TURN, { audio, sampleRateHz: 16000 }),
     ttsEnd: () => pushPacket(bus, "tts.end", TURN),
     close: async () => {
@@ -147,27 +149,28 @@ describe("PipecatEOSPlugin", () => {
       predictions: [0.1, 0.9],
       config: { finalize_delay_ms: 5, max_delay_ms: 100 },
       continuation: "whether the petition is approved.",
+      flushes: 1,
     },
     {
       name: "defers semantic mid-thought pauses even when smart turn approves the boundary",
       predictions: [0.9, 0.9],
       config: { finalize_delay_ms: 5, semantic_defer_fallback_ms: 100, incomplete_fallback_ms: 100 },
       continuation: "whether the petition is approved",
+      flushes: 2,
     },
-  ])("$name", async ({ predictions, config, continuation }) => {
+  ])("$name", async ({ predictions, config, continuation, flushes }) => {
     const t = await openEos(predictions, config);
     t.final("I need to know");
     t.speechEnded();
     await pause(20);
     expect(t.completions).toEqual([]);
-    expect(t.finalized()).toEqual([]);
 
     t.speechStarted();
     t.final(continuation);
     t.speechEnded();
     await pause(20);
     expect(t.completions).toEqual(completed(`I need to know ${continuation}`));
-    expect(t.finalized()).toEqual([TURN]);
+    expect(t.finalized()).toHaveLength(flushes);
     await t.close();
   });
 
@@ -181,7 +184,7 @@ describe("PipecatEOSPlugin", () => {
         semantic_shortcut_delay_ms: 5,
       },
       text: "finished despite low confidence",
-      waitMs: 30,
+      waitMs: 80,
     },
     {
       name: "shortcuts complete utterances when smart turn is uncertain",
@@ -250,7 +253,7 @@ describe("PipecatEOSPlugin", () => {
       config: { finalize_delay_ms: 5, semantic_shortcut_delay_ms: 5, incomplete_fallback_ms: 80, max_delay_ms: 0 },
       text: "I was wondering if I can still add biology",
       heldMs: 30,
-      releasedMs: 70,
+      releasedMs: 130,
     },
     {
       name: "finalizes immediately when semantic defer expires still incomplete",
@@ -356,6 +359,23 @@ describe("PipecatEOSPlugin — absolute turn duration cap", () => {
     await t.close();
   });
 
+  it("lets the caller's last words arrive before ending a turn that ran too long", async () => {
+    const t = await openEos([], { ...CAP_ONLY, max_delay_ms: 500, max_turn_duration_ms: 40 });
+    t.speechStarted();
+    t.final("So I went into the account page.");
+    await pause(50);
+    expect(t.finalized()).toEqual([TURN]);
+    t.flush("pending");
+    t.speechContinued();
+    await pause(70);
+    expect(t.completions).toEqual([]);
+    t.final("And tried to change it, but");
+    t.flush("settled");
+    await pause(5);
+    expect(t.completions).toEqual(completed("So I went into the account page. And tried to change it, but"));
+    await t.close();
+  });
+
   it("does not force-finalize when max_turn_duration_ms is disabled", async () => {
     const t = await openEos([0.9], { ...CAP_ONLY, max_turn_duration_ms: 0 });
     t.speechStarted();
@@ -368,6 +388,206 @@ describe("PipecatEOSPlugin — absolute turn duration cap", () => {
     expect(t.completions).toEqual([]);
     await t.close();
   });
+
+  it("gives the caller the whole cap, however long the line was open before they spoke", async () => {
+    const t = await openEos([0.9], { ...CAP_ONLY, max_turn_duration_ms: 80 });
+    t.audio();
+    await pause(60);
+    t.speechStarted();
+    t.final("I would like to move my appointment.");
+    await pause(40);
+    expect(t.completions).toEqual([]);
+    await pause(120);
+    expect(t.completions).toEqual(completed("I would like to move my appointment."));
+    await t.close();
+  });
+});
+
+it("answers an unfinished-looking transcript that arrives after the model said the turn was over", async () => {
+  const t = await openEos([0.9], { semantic_defer_fallback_ms: 20 });
+  t.speechStarted();
+  t.speechEnded();
+  await pause(5);
+  t.final("I'd like to book a table for");
+  await pause(60);
+  expect(t.completions).toEqual(completed("I'd like to book a table for"));
+  await t.close();
+});
+
+describe("PipecatEOSPlugin — last words still in the STT flush", () => {
+  const HEARD = "Find a good therapist who specializes in care.";
+
+  async function pauseWithSlowFlush(config: Record<string, unknown> = {}) {
+    const t = await openEos([0.9], { finalize_delay_ms: 5, ...config });
+    t.speechStarted();
+    t.final(HEARD);
+    t.speechEnded();
+    await pause(2);
+    t.flush("pending");
+    await pause(30);
+    return t;
+  }
+
+  it("holds the turn until the flush delivers them", async () => {
+    const t = await pauseWithSlowFlush();
+    expect(t.completions).toEqual([]);
+    t.final("And anxiety management.");
+    t.flush("settled");
+    await pause(5);
+    expect(t.completions).toEqual(completed(`${HEARD} And anxiety management.`));
+    await t.close();
+  });
+
+  it("keeps listening when they show the caller stopped mid-sentence", async () => {
+    const t = await openEos([0.9, 0.9], { finalize_delay_ms: 5 });
+    t.speechStarted();
+    t.final("I'm calling about my order.");
+    t.speechEnded();
+    await pause(2);
+    t.flush("pending");
+    t.final("I placed it last Tuesday, and");
+    t.flush("settled");
+    await pause(30);
+    expect(t.completions).toEqual([]);
+
+    t.speechStarted();
+    t.final("everything looked fine.");
+    t.speechEnded();
+    await pause(30);
+    expect(t.completions).toEqual(
+      completed("I'm calling about my order. I placed it last Tuesday, and everything looked fine."),
+    );
+    await t.close();
+  });
+
+  it("asks for them when the latest update stops mid-phrase, instead of sitting out the fallback", async () => {
+    const t = await openEos([0.9], { finalize_delay_ms: 5 });
+    t.speechStarted();
+    t.interim("Can you redirect the");
+    t.speechEnded();
+    await pause(5);
+    expect(t.finalized()).toEqual([TURN]);
+    t.flush("pending");
+    t.final("Can you redirect the package?");
+    t.flush("settled");
+    await pause(30);
+    expect(t.completions).toEqual(completed("Can you redirect the package?"));
+    await t.close();
+  });
+
+  it("answers a question they complete, even though the model heard an unfinished sentence", async () => {
+    const t = await openEos([0.1], { semantic_shortcut_delay_ms: 5, incomplete_fallback_ms: 1000 });
+    t.speechStarted();
+    t.interim("Can you still redirect it to the new");
+    t.speechEnded();
+    await pause(5);
+    expect(t.finalized()).toEqual([TURN]);
+    t.flush("pending");
+    t.final("Can you still redirect it to the new address?");
+    t.flush("settled");
+    await pause(40);
+    expect(t.completions).toEqual(completed("Can you still redirect it to the new address?"));
+    await t.close();
+  });
+
+  it("leaves room after a statement when the model heard an unfinished sentence", async () => {
+    const t = await openEos([0.1], { semantic_shortcut_delay_ms: 5, incomplete_fallback_ms: 150 });
+    t.speechStarted();
+    t.interim("My account number is four seven");
+    t.speechEnded();
+    await pause(5);
+    t.flush("pending");
+    t.final("My account number is four seven one.");
+    t.flush("settled");
+    await pause(60);
+    expect(t.completions).toEqual([]);
+    await pause(200);
+    expect(t.completions).toEqual(completed("My account number is four seven one."));
+    await t.close();
+  });
+
+  it("ends the turn as soon as the flush turns out to hold nothing", async () => {
+    const t = await pauseWithSlowFlush();
+    t.flush("settled");
+    await pause(5);
+    expect(t.completions).toEqual(completed(HEARD));
+    await t.close();
+  });
+
+  it("stops waiting after max_delay_ms when the flush is never answered", async () => {
+    const t = await pauseWithSlowFlush({ max_delay_ms: 60 });
+    expect(t.completions).toEqual([]);
+    await pause(60);
+    expect(t.completions).toEqual(completed(HEARD));
+    await t.close();
+  });
+
+  it("keeps the turn open when the caller resumes before the flush is answered", async () => {
+    const t = await pauseWithSlowFlush();
+    t.speechStarted();
+    t.flush("settled");
+    await pause(20);
+    expect(t.completions).toEqual([]);
+    await t.close();
+  });
+});
+
+describe("PipecatEOSPlugin — early analysis", () => {
+  const EARLY = { early_analysis_ms: 20, finalize_delay_ms: 5000, max_delay_ms: 0, stt_quiet_fallback_ms: 0 };
+
+  async function hearSilence(t: Awaited<ReturnType<typeof openEos>>) {
+    await pause(5);
+    t.audio();
+    t.audio();
+    await pause(5);
+  }
+
+  it("fetches the transcript during the pause, and still waits for speech to end", async () => {
+    const t = await openEos([0.9, 0.9], EARLY);
+    t.speechStarted();
+    await hearSilence(t);
+    expect(t.finalized()).toEqual([TURN]);
+    t.final("Move my appointment.");
+    await pause(5);
+    expect(t.completions).toEqual([]);
+    t.speechEnded();
+    await pause(5);
+    expect(t.completions).toEqual(completed("Move my appointment."));
+    expect(t.finalized()).toEqual([TURN]);
+    await t.close();
+  });
+
+  it("keeps listening when the caller resumes after the early transcript", async () => {
+    const t = await openEos([0.9, 0.9, 0.9], EARLY);
+    t.speechStarted();
+    await hearSilence(t);
+    t.final("Move my appointment.");
+    t.speechContinued();
+    await hearSilence(t);
+    t.final("To Friday.");
+    t.speechEnded();
+    await pause(5);
+    expect(t.completions).toEqual(completed("Move my appointment. To Friday."));
+    await t.close();
+  });
+
+  it("leaves the transcript alone when the model hears an unfinished turn", async () => {
+    const t = await openEos([0.1], EARLY);
+    t.speechStarted();
+    await hearSilence(t);
+    expect(t.finalized()).toEqual([]);
+    await t.close();
+  });
+});
+
+it("judges a quiet caller the same as a loud one", async () => {
+  const predictor = new LocalSmartTurnV3Predictor();
+  await predictor.initialize({});
+  const loud = Float32Array.from({ length: 48_000 }, (_, i) => Math.sin(i / 11) * Math.sin(i / 1900) * 0.5);
+  const heard = await predictor.predict(loud);
+  const whispered = await predictor.predict(loud.map((sample) => sample / 10));
+  await predictor.close();
+  expect(whispered).toBeCloseTo(heard, 1);
 });
 
 it("gives a speculative reasoner the early end of turn it needs", async () => {

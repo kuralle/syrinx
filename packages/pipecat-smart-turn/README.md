@@ -32,10 +32,11 @@ Add `stt`, `bridge` and `tts` plugins to complete the agent. Set `emit_eos_on_fi
 | Key | Default | Meaning |
 |---|---|---|
 | `probability_threshold` | `0.5` | Confidence needed to end the turn |
-| `finalize_delay_ms` | `250` | Wait after a complete sentence |
+| `finalize_delay_ms` | `250` | Wait after a complete sentence. If STT reports a flush in progress, the turn also waits for its last words, up to `max_delay_ms`. If they leave the sentence unfinished, the turn stays open |
 | `incomplete_fallback_ms` | `2000` | Wait after an incomplete sentence |
 | `max_delay_ms` | `2000` | Longest wait |
-| `max_turn_duration_ms` | `15000` | Longest turn |
+| `max_turn_duration_ms` | `60000` | Longest turn, counted from the caller's first speech. It still ends if background noise never lets the line go quiet |
+| `early_analysis_ms` | `0` (off) | Quiet time before asking the model early. On a yes, STT is flushed during the pause, so the turn can end as soon as VAD confirms it. Try `96`. Adds STT flushes, and answers callers who pause while explaining too soon more often |
 | `semantic_endpointing_enabled` | `true` | Also check whether the words form a finished thought |
 
 ## Use as an interaction policy

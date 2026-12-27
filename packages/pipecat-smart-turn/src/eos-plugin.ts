@@ -1,4 +1,5 @@
 import {
+  endsWithQuestion,
   fuseEndpointDecision,
   latestTranscript,
   scoreSemanticCompleteness,
@@ -12,12 +13,14 @@ import {
   type InterimEndOfSpeechPacket,
   type PipelineBus,
   type PluginConfig,
+  type SttFinalizeStatusPacket,
   type SttInterimPacket,
   type SttResultPacket,
   type TextToSpeechAudioPacket,
   type TextToSpeechEndPacket,
   type TextToSpeechPlayoutProgressPacket,
   type VadAudioPacket,
+  type VadSpeechActivityPacket,
   type VadSpeechEndedPacket,
   type VadSpeechStartedPacket,
   type VoicePlugin,
@@ -30,6 +33,7 @@ export type { SmartTurnPredictor } from "./smart-turn-types.js";
 const SAMPLE_RATE = 16000;
 const MAX_AUDIO_SAMPLES = SAMPLE_RATE * 8;
 const LOCK_RELEASE_GRACE_MS = 500;
+const FLUSH_REPORT_GRACE_MS = 50;
 
 interface TurnState {
   readonly contextId: string;
@@ -49,6 +53,18 @@ interface TurnState {
   maxTimer: ReturnType<typeof setTimeout> | null;
   deferTimer: ReturnType<typeof setTimeout> | null;
   absoluteTimer: ReturnType<typeof setTimeout> | null;
+  quietMs: number;
+  earlyFlush: EarlyFlush | null;
+  flush: "none" | "requested" | "pending" | "settled";
+  heldCommit: CommitRule | null;
+  waitingOut: boolean;
+  capped: boolean;
+}
+
+type CommitRule = "if_finished" | "regardless";
+
+interface EarlyFlush {
+  status: "asking" | "declined" | "requested" | "answered";
 }
 
 export class PipecatEOSPlugin implements VoicePlugin {
@@ -64,7 +80,8 @@ export class PipecatEOSPlugin implements VoicePlugin {
   private semanticShortcutDelayMs = 50;
   private semanticDeferFallbackMs = 4000;
   private minSpeechMs = 0;
-  private maxTurnDurationMs = 15000;
+  private earlyAnalysisMs = 0;
+  private maxTurnDurationMs = 60000;
   private semanticEndpointingEnabled = true;
   private probabilityThreshold = 0.5;
   private readonly lockedContextIds = new Set<string>();
@@ -85,7 +102,8 @@ export class PipecatEOSPlugin implements VoicePlugin {
     this.semanticShortcutDelayMs = readNonNegativeNumber(config["semantic_shortcut_delay_ms"], 50);
     this.semanticDeferFallbackMs = readNonNegativeNumber(config["semantic_defer_fallback_ms"], 4000);
     this.minSpeechMs = readNonNegativeNumber(config["min_speech_ms"], 0);
-    this.maxTurnDurationMs = readNonNegativeNumber(config["max_turn_duration_ms"], 15000);
+    this.earlyAnalysisMs = readNonNegativeNumber(config["early_analysis_ms"], 0);
+    this.maxTurnDurationMs = readNonNegativeNumber(config["max_turn_duration_ms"], 60000);
     this.semanticEndpointingEnabled = readBooleanConfig(config["semantic_endpointing_enabled"], true);
     this.probabilityThreshold = readProbability(config["probability_threshold"], 0.5);
     await this.predictor.initialize(config);
@@ -94,11 +112,18 @@ export class PipecatEOSPlugin implements VoicePlugin {
       bus.on("vad.audio", (pkt) => {
         this.handleAudio(pkt as VadAudioPacket);
       }),
+      bus.on("vad.speech_activity", (pkt) => {
+        const state = this.turns.get((pkt as VadSpeechActivityPacket).contextId);
+        if (state) this.noteVoice(state);
+      }),
       bus.on("stt.interim", (pkt) => {
         this.handleInterim(pkt as SttInterimPacket);
       }),
       bus.on("stt.result", (pkt) => {
         this.handleFinal(pkt as SttResultPacket);
+      }),
+      bus.on("stt.finalize_status", (pkt) => {
+        this.handleFinalizeStatus(pkt as SttFinalizeStatusPacket);
       }),
       bus.on("vad.speech_started", (pkt) => {
         this.handleSpeechStarted(pkt as VadSpeechStartedPacket);
@@ -152,18 +177,44 @@ export class PipecatEOSPlugin implements VoicePlugin {
     for (const sample of samples) {
       state.audio.push(sample / 32768);
     }
+    const frameMs = (samples.length / SAMPLE_RATE) * 1000;
     if (state.speechActive) {
-      state.speechMs += (samples.length / SAMPLE_RATE) * 1000;
+      state.speechMs += frameMs;
+      state.quietMs += frameMs;
     }
     if (state.audio.length > MAX_AUDIO_SAMPLES) {
       state.audio.splice(0, state.audio.length - MAX_AUDIO_SAMPLES);
     }
+    if (this.earlyAnalysisMs > 0 && !state.earlyFlush && state.speechActive && state.quietMs >= this.earlyAnalysisMs) {
+      void this.flushEarly(state);
+    }
+  }
+
+  private noteVoice(state: TurnState): void {
+    if (state.capped) return;
+    state.quietMs = 0;
+    state.earlyFlush = null;
+    state.flush = "none";
+  }
+
+  private async flushEarly(state: TurnState): Promise<void> {
+    const flush: EarlyFlush = { status: "asking" };
+    state.earlyFlush = flush;
+    const probability = await this.predictor.predict(Float32Array.from(state.audio));
+    if (state.finalized || state.earlyFlush !== flush) return;
+    if (probability <= this.probabilityThreshold) {
+      flush.status = "declined";
+      return;
+    }
+    flush.status = "requested";
+    this.requestFlush(state);
   }
 
   private handleInterim(pkt: SttInterimPacket): void {
     if (this.lockedContextIds.has(pkt.contextId)) return;
     if (!pkt.text.trim()) return;
     const state = this.stateFor(pkt.contextId);
+    this.scheduleAbsoluteCap(state);
     state.latestInterim = pkt.text.trim();
     if (state.sttQuietTimer) this.armSttQuietFallback(state);
     this.bus?.push(Route.Main, {
@@ -178,30 +229,29 @@ export class PipecatEOSPlugin implements VoicePlugin {
     if (this.lockedContextIds.has(pkt.contextId)) return;
     if (!pkt.text.trim()) return;
     const state = this.stateFor(pkt.contextId);
+    this.scheduleAbsoluteCap(state);
     appendFinalPacket(state, pkt);
     state.latestInterim = "";
+    if (state.flush !== "pending" && state.earlyFlush?.status === "requested") state.earlyFlush.status = "answered";
+    if (state.capped) {
+      if (state.absoluteTimer === null) this.finalize(state);
+      return;
+    }
 
     const transcript = latestTranscript(state.finalSegments, state.latestInterim);
     const semantic = scoreSemanticCompleteness(transcript);
     state.semanticComplete = semantic.complete;
 
-    if (
-      state.boundaryAnalyzed &&
-      state.smartTurnComplete &&
-      state.semanticComplete &&
-      state.speechMs >= this.minSpeechMs
-    ) {
-      this.scheduleFinalize(state, this.finalizeDelayMs);
-      return;
-    }
     if (state.smartTurnComplete && state.semanticComplete && state.speechMs >= this.minSpeechMs) {
       this.scheduleFinalize(state, this.finalizeDelayMs);
       return;
     }
     if (state.boundaryAnalyzed && state.smartTurnComplete && !state.semanticComplete) {
+      this.scheduleSemanticDefer(state);
       return;
     }
     if (state.boundaryAnalyzed && !state.smartTurnComplete && state.semanticComplete) {
+      if (state.waitingOut && endsWithQuestion(transcript)) this.cancelCommitTimer(state);
       this.scheduleSemanticShortcut(state);
       return;
     }
@@ -216,9 +266,33 @@ export class PipecatEOSPlugin implements VoicePlugin {
     this.scheduleMaxFinalize(state);
   }
 
+  private handleFinalizeStatus(pkt: SttFinalizeStatusPacket): void {
+    const state = this.turns.get(pkt.contextId);
+    if (!state) return;
+    if (pkt.status === "pending") {
+      if (state.flush === "requested") state.flush = "pending";
+      return;
+    }
+    if (state.flush === "pending") {
+      state.flush = "settled";
+      if (state.earlyFlush?.status === "requested") state.earlyFlush.status = "answered";
+      if (state.capped) this.finalize(state);
+    }
+    const readyEarly =
+      state.earlyFlush?.status === "answered" &&
+      state.boundaryAnalyzed &&
+      state.smartTurnComplete &&
+      state.semanticComplete &&
+      state.speechMs >= this.minSpeechMs;
+    const rule = state.heldCommit ?? (readyEarly ? "if_finished" : null);
+    if (rule) this.commit(state, rule);
+  }
+
   private handleSpeechStarted(pkt: VadSpeechStartedPacket): void {
     if (this.lockedContextIds.has(pkt.contextId)) return;
     const state = this.stateFor(pkt.contextId);
+    if (state.capped) return;
+    this.scheduleAbsoluteCap(state);
     const startsTurn = !state.boundaryAnalyzed && state.finalPackets.length === 0;
     if (state.sttQuietTimer) {
       clearTimeout(state.sttQuietTimer);
@@ -229,6 +303,7 @@ export class PipecatEOSPlugin implements VoicePlugin {
     state.smartTurnComplete = false;
     state.semanticComplete = false;
     state.speechActive = true;
+    this.noteVoice(state);
     state.latestInterim = "";
     state.analysisSequence += 1;
     clearTurnTimers(state);
@@ -237,6 +312,7 @@ export class PipecatEOSPlugin implements VoicePlugin {
   private async handleSpeechEnded(pkt: VadSpeechEndedPacket): Promise<void> {
     if (this.lockedContextIds.has(pkt.contextId)) return;
     const state = this.stateFor(pkt.contextId);
+    if (state.capped) return;
     if (state.sttQuietTimer) {
       clearTimeout(state.sttQuietTimer);
       state.sttQuietTimer = null;
@@ -273,18 +349,18 @@ export class PipecatEOSPlugin implements VoicePlugin {
     }
 
     if (fusion.deferReason) {
+      this.requestFlush(state);
       this.scheduleSemanticDefer(state);
       return;
     }
 
     if (!fusion.release) {
+      if (fusion.requestFinalize) this.requestFlush(state);
       this.scheduleIncompleteFallback(state);
       return;
     }
 
-    if (fusion.requestFinalize) {
-      this.requestSttFinalize(state.contextId);
-    }
+    if (fusion.requestFinalize) this.requestFlush(state);
     if (state.finalPackets.length > 0) {
       this.scheduleFinalize(state, fusion.finalizeDelayMs);
     }
@@ -312,14 +388,19 @@ export class PipecatEOSPlugin implements VoicePlugin {
       maxTimer: null,
       deferTimer: null,
       absoluteTimer: null,
+      quietMs: 0,
+      earlyFlush: null,
+      flush: "none",
+      heldCommit: null,
+      waitingOut: false,
+      capped: false,
     };
     this.turns.set(contextId, state);
-    this.scheduleAbsoluteCap(state);
     return state;
   }
 
   private scheduleAbsoluteCap(state: TurnState): void {
-    if (state.finalized || state.absoluteTimer || this.maxTurnDurationMs <= 0) return;
+    if (state.finalized || state.capped || state.absoluteTimer || this.maxTurnDurationMs <= 0) return;
     state.absoluteTimer = setTimeout(() => {
       state.absoluteTimer = null;
       this.onAbsoluteCap(state);
@@ -340,65 +421,108 @@ export class PipecatEOSPlugin implements VoicePlugin {
       this.turns.delete(state.contextId);
       return;
     }
-    state.boundaryAnalyzed = true;
-    state.smartTurnComplete = true;
-    state.semanticComplete = true;
-    this.requestSttFinalize(state.contextId);
-    if (state.finalPackets.length > 0) {
-      this.finalize(state);
-    }
-  }
-
-  private scheduleFinalize(state: TurnState, delayMs: number): void {
-    if (state.finalized || state.finalizeTimer) return;
-    state.finalizeTimer = setTimeout(() => {
-      state.finalizeTimer = null;
-      this.finalize(state);
-    }, delayMs);
-  }
-
-  private scheduleIncompleteFallback(state: TurnState): void {
-    if (state.finalized || state.finalizeTimer) return;
-    state.finalizeTimer = setTimeout(() => {
-      state.finalizeTimer = null;
-      state.smartTurnComplete = true;
-      if (state.finalPackets.length > 0) {
+    clearTurnTimers(state);
+    state.analysisSequence += 1;
+    state.capped = true;
+    state.flush = "none";
+    this.requestFlush(state);
+    state.absoluteTimer = setTimeout(() => {
+      state.absoluteTimer = null;
+      if (state.flush !== "pending") {
         this.finalize(state);
         return;
       }
-      this.requestSttFinalize(state.contextId);
+      state.absoluteTimer = setTimeout(() => {
+        state.absoluteTimer = null;
+        this.finalize(state);
+      }, this.maxDelayMs);
+    }, FLUSH_REPORT_GRACE_MS);
+  }
+
+  private scheduleFinalize(state: TurnState, delayMs: number): void {
+    if (state.earlyFlush?.status === "answered") {
+      this.commit(state, "if_finished");
+      return;
+    }
+    if (state.finalized || commitScheduled(state)) return;
+    this.commitAfter(state, delayMs, "if_finished");
+  }
+
+  private commitAfter(state: TurnState, delayMs: number, rule: CommitRule): void {
+    state.finalizeTimer = setTimeout(() => {
+      state.finalizeTimer = null;
+      this.commitOnceFlushed(state, rule);
+    }, delayMs);
+  }
+
+  private commitOnceFlushed(state: TurnState, rule: CommitRule): void {
+    if (state.flush !== "pending") {
+      this.commit(state, rule);
+      return;
+    }
+    this.cancelCommitTimer(state);
+    state.heldCommit = rule;
+    if (this.maxDelayMs <= 0) return;
+    state.finalizeTimer = setTimeout(() => {
+      state.finalizeTimer = null;
+      this.commit(state, rule);
+    }, this.maxDelayMs);
+  }
+
+  private commit(state: TurnState, rule: CommitRule): void {
+    if (rule === "regardless" || this.soundsFinished(state)) {
+      this.finalize(state);
+      return;
+    }
+    this.cancelCommitTimer(state);
+    state.heldCommit = null;
+    state.semanticComplete = false;
+    if (state.smartTurnComplete) this.scheduleSemanticDefer(state);
+    else this.scheduleIncompleteFallback(state);
+  }
+
+  private soundsFinished(state: TurnState): boolean {
+    if (!this.semanticEndpointingEnabled) return true;
+    return scoreSemanticCompleteness(latestTranscript(state.finalSegments, state.latestInterim)).complete;
+  }
+
+  private flushThenCommit(state: TurnState): void {
+    state.smartTurnComplete = true;
+    const alreadyFlushed = state.flush !== "none";
+    this.requestFlush(state);
+    if (state.finalPackets.length === 0) return;
+    if (alreadyFlushed) this.commitOnceFlushed(state, "regardless");
+    else this.commitAfter(state, FLUSH_REPORT_GRACE_MS, "regardless");
+  }
+
+  private scheduleIncompleteFallback(state: TurnState): void {
+    if (state.finalized || commitScheduled(state)) return;
+    state.waitingOut = true;
+    state.finalizeTimer = setTimeout(() => {
+      state.finalizeTimer = null;
+      state.waitingOut = false;
+      this.flushThenCommit(state);
     }, this.incompleteFallbackMs);
   }
 
+  private cancelCommitTimer(state: TurnState): void {
+    if (state.finalizeTimer) clearTimeout(state.finalizeTimer);
+    state.finalizeTimer = null;
+    state.waitingOut = false;
+  }
+
   private scheduleSemanticShortcut(state: TurnState): void {
-    if (state.finalized || state.finalizeTimer) return;
-    state.finalizeTimer = setTimeout(() => {
-      state.finalizeTimer = null;
-      state.smartTurnComplete = true;
-      this.requestSttFinalize(state.contextId);
-      if (state.finalPackets.length > 0) {
-        this.finalize(state);
-      }
-    }, this.semanticShortcutDelayMs);
+    if (state.finalized || commitScheduled(state)) return;
+    this.requestFlush(state);
+    this.commitAfter(state, this.semanticShortcutDelayMs, "if_finished");
   }
 
   private scheduleSemanticDefer(state: TurnState): void {
     if (state.finalized || state.deferTimer) return;
     state.deferTimer = setTimeout(() => {
       state.deferTimer = null;
-      if (state.finalized || state.speechActive) return;
-      const transcript = latestTranscript(state.finalSegments, state.latestInterim);
-      const semantic = scoreSemanticCompleteness(transcript);
-      state.smartTurnComplete = true;
-      this.requestSttFinalize(state.contextId);
-      if (state.finalPackets.length > 0) {
-        if (semantic.complete) {
-          state.semanticComplete = true;
-          this.scheduleFinalize(state, this.finalizeDelayMs);
-        } else {
-          this.finalize(state);
-        }
-      }
+      if (state.finalized || state.speechActive || commitScheduled(state)) return;
+      this.flushThenCommit(state);
     }, this.semanticDeferFallbackMs);
   }
 
@@ -433,7 +557,7 @@ export class PipecatEOSPlugin implements VoicePlugin {
     if (state.finalized || state.maxTimer || this.maxDelayMs <= 0) return;
     state.maxTimer = setTimeout(() => {
       state.maxTimer = null;
-      this.finalize(state);
+      this.commitOnceFlushed(state, "regardless");
     }, this.maxDelayMs);
   }
 
@@ -504,10 +628,12 @@ export class PipecatEOSPlugin implements VoicePlugin {
     this.turns.delete(state.contextId);
   }
 
-  private requestSttFinalize(contextId: string): void {
+  private requestFlush(state: TurnState): void {
+    if (state.flush !== "none") return;
+    state.flush = "requested";
     this.bus?.push(Route.Critical, {
       kind: "stt.finalize",
-      contextId,
+      contextId: state.contextId,
       timestampMs: Date.now(),
     } satisfies FinalizeSttPacket);
   }
@@ -520,12 +646,18 @@ function appendFinalPacket(state: TurnState, packet: SttResultPacket): void {
   state.finalPackets.push(packet);
 }
 
+function commitScheduled(state: TurnState): boolean {
+  return state.finalizeTimer !== null || state.heldCommit !== null;
+}
+
 function clearTurnTimers(state: TurnState): void {
   if (state.finalizeTimer) clearTimeout(state.finalizeTimer);
   if (state.sttQuietTimer) clearTimeout(state.sttQuietTimer);
   if (state.maxTimer) clearTimeout(state.maxTimer);
   if (state.deferTimer) clearTimeout(state.deferTimer);
   state.finalizeTimer = null;
+  state.heldCommit = null;
+  state.waitingOut = false;
   state.sttQuietTimer = null;
   state.maxTimer = null;
   state.deferTimer = null;

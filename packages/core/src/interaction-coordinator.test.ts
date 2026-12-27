@@ -121,6 +121,28 @@ describe("InteractionCoordinator take_turn", () => {
     expect(completions).toEqual([expect.objectContaining({ contextId: "turn-1", text: "already final" })]);
   });
 
+  it("waits for words still in the STT flush, for at most two seconds", async () => {
+    for (const answered of [true, false]) {
+      const { bus, completions, endSpeech, hearFinal } = createCoordinator(TAKE_TURN);
+      hearFinal("specializes in");
+      await vi.advanceTimersByTimeAsync(0);
+      endSpeech();
+      pushPacket(bus, "stt.finalize_status", "turn-1", { status: "pending" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(completions).toEqual([]);
+      if (answered) {
+        hearFinal("anxiety management");
+        pushPacket(bus, "stt.finalize_status", "turn-1", { status: "settled" });
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        await vi.advanceTimersByTimeAsync(1200);
+      }
+      expect(completions.map(({ text }) => text)).toEqual([
+        answered ? "specializes in anxiety management" : "specializes in",
+      ]);
+    }
+  });
+
   it("completes a committed take_turn from the latest interim when no final STT ever arrives", async () => {
     const { bus, finalizeRequests, completions, endSpeech } = createCoordinator(TAKE_TURN);
 

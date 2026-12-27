@@ -153,6 +153,11 @@ export interface FinalizeSttPacket extends VoicePacket {
   readonly kind: "stt.finalize";
 }
 
+export interface SttFinalizeStatusPacket extends VoicePacket {
+  readonly kind: "stt.finalize_status";
+  readonly status: "pending" | "settled";
+}
+
 export interface SttReconfigurePacket extends VoicePacket {
   readonly kind: "stt.reconfigure";
   readonly partial: SttReconfigurePartial;
@@ -556,6 +561,7 @@ export type InputPacket =
   | SttPartialPacket
   | SttResultPacket
   | FinalizeSttPacket
+  | SttFinalizeStatusPacket
   | SttReconfigurePacket
   | SttErrorPacket
   | EndOfSpeechAudioPacket
@@ -631,6 +637,7 @@ export interface PacketKindMap {
   "stt.partial": SttPartialPacket;
   "stt.result": SttResultPacket;
   "stt.finalize": FinalizeSttPacket;
+  "stt.finalize_status": SttFinalizeStatusPacket;
   "stt.reconfigure": SttReconfigurePacket;
   "stt.error": SttErrorPacket;
   "eos.audio": EndOfSpeechAudioPacket;

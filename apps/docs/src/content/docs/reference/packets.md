@@ -75,6 +75,7 @@ export function say(session: VoiceAgentSession, text: string): void {
 | `stt.partial` | `text` |
 | `stt.result` | `text`, `confidence`, `language?`, `provider?`, `isTurnFinal?` |
 | `stt.finalize` | None |
+| `stt.finalize_status` | `status`: `pending` or `settled` |
 | `stt.reconfigure` | `partial` |
 | `stt.error` | `component`, `category`, `cause`, `isRecoverable` |
 

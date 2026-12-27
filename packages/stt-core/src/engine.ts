@@ -9,6 +9,7 @@ import {
   type AudioFormat,
   type SttErrorPacket,
   type SttInterimPacket,
+  type SttFinalizeStatusPacket,
   type SttResultPacket,
 } from "@kuralle-syrinx/core";
 import type { SocketData } from "@kuralle-syrinx/ws";
@@ -262,6 +263,14 @@ class SttEngineImpl implements SttEngine {
         return;
       case "error":
         this.emitError(event.contextId || this.contextId, event.error);
+        return;
+      case "finalize_status":
+        this.deps.sink.push(Route.Main, {
+          kind: "stt.finalize_status",
+          contextId: event.contextId,
+          timestampMs: this.now(),
+          status: event.status,
+        } satisfies SttFinalizeStatusPacket);
         return;
       case "ignore":
         return;

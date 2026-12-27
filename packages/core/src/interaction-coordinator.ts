@@ -1,5 +1,5 @@
 import type { VadAudioPacket } from "./packets.js";
-import type { SttInterimPacket, SttResultPacket, TurnEndOwner, TurnEndReason } from "./packets.js";
+import type { SttFinalizeStatusPacket, SttInterimPacket, SttResultPacket, TurnEndOwner, TurnEndReason } from "./packets.js";
 import { Route } from "./pipeline-bus.js";
 import type { PipelineBus } from "./pipeline-bus.js";
 import { confidenceToWaitMs } from "./confidence-to-wait.js";
@@ -8,6 +8,8 @@ import type { TurnArbiter } from "./turn-arbiter.js";
 import { RuleBasedInteractionPolicy } from "./policies/rule-based.js";
 import { TimerScheduler, type Scheduler } from "./scheduler.js";
 import * as make from "./packet-factories.js";
+
+const FLUSH_WAIT_LIMIT_MS = 2000;
 
 export interface InteractionCaps {
   readonly emitsBackchannel?: boolean;
@@ -19,6 +21,8 @@ interface PendingTakeTurn {
   transcripts: SttResultPacket[];
   latestInterim: string;
   finalizeRequested: boolean;
+  flushPending: boolean;
+  held: boolean;
 }
 
 export class InteractionCoordinator {
@@ -52,6 +56,9 @@ export class InteractionCoordinator {
     this.disposers.push(
       bus.on("stt.result", (pkt) => {
         this.handleSttResult(pkt as SttResultPacket);
+      }),
+      bus.on("stt.finalize_status", (pkt) => {
+        this.handleFinalizeStatus(pkt as SttFinalizeStatusPacket);
       }),
       bus.on("stt.interim", (pkt) => {
         this.handleSttInterim(pkt as SttInterimPacket);
@@ -120,6 +127,8 @@ export class InteractionCoordinator {
       transcripts: [...(this.transcriptsByContext.get(contextId) ?? [])],
       latestInterim: this.interimByContext.get(contextId) ?? "",
       finalizeRequested: false,
+      flushPending: false,
+      held: false,
     };
     pending.confidence = confidence;
     pending.waitMs = waitMs;
@@ -157,35 +166,53 @@ export class InteractionCoordinator {
     this.tryScheduleTurnComplete(pkt.contextId);
   }
 
+  private handleFinalizeStatus(pkt: SttFinalizeStatusPacket): void {
+    const pending = this.pendingTakeTurns.get(pkt.contextId);
+    if (!pending) return;
+    pending.flushPending = pkt.status === "pending";
+    if (pkt.status === "settled" && pending.held) this.completeTurn(pkt.contextId);
+  }
+
   private tryScheduleTurnComplete(contextId: string): void {
     const pending = this.pendingTakeTurns.get(contextId);
-    if (!pending) return;
+    if (!pending || pending.held) return;
 
     const delayMs = pending.waitMs ?? confidenceToWaitMs(pending.confidence);
     const timerKey = takeTurnTimerKey(contextId);
     this.scheduler.cancel(timerKey);
     this.scheduler.schedule(timerKey, delayMs, () => {
-      const live = this.pendingTakeTurns.get(contextId);
-      if (!live) return;
-
-      const finalText = joinTranscript(live.transcripts, live.latestInterim);
-      if (!finalText) return;
-
-      this.pendingTakeTurns.delete(contextId);
-      const transcripts: SttResultPacket[] =
-        live.transcripts.length > 0
-          ? live.transcripts
-          : [{ kind: "stt.result", contextId, timestampMs: Date.now(), text: finalText, confidence: 0 }];
-      const configuredOwner = this.deps.endpointingOwner;
-      const forced = this.deps.wasForceFinalized?.(contextId) === true;
-      const reason: TurnEndReason = forced ? "force_finalized" : "end_of_speech";
-      const endpointing =
-        configuredOwner === undefined ? undefined : { owner: configuredOwner, reason };
-      this.deps.bus.push(
-        Route.Main,
-        make.eosTurnComplete(contextId, Date.now(), finalText, transcripts, endpointing),
-      );
+      if (!pending.flushPending) {
+        this.completeTurn(contextId);
+        return;
+      }
+      pending.held = true;
+      this.scheduler.schedule(timerKey, FLUSH_WAIT_LIMIT_MS, () => this.completeTurn(contextId));
     });
+  }
+
+  private completeTurn(contextId: string): void {
+    const live = this.pendingTakeTurns.get(contextId);
+    if (!live) return;
+    this.scheduler.cancel(takeTurnTimerKey(contextId));
+    live.held = false;
+
+    const finalText = joinTranscript(live.transcripts, live.latestInterim);
+    if (!finalText) return;
+
+    this.pendingTakeTurns.delete(contextId);
+    const transcripts: SttResultPacket[] =
+      live.transcripts.length > 0
+        ? live.transcripts
+        : [{ kind: "stt.result", contextId, timestampMs: Date.now(), text: finalText, confidence: 0 }];
+    const configuredOwner = this.deps.endpointingOwner;
+    const forced = this.deps.wasForceFinalized?.(contextId) === true;
+    const reason: TurnEndReason = forced ? "force_finalized" : "end_of_speech";
+    const endpointing =
+      configuredOwner === undefined ? undefined : { owner: configuredOwner, reason };
+    this.deps.bus.push(
+      Route.Main,
+      make.eosTurnComplete(contextId, Date.now(), finalText, transcripts, endpointing),
+    );
   }
 
   private revokePendingTakeTurn(contextId: string): void {

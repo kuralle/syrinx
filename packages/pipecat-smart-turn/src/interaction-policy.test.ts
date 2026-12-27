@@ -53,6 +53,17 @@ describe("SmartTurnInteractionPolicy", () => {
     await t.policy.close();
   });
 
+  it("takes its decision back when the last words show the caller stopped mid-sentence", async () => {
+    const t = await openPolicy([1]);
+    t.speechStarted();
+    await t.pauseAfter("I'm calling about my order.");
+    expect(t.frame()).toEqual([expect.objectContaining({ kind: "take_turn" })]);
+
+    const text = "I'm calling about my order. I placed it last Tuesday, and";
+    expect(t.policy.observe({ kind: "stt_final", contextId: TURN, timestampMs: 1800, text })).toEqual([{ kind: "hold" }]);
+    await t.policy.close();
+  });
+
   it("holds a complete endpoint below the configured voiced-duration minimum", async () => {
     const t = await openPolicy([1], { min_speech_ms: 20 });
     t.speechStarted();

@@ -41,6 +41,10 @@ describe("scoreSemanticCompleteness", () => {
     }
   });
 
+  it.each(["It's with Doctor Perera on the...", "I was thinking, well…"])("hears a trailing-off sentence as unfinished: %s", (text) => {
+    expect(scoreSemanticCompleteness(text)).toMatchObject({ complete: false, label: "incomplete" });
+  });
+
   it("does not treat word count alone as a complete turn", () => {
     expect(scoreSemanticCompleteness(WEAK)).toMatchObject({ complete: false, label: "incomplete" });
   });
@@ -75,6 +79,11 @@ describe("fuseEndpointDecision", () => {
       name: "waits for fallback when semantics are weak and Smart Turn is uncertain",
       actual: () => fuse(false, WEAK),
       expected: waitForFallback,
+    },
+    {
+      name: "asks for the last words while it waits when only Smart Turn hears an unfinished sentence",
+      actual: () => fuse(false, "My account number is four seven one"),
+      expected: { ...waitForFallback, requestFinalize: true },
     },
     {
       name: "waits when both Smart Turn and semantics are incomplete",

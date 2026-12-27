@@ -45,6 +45,7 @@ async function startStt(script: ProviderScript = {}, config: Record<string, unkn
     metrics: collectPackets(bus, "metric.conversation"),
     turnCompletes: collectPackets(bus, "eos.turn_complete"),
     speechStarts: collectPackets(bus, "vad.speech_started"),
+    flushes: collectPackets(bus, "stt.finalize_status"),
   };
   await plugin.initialize(bus, {
     api_key: "test",
@@ -444,6 +445,64 @@ describe("DeepgramSTTPlugin", () => {
     ]);
     expect(errors).toHaveLength(0);
     expect(metricNames(metrics)).not.toContain("stt_provider_finalize_timeout");
+  });
+
+  it.each<[string, ProviderScript["control"]]>([
+    ["answered with words", onFinalize((socket) => socket.send(transcript("Anxiety management.", 0.95, { from_finalize: true })))],
+    ["answered with silence", onFinalize((socket) => socket.send(transcript("", 0, { from_finalize: true })))],
+    ["never answered", undefined],
+    ["cut off by a dropped connection", onFinalize((socket) => socket.close(1011, "gone"))],
+  ])("reports a flush as pending, then settled when it is %s", async (_name, control) => {
+    const { bus, flushes, sendAudio } = await startStt(
+      { ...(control ? { control } : {}) },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 30 },
+    );
+    const order: string[] = [];
+    bus.on("stt.result", (packet) => void order.push((packet as { text: string }).text));
+    bus.on("stt.finalize_status", (packet) => void order.push((packet as { status: string }).status));
+    sendAudio("turn-1");
+    pushPacket(bus, "stt.finalize", "turn-1");
+    await waitFor(flushes, 2);
+
+    const words = order.filter((step) => step === "Anxiety management.");
+    expect(order).toEqual(["pending", ...words, "settled"]);
+    expect(flushes.map(({ contextId }) => contextId)).toEqual(["turn-1", "turn-1"]);
+  });
+
+  it("still hears the caller after a flush of silence is confirmed with an empty transcript", async () => {
+    const heard = ["", "Move my appointment."];
+    const { bus, finals, errors, sendAudio } = await startStt(
+      {
+        audio: (socket) => socket.send(transcript(heard.shift() ?? "", 0.95)),
+        control: onFinalize((socket) => socket.send(transcript("", 0, { from_finalize: true }))),
+      },
+      { ...EXTERNAL_ENDPOINTING, provider_finalize_timeout_ms: 30 },
+    );
+    sendAudio("turn-1");
+    pushPacket(bus, "stt.finalize", "turn-1");
+    await delay(80);
+    sendAudio("turn-1");
+    await waitFor(finals);
+
+    expect(finals).toEqual([expect.objectContaining({ contextId: "turn-1", text: "Move my appointment." })]);
+    expect(errors).toEqual([]);
+  });
+
+  it("completes the turn when the flush adds nothing to what was already heard", async () => {
+    const { bus, turnCompletes, errors, finals, sendAudio } = await startStt(
+      {
+        audio: (socket) => socket.send(transcript("Move my appointment.", 0.95)),
+        control: onFinalize((socket) => socket.send(transcript("", 0, { from_finalize: true }))),
+      },
+      { provider_finalize_timeout_ms: 30 },
+    );
+    sendAudio("turn-1");
+    await waitFor(finals);
+    pushPacket(bus, "stt.finalize", "turn-1");
+    await delay(80);
+
+    expect(turnCompletes).toEqual([expect.objectContaining({ contextId: "turn-1", text: "Move my appointment." })]);
+    expect(errors).toEqual([]);
   });
 
   it("keeps the live connection after a single unconfirmed Finalize timeout", async () => {

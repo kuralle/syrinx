@@ -50,6 +50,11 @@ export type SttEvent =
       readonly contextId?: string;
       readonly text: string;
     }
+  | {
+      readonly type: "finalize_status";
+      readonly contextId: string;
+      readonly status: "pending" | "settled";
+    }
   | { readonly type: "ignore" };
 
 export interface SttProtocolHost {

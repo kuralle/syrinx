@@ -48,6 +48,7 @@ export {
   type SttPartialPacket,
   type SttResultPacket,
   type FinalizeSttPacket,
+  type SttFinalizeStatusPacket,
   type SttReconfigurePacket,
   type SttErrorPacket,
   type EndOfSpeechAudioPacket,

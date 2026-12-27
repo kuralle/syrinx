@@ -28,7 +28,7 @@ interface SmartTurnState {
   boundarySequence: number;
   boundaryAnalyzed: boolean;
   probability: number;
-  decisionIssued: boolean;
+  decision: "none" | "if_finished" | "regardless";
   pendingDecisions: InteractionDecision[];
   fallbackTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -129,7 +129,7 @@ export class SmartTurnInteractionPolicy implements LifecycleInteractionPolicy {
       boundarySequence: 0,
       boundaryAnalyzed: false,
       probability: 0,
-      decisionIssued: false,
+      decision: "none",
       pendingDecisions: [],
       fallbackTimer: null,
     };
@@ -147,7 +147,7 @@ export class SmartTurnInteractionPolicy implements LifecycleInteractionPolicy {
     state.boundarySequence += 1;
     state.boundaryAnalyzed = false;
     state.probability = 0;
-    state.decisionIssued = false;
+    state.decision = "none";
     state.pendingDecisions = [];
   }
 
@@ -162,7 +162,7 @@ export class SmartTurnInteractionPolicy implements LifecycleInteractionPolicy {
   }
 
   private analyzeBoundary(state: SmartTurnState): void {
-    if (!this.initialized || state.decisionIssued) return;
+    if (!this.initialized || state.decision !== "none") return;
     const sequence = ++state.boundarySequence;
     const audio = Float32Array.from(state.audio);
     void this.predictor.predict(audio).then(
@@ -182,7 +182,7 @@ export class SmartTurnInteractionPolicy implements LifecycleInteractionPolicy {
   }
 
   private evaluateBoundary(state: SmartTurnState): void {
-    if (!state.boundaryAnalyzed || state.speechActive || state.decisionIssued) return;
+    if (!state.boundaryAnalyzed || state.speechActive || state.decision === "regardless") return;
     const smartTurnComplete = state.probability > this.probabilityThreshold;
     const transcript = latestTranscript(state.finalSegments, state.latestInterim);
     if (!transcript) {
@@ -197,11 +197,14 @@ export class SmartTurnInteractionPolicy implements LifecycleInteractionPolicy {
     const semantic = scoreSemanticCompleteness(transcript);
     const fusion = fuseEndpointDecision(smartTurnComplete, semantic, state.speechMs, this.fusionConfig());
     if (fusion.release) {
+      if (state.decision !== "none") return;
       const confidence = smartTurnComplete ? Math.max(state.probability, semantic.confidence) : semantic.confidence;
       this.issueTakeTurn(state, confidence);
       return;
     }
 
+    state.decision = "none";
+    state.pendingDecisions = state.pendingDecisions.filter((decision) => decision.kind !== "take_turn");
     if (!state.pendingDecisions.some((decision) => decision.kind === "hold")) {
       state.pendingDecisions.push({ kind: "hold" });
     }
@@ -212,9 +215,9 @@ export class SmartTurnInteractionPolicy implements LifecycleInteractionPolicy {
   }
 
   private issueTakeTurn(state: SmartTurnState, confidence: number): void {
-    if (state.decisionIssued) return;
+    if (state.decision !== "none") return;
     this.clearFallback(state);
-    state.decisionIssued = true;
+    state.decision = "if_finished";
     state.pendingDecisions.push({
       kind: "take_turn",
       confidence,
@@ -223,11 +226,11 @@ export class SmartTurnInteractionPolicy implements LifecycleInteractionPolicy {
   }
 
   private scheduleFallback(state: SmartTurnState, delayMs: number): void {
-    if (state.fallbackTimer || state.decisionIssued) return;
+    if (state.fallbackTimer || state.decision !== "none") return;
     state.fallbackTimer = setTimeout(() => {
       state.fallbackTimer = null;
-      if (!this.initialized || state.speechActive || state.decisionIssued || !this.states.has(state.contextId)) return;
-      state.decisionIssued = true;
+      if (!this.initialized || state.speechActive || state.decision !== "none" || !this.states.has(state.contextId)) return;
+      state.decision = "regardless";
       state.pendingDecisions.push({ kind: "take_turn", confidence: 0, waitMs: 0 });
     }, delayMs);
   }

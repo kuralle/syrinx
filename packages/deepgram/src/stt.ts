@@ -109,6 +109,7 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
   onFinalizeSent(contextId: string): void {
     if (!contextId || this.finalizedContextIds.has(contextId)) return;
     this.finalizeRequestedContextIds.add(contextId);
+    this.host?.emit({ type: "finalize_status", contextId, status: "pending" });
     this.trackPendingProviderFinalize(contextId);
     this.pushMetric(contextId, "stt_provider_finalize_requested", this.audioStats(contextId));
 
@@ -189,7 +190,8 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
       msg["is_final"] === true
         ? this.contextIdForProviderFinal({ speechFinal, fromFinalize })
         : this.cfg.getContextId();
-    if (!transcript || this.finalizedContextIds.has(providerContextId)) return [];
+    if (this.finalizedContextIds.has(providerContextId)) return [];
+    if (!transcript) return fromFinalize ? this.confirmSilentFinalize(providerContextId) : [];
 
     const state = this.transcriptState(providerContextId);
     state.lastInterimTranscript = transcript;
@@ -226,6 +228,13 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
     }
     this.pushMetric(ctxId, "deepgram.utterance_end_backstop", "1");
     return this.commitTurnComplete(ctxId);
+  }
+
+  private confirmSilentFinalize(contextId: string): readonly SttEvent[] {
+    if (this.ignoreNextProviderFinalContextIds.delete(contextId)) return [];
+    const requested = this.finalizeRequestedContextIds.has(contextId);
+    const settled = this.resolveProviderFinalize(contextId);
+    return this.cfg.emitEosOnFinal && requested ? [...settled, ...this.commitTurnComplete(contextId)] : settled;
   }
 
   private handleIsFinal(
@@ -267,7 +276,7 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
     ];
 
     if (flags.speechFinal || flags.fromFinalize) {
-      this.resolveProviderFinalize(providerContextId);
+      events.push(...this.resolveProviderFinalize(providerContextId));
     }
     if (
       this.cfg.emitEosOnFinal &&
@@ -298,13 +307,13 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
   private commitTurnComplete(contextId: string): readonly SttEvent[] {
     const transcript = this.combinedFinalTranscript(contextId);
     if (!transcript) return [];
-    this.resolveProviderFinalize(contextId);
+    const settled = this.resolveProviderFinalize(contextId);
     boundedAdd(this.finalizedContextIds, contextId, MAX_RETIRED_CONTEXTS);
     this.consecutiveFinalizeTimeouts = 0;
     this.pushMetric(contextId, "stt_audio_sent", this.audioStats(contextId));
     this.audioStatsByContextId.delete(contextId);
     this.resetPendingTranscript(contextId);
-    return [{ type: "turn_complete", contextId, text: transcript }];
+    return [...settled, { type: "turn_complete", contextId, text: transcript }];
   }
 
   private handleProviderFinalizeTimeout(contextId: string): void {
@@ -356,7 +365,7 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
   }
 
   private promoteFallbackFinal(transcript: string, confidence: number, contextId: string): void {
-    this.resolveProviderFinalize(contextId);
+    const settled = this.resolveProviderFinalize(contextId);
     boundedAdd(this.finalizedContextIds, contextId, MAX_RETIRED_CONTEXTS);
     this.consecutiveFinalizeTimeouts = 0;
     this.pushMetric(contextId, "stt_audio_sent", this.audioStats(contextId));
@@ -369,13 +378,12 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
       speechFinal: true,
       provider: { name: "deepgram", model: this.cfg.model, region: "global" },
     });
+    for (const event of settled) this.host?.emit(event);
     this.audioStatsByContextId.delete(contextId);
   }
 
   private discardUnconfirmedTurn(contextId: string): void {
-    this.clearProviderFinalizeTimer(contextId);
-    this.finalizeRequestedContextIds.delete(contextId);
-    this.removePendingProviderFinalize(contextId);
+    for (const event of this.resolveProviderFinalize(contextId)) this.host?.emit(event);
     this.speechFinalContextIds.delete(contextId);
     this.ignoreNextProviderFinalContextIds.add(contextId);
     this.audioStatsByContextId.delete(contextId);
@@ -403,7 +411,9 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
     for (const timer of this.providerFinalizeCorrelationTimers.values()) clearTimeout(timer);
     this.providerFinalizeCorrelationTimers.clear();
     this.pendingProviderFinalizeContextIds = [];
+    const unanswered = [...this.finalizeRequestedContextIds];
     this.finalizeRequestedContextIds.clear();
+    for (const contextId of unanswered) this.host?.emit({ type: "finalize_status", contextId, status: "settled" });
     if (!opts.keepFinalized) this.finalizedContextIds.clear();
     this.speechFinalContextIds.clear();
     this.ignoreNextProviderFinalContextIds.clear();
@@ -475,18 +485,17 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
     this.clearProviderFinalizeCorrelationTimer(contextId);
     if (this.cfg.providerFinalizeTimeoutMs <= 0) return;
     const timer = setTimeout(() => {
-      this.providerFinalizeCorrelationTimers.delete(contextId);
-      this.finalizeRequestedContextIds.delete(contextId);
-      this.removePendingProviderFinalize(contextId);
+      for (const event of this.resolveProviderFinalize(contextId)) this.host?.emit(event);
     }, this.cfg.providerFinalizeTimeoutMs);
     this.providerFinalizeCorrelationTimers.set(contextId, timer);
   }
 
-  private resolveProviderFinalize(contextId: string): void {
-    this.finalizeRequestedContextIds.delete(contextId);
+  private resolveProviderFinalize(contextId: string): readonly SttEvent[] {
+    const requested = this.finalizeRequestedContextIds.delete(contextId);
     this.clearProviderFinalizeTimer(contextId);
     this.clearProviderFinalizeCorrelationTimer(contextId);
     this.removePendingProviderFinalize(contextId);
+    return requested ? [{ type: "finalize_status", contextId, status: "settled" }] : [];
   }
 
   private recordAudioSent(contextId: string, byteLength: number): void {
