@@ -91,6 +91,12 @@ export const withRetrieval = (
 
 Retrieval time also reaches the browser as `retrievalMs`. See [Observability](/reference/observability/#split-llm-time).
 
+### Look things up before the turn ends
+
+Add `prepare` to start slow, read-only work while the caller is still speaking. `ReasoningBridge` calls it each time the transcript of the turn changes, so expect several calls per turn. Never change data in it, because the caller may not have finished.
+
+For a Kuralle runtime, `earlyKnowledge` does this for you. Pass its `knowledge` to `createRuntime` and its `prepare` to `fromKuralleRuntime`. The [package README](https://github.com/kuralle/syrinx/tree/main/packages/kuralle#look-up-knowledge-early) has the full example.
+
 ## Ready-made adapters
 
 | Function | Package | Wraps |

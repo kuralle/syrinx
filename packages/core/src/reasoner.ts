@@ -6,6 +6,7 @@ export interface ReasonerPrewarmContext {
 
 export interface ReasonerCapabilities {
   prewarm?(ctx: ReasonerPrewarmContext): Promise<void>;
+  prepare?(userTextSoFar: string): Promise<void>;
 }
 
 export interface Reasoner extends ReasonerCapabilities {

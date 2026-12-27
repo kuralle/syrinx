@@ -35,6 +35,31 @@ import {
 const BASE_POLICY = { role: "system", content: "Base policy." } as const;
 
 describe("ReasoningBridge", () => {
+  it("lets the reasoner prepare on the caller's words before the turn ends, and still replies when that fails", async () => {
+    const { reasoner, turns } = scriptedReasoner(replyParts("Ten dollars."));
+    const heard: string[] = [];
+    const t = await openBridge({
+      ...reasoner,
+      prepare: async (userTextSoFar) => {
+        heard.push(userTextSoFar);
+        throw new Error("search is down");
+      },
+    });
+
+    pushPacket(t.bus, "stt.interim", "turn-1", { text: "what are" });
+    pushPacket(t.bus, "stt.interim", "turn-1", { text: "what are" });
+    pushPacket(t.bus, "stt.result", "turn-1", { text: "What are the fees?", confidence: 1 });
+    pushPacket(t.bus, "stt.interim", "turn-1", { text: "For labs?" });
+    await waitFor(() => heard.length === 3);
+    expect(turns).toEqual([]);
+    expect(heard).toEqual(["what are", "What are the fees?", "What are the fees? For labs?"]);
+
+    t.complete("turn-1", "What are the fees? For labs?");
+    await t.seen("llm.done");
+    expect(t.of("llm.done")[0]!.text).toBe("Ten dollars.");
+    await t.close();
+  });
+
   it("adds transient context to the next turn without replacing or persisting the base prompt", async () => {
     const store = sessionStore("session-1", [BASE_POLICY]);
     const { reasoner, turns } = scriptedReasoner(replyParts("Acknowledged."));

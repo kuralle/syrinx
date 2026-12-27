@@ -8,7 +8,6 @@ import {
   createRuntime,
   MemoryStore,
   reply,
-  type Runtime,
 } from "@kuralle-agents/core";
 import {
   AiSdkEmbedder,
@@ -17,7 +16,7 @@ import {
 } from "@kuralle-agents/rag";
 import { CloudflareVectorizeStore, type VectorizeBinding } from "@kuralle-agents/vectorize-store";
 import type { VectorizeIndex } from "@cloudflare/workers-types";
-import { fromKuralleRuntime, type KuralleRuntimeLike } from "@kuralle-syrinx/kuralle";
+import { earlyKnowledge, fromKuralleRuntime, type KuralleRuntimeLike } from "@kuralle-syrinx/kuralle";
 import type { Reasoner } from "@kuralle-syrinx/core";
 import { z } from "zod";
 
@@ -141,13 +140,13 @@ export interface CreateRealtimeKuralleReasonerOptions {
   readonly userId?: string;
 }
 
-let runtimePromise: Promise<Runtime> | undefined;
+let university: ReturnType<typeof createUniversity> | undefined;
 
 function vectorStore(env: KuralleRealtimeEnv): VectorStoreCore {
   return new CloudflareVectorizeStore({ binding: env.VECTORIZE as unknown as VectorizeBinding });
 }
 
-async function createUniversityRuntime(env: KuralleRealtimeEnv): Promise<Runtime> {
+async function createUniversity(env: KuralleRealtimeEnv) {
   const apiKey = requireKey(env.OPENAI_API_KEY, "OPENAI_API_KEY");
   const openai = createOpenAI({ apiKey });
   const model = openai(env.OPENAI_MODEL?.trim() || DEFAULT_MODEL);
@@ -158,6 +157,7 @@ async function createUniversityRuntime(env: KuralleRealtimeEnv): Promise<Runtime
     indexName: INDEX_NAME,
     topK: 3,
   });
+  const { knowledge, prepare } = earlyKnowledge({ retriever, embedder });
 
   const agent = defineAgent({
     id: "university",
@@ -174,26 +174,24 @@ async function createUniversityRuntime(env: KuralleRealtimeEnv): Promise<Runtime
     memory: { workingMemory: { autoLoad: [{ scope: "user", key: "USER" }] } },
   });
 
-  return createRuntime({
+  const runtime = createRuntime({
     agents: [agent],
     defaultAgentId: "university",
     sessionStore: new MemoryStore(),
-    knowledge: { retriever, embedder },
+    knowledge,
   });
-}
-
-function getRuntime(env: KuralleRealtimeEnv): Promise<Runtime> {
-  return (runtimePromise ??= createUniversityRuntime(env));
+  return { runtime, prepare };
 }
 
 export async function createRealtimeKuralleReasoner(
   env: KuralleRealtimeEnv,
   opts: CreateRealtimeKuralleReasonerOptions,
 ): Promise<Reasoner> {
-  const runtime = await getRuntime(env);
+  const { runtime, prepare } = await (university ??= createUniversity(env));
   return fromKuralleRuntime(runtime as unknown as KuralleRuntimeLike, {
     sessionId: opts.sessionId,
     userId: opts.userId ?? "voice",
+    prepare,
   });
 }
 

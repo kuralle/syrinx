@@ -121,6 +121,7 @@ export class ReasoningBridge implements VoicePlugin {
     content: string;
   }>();
   private activeGeneration: { contextId: string; controller: AbortController } | null = null;
+  private preparedText = "";
   private speculativeDraft: {
     contextId: string;
     userText: string;
@@ -282,6 +283,7 @@ export class ReasoningBridge implements VoicePlugin {
       bus.on("stt.interim", (pkt: unknown) => {
         const interim = pkt as SttInterimPacket;
         this.turnUserLiveByContext.set(interim.contextId, interim.text.trim());
+        this.prepareReply(interim.contextId);
         this.extendHeldTurn();
       }),
 
@@ -292,6 +294,7 @@ export class ReasoningBridge implements VoicePlugin {
         const result = pkt as SttResultPacket;
         this.appendTurnUserCommitted(result.contextId, result.text);
         this.turnUserLiveByContext.delete(result.contextId);
+        this.prepareReply(result.contextId);
       }),
     );
 
@@ -309,6 +312,13 @@ export class ReasoningBridge implements VoicePlugin {
         }),
       );
     }
+  }
+
+  private prepareReply(contextId: string): void {
+    const text = this.effectiveTurnUserText(contextId, "");
+    if (!text || text === this.preparedText) return;
+    this.preparedText = text;
+    this.reasoner.prepare?.(text).catch((err: unknown) => this.metric(contextId, "llm.prepare_failed", String(err)));
   }
 
   private async runDraft(userText: string, contextId: string): Promise<void> {
@@ -439,6 +449,7 @@ export class ReasoningBridge implements VoicePlugin {
 
     const effectiveUserText = this.effectiveTurnUserText(contextId, userText);
     this.turnUserText.set(contextId, effectiveUserText);
+    this.preparedText = "";
     userText = effectiveUserText;
 
     this.activeGeneration?.controller.abort();

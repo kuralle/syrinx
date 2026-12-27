@@ -59,6 +59,28 @@ describe("createRealtimeKuralleReasoner", () => {
     expect(parts.filter((part) => part.type === "finish")).toEqual([]);
   });
 
+  it("answers from the lookup it prepared while the caller was still speaking", async () => {
+    let searches = 0;
+    const query = async () => {
+      searches += 1;
+      return { matches: [], count: 0 };
+    };
+    const university = { ...env, VECTORIZE: { query } as unknown as VectorizeIndex };
+    vi.resetModules();
+    const { createRealtimeKuralleReasoner: create } = await import("./kuralle-realtime-agent.js");
+    answerModelRequestsWith(() => streamedReply("The deadline is March 31."));
+    const reasoner = await create(university, { sessionId: "prepared" });
+
+    await reasoner.prepare?.("When is the deadline?");
+    expect(searches).toBe(1);
+    const signal = new AbortController().signal;
+    const parts: ReasoningPart[] = [];
+    for await (const part of reasoner.stream({ userText: "When is the deadline?", messages: [], signal })) parts.push(part);
+
+    expect(parts.at(-1)).toEqual({ type: "finish", reason: "stop", text: "The deadline is March 31." });
+    expect(searches).toBe(1);
+  });
+
   it("speaks the model's reply and reports how long retrieval took", async () => {
     answerModelRequestsWith(() => streamedReply("The deadline is March 31."));
     const parts = await ask("answered");

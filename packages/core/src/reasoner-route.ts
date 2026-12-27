@@ -24,6 +24,10 @@ export class RoutingReasoner implements ComposedReasoner {
     );
   }
 
+  async prepare(userTextSoFar: string): Promise<void> {
+    await Promise.all(this.opts.routes.map((route) => route.reasoner.prepare?.(userTextSoFar)));
+  }
+
   stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {
     return this.doStream(turn);
   }

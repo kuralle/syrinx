@@ -38,6 +38,9 @@ export function createTalkerThinkerReasoner(opts: TalkerThinkerOptions): Compose
     async prewarm(ctx: ReasonerPrewarmContext): Promise<void> {
       await Promise.all([opts.talker.prewarm?.(ctx), opts.thinker.prewarm?.(ctx)]);
     },
+    async prepare(userTextSoFar: string): Promise<void> {
+      await Promise.all([opts.talker.prepare?.(userTextSoFar), opts.thinker.prepare?.(userTextSoFar)]);
+    },
     stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {
       return new TalkerThinkerTurn(opts, labels, turn);
     },

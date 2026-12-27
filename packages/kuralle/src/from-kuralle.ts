@@ -47,12 +47,13 @@ export interface FromKuralleRuntimeOptions {
   readonly sessionId: string;
   readonly userId?: string;
   readonly agentId?: string;
+  readonly prepare?: Reasoner["prepare"];
 }
 
 const DURABLE_RUNS_KEY = "durableRuns";
 
 export function fromKuralleRuntime(runtime: KuralleRuntimeLike, opts: FromKuralleRuntimeOptions): Reasoner {
-  return { stream: (turn) => streamFromKuralle(runtime, turn, opts) };
+  return { prepare: opts.prepare, stream: (turn) => streamFromKuralle(runtime, turn, opts) };
 }
 
 async function buildKuralleRunOptions(

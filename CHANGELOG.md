@@ -33,6 +33,19 @@ longer dependencies.
 
 - **`server-workers`:** the cascade now ends turns inside the Worker with `silero-vad` and the turn model.
   The Workers AI binding and `wrangler.smartturn-spike.jsonc` are gone.
+- **`turn-detector`:** when only the words sound unfinished, the turn now ends after 1.5 seconds of silence,
+  not 4. On 43 recorded calls this spoke over callers no more often.
+
+### Added
+
+- **`core`, `aisdk`:** a reasoner can implement `prepare(userTextSoFar)` to start read-only work while the
+  caller is still speaking.
+- **`kuralle`:** `earlyKnowledge` uses it to search the knowledge base before the turn ends. In the reference
+  Worker the median wait for the first word of the reply fell from 1.2 to 0.6 seconds.
+
+### Fixed
+
+- **`core`:** `turn_latency` now reaches clients that open the next turn before the reply starts, as Studio does.
 
 ## 6.1.0 — 2026-12-25
 

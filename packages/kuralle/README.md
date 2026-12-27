@@ -44,6 +44,21 @@ Create the runtime once per process. Create a bridge for each conversation and r
 | `sessionId` | Required. The Kuralle session that holds the history |
 | `userId` | Optional user ID |
 | `agentId` | Optional agent to run instead of the default |
+| `prepare` | Optional. Starts read-only work while the caller is still speaking |
+
+## Look up knowledge early
+
+With `knowledge: { autoRetrieve: true }`, Kuralle searches your knowledge base before each reply. `earlyKnowledge` starts that search while the caller is still speaking:
+
+```ts
+const { knowledge, prepare } = earlyKnowledge({ embedder, retriever });
+const runtime = createRuntime({ agents, defaultAgentId, sessionStore, knowledge });
+
+export const createReasoner = (sessionId: string) =>
+  fromKuralleRuntime(runtime, { sessionId, prepare });
+```
+
+`topK` defaults to `5`. Expect about three or four searches per turn instead of one, because the transcript changes as the caller speaks. Searches with an agent-level `filter` or a different `topK` are not started early.
 
 ## How history works
 

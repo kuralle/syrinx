@@ -5,6 +5,7 @@ import { assertComposedReasoner } from "./reasoner-composed.guard.js";
 import { HedgedReasoner } from "./reasoner-hedge.js";
 import { RoutingReasoner } from "./reasoner-route.js";
 import type { Reasoner, ReasoningPart } from "./reasoner.js";
+import { createTalkerThinkerReasoner } from "./talker-thinker.js";
 import { collectMetrics } from "./test-helpers.js";
 
 function leaf(prewarm = vi.fn(async () => {})) {
@@ -50,6 +51,20 @@ describe("Reasoner.prewarm capability contract", () => {
     await expect(route(hedge(primary, backup), rejector).prewarm({ sessionId: "sess-2" })).resolves.toBeUndefined();
     expect(primary.prewarm).toHaveBeenCalledTimes(1);
     expect(backup.prewarm).toHaveBeenCalledTimes(1);
+  });
+
+  it("wrappers pass the caller's words so far to every reasoner that can prepare", async () => {
+    const heard: string[] = [];
+    const preparing = (name: string): Reasoner => ({
+      ...leaf(),
+      prepare: async (userTextSoFar) => void heard.push(`${name}: ${userTextSoFar}`),
+    });
+    const talkerThinker = createTalkerThinkerReasoner({ talker: preparing("talker"), thinker: preparing("thinker") });
+
+    await route(hedge(preparing("primary"), preparing("backup")), talkerThinker).prepare("what are the fees");
+
+    expect(heard.sort()).toEqual(["backup", "primary", "talker", "thinker"].map((name) => `${name}: what are the fees`));
+    await expect(hedge(leaf(), leaf()).prepare("hi")).resolves.toBeUndefined();
   });
 
   it("reasoner without prewarm is a no-op for wrapper prewarm", async () => {
