@@ -14,7 +14,15 @@ interface FeatureExtractor {
 
 const SAMPLE_RATE = 16000;
 const MAX_AUDIO_SAMPLES = SAMPLE_RATE * 8;
+const VARIANCE_FLOOR = 1e-7;
 const DEFAULT_MODEL_PATH = fileURLToPath(new URL("../models/smart-turn-v3.2-cpu.onnx", import.meta.url));
+
+function normalized(audio: Float32Array): Float32Array {
+  const mean = audio.reduce((sum, sample) => sum + sample, 0) / audio.length;
+  const variance = audio.reduce((sum, sample) => sum + (sample - mean) ** 2, 0) / audio.length;
+  const scale = 1 / Math.sqrt(variance + VARIANCE_FLOOR);
+  return audio.map((sample) => (sample - mean) * scale);
+}
 
 export class LocalSmartTurnV3Predictor implements SmartTurnPredictor {
   private ort: Ort | null = null;
@@ -52,7 +60,7 @@ export class LocalSmartTurnV3Predictor implements SmartTurnPredictor {
     const modelAudio = new Float32Array(MAX_AUDIO_SAMPLES);
     const tail = audio.length > MAX_AUDIO_SAMPLES ? audio.slice(-MAX_AUDIO_SAMPLES) : audio;
     modelAudio.set(tail, MAX_AUDIO_SAMPLES - tail.length);
-    const features = await this.featureExtractor._extract_fbank_features(modelAudio);
+    const features = await this.featureExtractor._extract_fbank_features(normalized(modelAudio));
     const input = new this.ort.Tensor("float32", features.data as Float32Array, [1, 80, 800]);
     const outputs = await this.session.run({ input_features: input });
     const value = outputs["logits"]?.data[0];
