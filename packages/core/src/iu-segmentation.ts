@@ -50,12 +50,6 @@ export class TurnSegmentation {
     this.clearTranscriptText(contextId);
   }
 
-  resetContext(contextId: string): void {
-    this.backchannelContexts.delete(contextId);
-    this.transcriptIuByContext.delete(contextId);
-    this.clearTranscriptText(contextId);
-  }
-
   isBackchannel(contextId: string): boolean {
     return this.backchannelContexts.has(contextId);
   }

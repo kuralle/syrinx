@@ -2,6 +2,19 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## 6.1.1 — 2026-12-28
+
+Update if you use 5.0.0 to 6.1.0: in a call, the agent forgot what the caller had said. There are no API changes.
+
+### Fixed
+
+- **`core`:** the agent forgot what the caller had said in earlier turns, and sometimes its own replies too.
+  This happened when the client or phone host opened the next turn, which all of ours do. The same fault
+  logged `transcript emission without ledger entry`.
+- **`aisdk`:** inside a session, `max_history_turns` now limits what the model is sent. The default is 12 turns.
+- **`aisdk`:** a conversation loaded from `sessionStore` now stays in the history after the first turn, and is
+  no longer overwritten in the store.
+
 ## 6.1.0 — 2026-12-25
 
 This release moves to AI SDK 7, adds two ways to pair a fast talker with a slower thinker, and makes
