@@ -175,6 +175,24 @@ describe("BackgroundThinker", () => {
     expect(call.injected()).toEqual(["Here it is."]);
   });
 
+  it("keeps holding it through a long explanation without a pause", async () => {
+    const call = await openCall();
+    call.submit("research");
+    await settle();
+    vi.useFakeTimers();
+    cleanups.unshift(async () => {
+      vi.useRealTimers();
+    });
+    pushPacket(call.bus, "vad.speech_started", "turn-1", { confidence: 1 });
+    await vi.advanceTimersByTimeAsync(100);
+    call.answer("research", "Here it is.");
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(call.injected()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(call.injected()).toEqual(["Here it is."]);
+  });
+
   it("delivers at once when the call is idle, and one result at a time", async () => {
     const call = await openCall();
     const [first, second] = [call.submit("a"), call.submit("b")];

@@ -43,6 +43,11 @@ export class DeadlineTimer {
     this.wake(nowMs, delayMs);
   }
 
+  postpone(delayMs: number): void {
+    if (this.wakeAtMs === null) return;
+    this.deadlineMs = Math.max(this.deadlineMs, this.now() + delayMs);
+  }
+
   clear(): void {
     if (this.wakeAtMs === null) return;
     this.scheduler.cancel(this.key);

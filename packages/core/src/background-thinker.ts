@@ -57,7 +57,7 @@ interface Hold {
 }
 
 const USER_TURN = "user_turn";
-const USER_TURN_LIMIT_MS = 15_000;
+const USER_TURN_LIMIT_MS = 60_000;
 const ENDPOINTING_GRACE_MS = 2_000;
 const TURN_ACCEPTANCE_GRACE_MS = 250;
 const GENERATION_LIMIT_MS = 120_000;

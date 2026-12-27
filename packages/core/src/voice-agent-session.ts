@@ -360,6 +360,8 @@ export class VoiceAgentSession {
   private readonly endpointingOwner: "provider_stt" | "smart_turn" | "timer";
   private readonly firstFragmentMinChars: number;
   private userSpeaking = false;
+  private awaitingReplyContextId: string | null = null;
+  private speechSinceTurnEnd: VadSpeechStartedPacket | null = null;
   private lastFinalizedContextId = "";
   private readonly sttPartialWordTimings = new Map<string, readonly WordTiming[]>();
   private readonly turnLocalizationStates = new Map<
@@ -1024,6 +1026,7 @@ export class VoiceAgentSession {
   }
 
   private handleSttInterim(pkt: SttInterimPacket): void {
+    if (pkt.text.trim()) this.idleTimeout.noteCallerWords();
     this.observeSttForBargeIn(pkt.contextId, pkt.timestampMs, pkt.text, "stt_partial");
     if (this.segmentation.isBackchannel(pkt.contextId)) return;
     this.segmentation.onSttPartial(pkt.contextId);
@@ -1040,6 +1043,7 @@ export class VoiceAgentSession {
 
   private handleSttResult(pkt: SttResultPacket): void {
     const { contextId, timestampMs, text, confidence } = pkt;
+    if (text.trim()) this.idleTimeout.noteCallerWords();
     if (pkt.isTurnFinal === true) this.watchdogs.clearSttForceFinalizeIfContext(contextId);
     this.observeSttForBargeIn(contextId, timestampMs, text, "stt_final", confidence);
     if (!this.segmentation.isBackchannel(contextId)) this.recordUserSegment(contextId, timestampMs, text, confidence);
@@ -1122,6 +1126,7 @@ export class VoiceAgentSession {
 
     const interruptedContextId = this.latestActiveTtsContextId();
     if (!interruptedContextId) {
+      this.speechSinceTurnEnd = pkt;
       this.speakerEnrollmentContextId = pkt.contextId;
     }
 
@@ -1131,6 +1136,20 @@ export class VoiceAgentSession {
       timestampMs: pkt.timestampMs,
       confidence: pkt.confidence,
       ...(interruptedContextId ? { interruptedContextId } : {}),
+    });
+  }
+
+  private yieldToCallerWhoCarriedOn(replyContextId: string): void {
+    this.awaitingReplyContextId = null;
+    const speech = this.speechSinceTurnEnd;
+    this.speechSinceTurnEnd = null;
+    if (!speech || this.activeInteractionPolicy !== this.ruleBasedPolicy) return;
+    this.interaction.observe({
+      kind: "vad_speech_started",
+      contextId: speech.contextId,
+      timestampMs: speech.timestampMs,
+      confidence: speech.confidence,
+      interruptedContextId: replyContextId,
     });
   }
 
@@ -1144,6 +1163,7 @@ export class VoiceAgentSession {
 
   private handleVadSpeechEnded(pkt: VadSpeechEndedPacket): void {
     this.userSpeaking = false;
+    this.speechSinceTurnEnd = null;
     this.emit("user_stopped_speaking", {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
@@ -1290,6 +1310,8 @@ export class VoiceAgentSession {
       this.turnLocalizationStates.delete(pkt.contextId);
     }
     this.lastFinalizedContextId = pkt.contextId;
+    this.awaitingReplyContextId = pkt.contextId;
+    this.speechSinceTurnEnd = null;
     this.interaction.reset(pkt.contextId);
     this.watchdogs.clearForceFinalized(pkt.contextId);
 
@@ -1758,6 +1780,7 @@ export class VoiceAgentSession {
     const audioDurationMs = estimateAudioDurationMs(audio, sampleRateHz, frame.encoding);
     const now = Date.now();
     this.playout.noteAudio(frame.contextId, audioDurationMs, now);
+    if (frame.contextId === this.awaitingReplyContextId) this.yieldToCallerWhoCarriedOn(frame.contextId);
     this.observeAssistantAudio(frame);
 
     const playoutEndMs = this.playout.clock.playoutEnd(frame.contextId);

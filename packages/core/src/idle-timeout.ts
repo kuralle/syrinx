@@ -69,6 +69,10 @@ export class IdleTimeoutManager {
     this.timer.arm(this.config.durationMs + ms);
   }
 
+  noteCallerWords(): void {
+    this.timer.postpone(this.config.durationMs);
+  }
+
   dispose(): void {
     this.disposed = true;
     this.timer.clear();

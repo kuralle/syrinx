@@ -1098,6 +1098,21 @@ describe("VoiceAgentSession", () => {
       expect(textsOf(injected)).toEqual(["still there?"]);
     });
 
+    it("does not ask whether the caller is still there while they are still talking", async () => {
+      const injected = await startIdleTimeoutDuringPlayout(1000);
+      pushPacket(openSessions.at(-1)!.bus, "tts.end", "turn-1");
+      await vi.advanceTimersByTimeAsync(900);
+      for (const text of ["So", "So I went", "So I went into the account page"]) {
+        pushPacket(openSessions.at(-1)!.bus, "stt.interim", "turn-2", { text });
+        await vi.advanceTimersByTimeAsync(900);
+      }
+      expect(injected).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(150);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(textsOf(injected)).toEqual(["still there?"]);
+    });
+
     it("durationMs:0 disables the idle timeout, including the extend/playout path", async () => {
       const injected = await startIdleTimeoutDuringPlayout(0);
 
@@ -1534,6 +1549,48 @@ describe("VoiceAgentSession", () => {
     await sleep(60);
 
     expect(metrics).toEqual([]);
+  });
+
+  it("stops a reply that starts after the caller has already carried on talking", async () => {
+    const session = await startSession({ minInterruptionMs: 280 });
+    const interrupts = collectPackets(session.bus, "interrupt.tts");
+    const t0 = Date.now();
+    completeTurn(session, "turn-1", "I'm calling about my order.");
+    await sleep(5);
+    startSpeech(session, "turn-2", t0);
+    await sleep(5);
+    continueSpeech(session, "turn-2", t0 + 400);
+    await sleep(5);
+    pushAudio(session, "turn-1");
+    await sleep(5);
+    continueSpeech(session, "turn-2", t0 + 500);
+    await sleep(10);
+
+    expect(interrupts.map(({ contextId }) => contextId)).toEqual(["turn-1"]);
+  });
+
+  it.each([
+    ["a short noise that ended before the reply started", true],
+    ["noise that never stopped since before the turn ended", false],
+  ])("lets the reply play over %s", async (_name, afterTheTurn) => {
+    const session = await startSession({ minInterruptionMs: 280 });
+    const interrupts = collectPackets(session.bus, "interrupt.tts");
+    const t0 = Date.now();
+    if (!afterTheTurn) startSpeech(session, "turn-1", t0 - 5000);
+    await sleep(5);
+    completeTurn(session, "turn-1", "Where is my order?");
+    await sleep(5);
+    if (afterTheTurn) {
+      startSpeech(session, "turn-2", t0);
+      pushPacket(session.bus, "vad.speech_ended", "turn-2", {}, t0 + 350);
+      await sleep(5);
+    }
+    pushAudio(session, "turn-1");
+    await sleep(5);
+    if (!afterTheTurn) continueSpeech(session, "turn-1", t0 + 500);
+    await sleep(10);
+
+    expect(interrupts).toEqual([]);
   });
 
   it("does not fire a stale barge-in if the assistant finishes during the gate window", async () => {
