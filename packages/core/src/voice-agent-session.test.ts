@@ -1701,6 +1701,35 @@ describe("VoiceAgentSession", () => {
     expect(metrics).toContain("interrupt.suppressed_non_primary");
   });
 
+  it("forgets a bystander once they stop, so a later cough does not cut the agent off", async () => {
+    const primary = synthesizeTonePcm16({ frequencyHz: PRIMARY_SPEAKER_TONE_HZ, durationMs: 32 });
+    const bystander = synthesizeTonePcm16({ frequencyHz: BYSTANDER_SPEAKER_TONE_HZ, durationMs: 32 });
+    const session = await startSession({});
+    const interrupts = collectPackets(session.bus, "interrupt.tts");
+    const speak = async (contextId: string, audio: Uint8Array, from: number, durationMs: number) => {
+      startSpeech(session, contextId, from);
+      await sleep(0);
+      for (let at = 20; at < durationMs; at += 30) pushPacket(session.bus, "vad.audio", contextId, { audio }, from + at);
+      pushPacket(session.bus, "vad.speech_ended", contextId, {}, from + durationMs);
+      await sleep(10);
+    };
+    const t0 = Date.now();
+    startSpeech(session, "user-1", t0);
+    await sleep(0);
+    for (let i = 0; i < 12; i += 1) {
+      pushPacket(session.bus, "user.audio_received", "user-1", { audio: primary }, t0 + i * 20);
+    }
+    pushPacket(session.bus, "vad.speech_ended", "user-1", {}, t0 + 300);
+    await sleep(10);
+    pushAudio(session, "assistant-turn", synthesizeTonePcm16({ frequencyHz: ASSISTANT_ECHO_TONE_HZ, durationMs: 32 }));
+    await sleep(10);
+
+    await speak("user-2", bystander, t0 + 1000, 400);
+    await speak("user-2", primary, t0 + 3000, 60);
+
+    expect(interrupts).toEqual([]);
+  });
+
   it("commits a primary-speaker barge-in composed with the G1 time gate", async () => {
     const { interrupts } = await speakAfterEnrollment(PRIMARY_SPEAKER_TONE_HZ, CHIRP);
 

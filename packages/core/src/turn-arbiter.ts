@@ -90,6 +90,7 @@ export class TurnArbiter {
   private latestInterimText = "";
   private latestInterimConfidence: number | null = null;
   private ducked = false;
+  private localSpeechContextId: string | null = null;
   private readonly scheduler: Scheduler;
 
   constructor(private readonly deps: TurnArbiterDeps) {
@@ -103,6 +104,7 @@ export class TurnArbiter {
 
   onSpeechStarted(pkt: VadSpeechStartedPacket, interruptedContextId: string): void {
     const { minInterruptionMs, bus, primarySpeakerGate } = this.deps;
+    this.localSpeechContextId = pkt.contextId;
 
     if (this.pendingFor(pkt.contextId)) return;
 
@@ -152,6 +154,7 @@ export class TurnArbiter {
   }
 
   onSpeechEnded(pkt: VadSpeechEndedPacket, hasActiveTts: boolean): void {
+    this.localSpeechContextId = null;
     const pending = this.pendingFor(pkt.contextId);
     if (pending) {
       const durationMs = pkt.timestampMs - pending.firstSpeechMs;
@@ -283,10 +286,13 @@ export class TurnArbiter {
     this.cancelProviderTimer();
     this.turnInterruption = { kind: "idle" };
     gate.resetBargeInWindow();
+    const wasDucked = this.ducked;
     this.ducked = false;
 
     const { bus, ttsPlayout } = this.deps;
     if (!ttsPlayout.isActive(pending.interruptedContextId)) {
+      if (wasDucked) bus.push(Route.Main, make.interactionResume(pending.interruptedContextId, nowMs));
+      this.resetInterimEvidence();
       bus.push(
         Route.Background,
         make.metric(pending.interruptedContextId, "interrupt.gate_resolved_after_tts_end", String(sustainedMs)),
@@ -321,7 +327,8 @@ export class TurnArbiter {
     durationMs: number,
   ): void {
     this.cancelProviderTimer();
-    if (metricName === "interrupt.suppressed_non_primary") {
+    const stillSpeaking = this.localSpeechContextId === pending.userContextId;
+    if (metricName === "interrupt.suppressed_non_primary" && stillSpeaking) {
       this.deps.primarySpeakerGate.beginBargeInWindow();
       this.turnInterruption = { ...pending };
     } else {
