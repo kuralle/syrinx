@@ -73,7 +73,7 @@ The fields that you set decide the pipeline:
 | `twilio` | None | Returns `restCredentials`, `transferRedirectUrl` and `warmTransferSummarizer` for DTMF and transfer |
 | `telnyx` | None | Returns `callControlCredentials`, `callControlWebhookUrl` and `warmTransferSummarizer` for DTMF and transfer |
 | `stt`, `tts`, `vad`, `eos`, `realtime` | None | Functions that create each part |
-| `reasoner` | The Agent's `voiceReasoner()` method, then its Kuralle `runtime` | Your LLM or agent |
+| `reasoner` | None | Your LLM or agent. Gets `(env, ctx, agent)`. A cascade needs it |
 | `isVoiceConnection` | Every connection | Returns `true` for requests that start a call. Other connections go to your Agent |
 | `endpointingOwner` | From the pipeline | `smart_turn` needs `eos` |
 | `speculative` | Off | Start replies early. Cascade only |
@@ -89,11 +89,13 @@ Call `forceEndVoice(connection)` on the Agent to end a call.
 
 ## Add voice to an Agent that already chats
 
-Give the Agent a `voiceReasoner()` method, and use `isVoiceConnection` to tell calls from chats:
+Use `isVoiceConnection` to tell calls from chats. `reasoner` receives your Agent, so a call can use what the chat uses. With a Kuralle agent:
 
 ```ts
 export class ClinicDesk extends withVoice<Env, typeof TextDesk>(TextDesk, {
   isVoiceConnection: (request) => new URL(request.url).searchParams.has('voice'),
+  reasoner: (_env, _ctx, agent) =>
+    fromKuralleRuntime(() => agent.getRuntime(), { sessionId: agent.getDurableObjectId() }),
   stt,
   tts,
 }) {}

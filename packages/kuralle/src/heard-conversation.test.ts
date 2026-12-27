@@ -189,6 +189,7 @@ describe("an action that waits for the caller to confirm", () => {
         OK,
       ],
       { procedures: [procedure] },
+      { confirmationCheck: async () => true },
     );
     return { agent, booked };
   };

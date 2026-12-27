@@ -131,10 +131,7 @@ export function buildVoiceSession<Env>(
   }
 
   if (!reasoner) {
-    throw new Error(
-      "withVoice: a cascaded pipeline needs a reasoner. Set `reasoner` in the options, " +
-        "or expose a kuralle `runtime` on the Agent so it defaults to fromKuralleRuntime(this.runtime).",
-    );
+    throw new Error("withVoice: a cascaded pipeline needs a reasoner. Set `reasoner` in the options.");
   }
 
   const stt = fields.stt!(env, ctx);

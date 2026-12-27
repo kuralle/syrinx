@@ -120,7 +120,6 @@ class FakeFront implements RealtimeAdapter {
 
 class FakeAgentBase {
   name = "inst-1";
-  runtime?: unknown;
   keepAliveCalls = 0;
   disposeCalls = 0;
   onConnectCalls = 0;
@@ -134,10 +133,10 @@ class FakeAgentBase {
       this.disposeCalls += 1;
     };
   }
-  getConnections(): Iterable<unknown> {
+  getConnections(): Iterable<never> {
     return [];
   }
-  sql(_strings: TemplateStringsArray, ..._values: unknown[]): unknown[] {
+  sql<T>(_strings: TemplateStringsArray, ..._values: unknown[]): T[] {
     return [];
   }
   shouldSendProtocolMessages(_connection: unknown, _ctx: unknown): boolean {
@@ -236,8 +235,8 @@ async function openRealtime(options: Options = {}) {
 function durableHost() {
   const db = sqliteFake();
   class DurableBase extends FakeAgentBase {
-    override sql(strings: TemplateStringsArray, ...values: unknown[]): unknown[] {
-      return db.sql(strings, ...values);
+    override sql<T>(strings: TemplateStringsArray, ...values: unknown[]): T[] {
+      return db.sql(strings, ...values) as T[];
     }
   }
   const fronts: FakeFront[] = [];
@@ -281,25 +280,21 @@ describe("withVoice(Agent)", () => {
     expect(agent.disposeCalls).toBe(1);
   });
 
-  it("defaults the reasoner to the agent's kuralle runtime when none is supplied", async () => {
-    class RuntimeAgent extends FakeAgentBase {
-      override runtime = { run: () => ({ events: (async function* () {})() }) };
+  it("hands the agent to the reasoner option, so a reply can come from the agent's own code", async () => {
+    class Clinic extends FakeAgentBase {
+      readonly greeting = "Clinic, hello.";
     }
-    await openCall(CASCADE, RuntimeAgent);
-  });
-
-  it("asks the agent for its reasoner when the options have none", async () => {
-    const asked: string[] = [];
-    class KuralleHost extends FakeAgentBase {
-      async voiceReasoner({ sessionId }: VoicePipelineContext): Promise<Reasoner> {
-        asked.push(sessionId);
-        return reasonerOf({ type: "text-delta", text: "Hello." }, { type: "finish", reason: "stop", text: "Hello." });
-      }
-    }
-    const { agent, conn } = await openCall(CASCADE, KuralleHost);
+    const ClinicOnCalls = withVoice<Record<string, unknown>, typeof Clinic>(Clinic, {
+      ...CASCADE,
+      reasoner: (_env, _ctx, agent) =>
+        reasonerOf({ type: "text-delta", text: agent.greeting }, { type: "finish", reason: "stop", text: agent.greeting }),
+    });
+    const agent = new ClinicOnCalls();
+    const conn = fakeConnection();
+    agent.onConnect(conn, ctx());
+    await readyFrame(conn);
     agent.onMessage(conn, JSON.stringify({ type: "text", text: "Hi", contextId: "t1" }));
-    await vi.waitFor(() => expect(frameOf(conn, "agent_chunk")).toMatchObject({ text: "Hello." }));
-    expect(asked).toEqual(["test-session"]);
+    await vi.waitFor(() => expect(frameOf(conn, "agent_chunk")).toMatchObject({ text: "Clinic, hello." }));
   });
 
   it.each(["edge", "twilio"] as const)("leaves connections that are not calls to the agent (%s)", (transport) => {

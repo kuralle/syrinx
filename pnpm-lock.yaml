@@ -55,19 +55,19 @@ importers:
     dependencies:
       '@ai-sdk/openai':
         specifier: ^4.0.0
-        version: 4.0.144(zod@4.4.3)
+        version: 4.0.144(zod@4.6.7)
       '@kuralle-agents/core':
         specifier: ^0.28.0
-        version: 0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
+        version: 0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-agents/rag':
         specifier: ^0.28.0
-        version: 0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
+        version: 0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       ai:
         specifier: ^7.0.0
-        version: 7.1.20(zod@4.4.3)
+        version: 7.1.20(zod@4.6.7)
       zod:
         specifier: ^4.0.0
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.20260625.1
@@ -80,22 +80,22 @@ importers:
     dependencies:
       '@ai-sdk/openai':
         specifier: ^4.0.0
-        version: 4.0.144(zod@4.4.3)
+        version: 4.0.144(zod@4.6.7)
       '@kuralle-agents/core':
         specifier: ^0.28.0
-        version: 0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
+        version: 0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-agents/rag':
         specifier: ^0.28.0
-        version: 0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
+        version: 0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-agents/vectorize-store':
         specifier: ^0.28.0
-        version: 0.28.0(@kuralle-agents/rag@0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3))
+        version: 0.28.0(@kuralle-agents/rag@0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))
       ai:
         specifier: ^7.0.0
-        version: 7.1.20(zod@4.4.3)
+        version: 7.1.20(zod@4.6.7)
       zod:
         specifier: ^4.0.0
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.20260625.1
@@ -280,7 +280,7 @@ importers:
         version: link:../../packages/ws
       agents:
         specifier: ^0.38.1
-        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
+        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
       ai:
         specifier: ^7.0.0
         version: 7.1.20(zod@4.6.7)
@@ -301,11 +301,11 @@ importers:
         specifier: ^4.0.0
         version: 4.0.144(zod@4.6.7)
       '@kuralle-agents/cf-agent':
-        specifier: ^0.30.3
-        version: 0.30.3(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)
+        specifier: ^0.31.0
+        version: 0.31.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)
       '@kuralle-agents/core':
-        specifier: ^0.30.3
-        version: 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+        specifier: ^0.31.0
+        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/cf-agents':
         specifier: workspace:*
         version: link:../../packages/cf-agents
@@ -320,7 +320,7 @@ importers:
         version: link:../../packages/ws
       agents:
         specifier: ^0.38.1
-        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
+        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
       ai:
         specifier: ^7.0.0
         version: 7.1.20(zod@4.6.7)
@@ -345,10 +345,10 @@ importers:
         version: link:../core
       ai:
         specifier: ^7.0.0
-        version: 7.1.20(zod@4.4.3)
+        version: 7.1.20(zod@4.6.7)
       zod:
         specifier: ^4.1.8
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -415,9 +415,6 @@ importers:
       '@kuralle-syrinx/core':
         specifier: workspace:*
         version: link:../core
-      '@kuralle-syrinx/kuralle':
-        specifier: workspace:*
-        version: link:../kuralle
       '@kuralle-syrinx/realtime':
         specifier: workspace:*
         version: link:../realtime
@@ -442,7 +439,7 @@ importers:
         version: 22.19.19
       agents:
         specifier: ^0.38.1
-        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
+        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
@@ -656,8 +653,8 @@ importers:
         version: link:../core
     devDependencies:
       '@kuralle-agents/core':
-        specifier: ^0.30.3
-        version: 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+        specifier: ^0.31.0
+        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/aisdk':
         specifier: workspace:*
         version: link:../aisdk
@@ -797,10 +794,10 @@ importers:
     dependencies:
       '@ai-sdk/openai':
         specifier: ^4.0.0
-        version: 4.0.144(zod@4.4.3)
+        version: 4.0.144(zod@4.6.7)
       '@kuralle-agents/core':
-        specifier: ^0.30.3
-        version: 0.30.3(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
+        specifier: ^0.31.0
+        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/cf-agents':
         specifier: workspace:*
         version: link:../cf-agents
@@ -827,13 +824,13 @@ importers:
         version: link:../ws
       agents:
         specifier: ^0.38.1
-        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.4.3))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.4.3)
+        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
       ai:
         specifier: ^7.0.0
-        version: 7.1.20(zod@4.4.3)
+        version: 7.1.20(zod@4.6.7)
       zod:
         specifier: ^4.1.8
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20260729.1
@@ -864,7 +861,7 @@ importers:
     dependencies:
       '@ai-sdk/openai':
         specifier: ^4.0.0
-        version: 4.0.144(zod@4.4.3)
+        version: 4.0.144(zod@4.6.7)
       '@kuralle-syrinx/aisdk':
         specifier: workspace:*
         version: link:../aisdk
@@ -876,13 +873,13 @@ importers:
         version: link:../mastra
       '@mastra/cloudflare':
         specifier: ^1.4.1
-        version: 1.4.1(@cloudflare/workers-types@4.20260702.1)(@mastra/core@1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3))
+        version: 1.4.1(@cloudflare/workers-types@4.20260702.1)(@mastra/core@1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))
       '@mastra/core':
         specifier: ^1.47.0
-        version: 1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
+        version: 1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       zod:
         specifier: ^4.1.8
-        version: 4.4.3
+        version: 4.6.7
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.20260625.1
@@ -1160,6 +1157,10 @@ packages:
     resolution: {integrity: sha512-j8DNruA8ors99Al39RYZPJK4DC1bKkoNm93mAMuBhY9TCNC4R8n1q7ovFnJ5qhGh5Lsh7pa1gpQVpYpsJPeTHQ==}
     engines: {node: 18.20.8 || ^20.3.0 || >=22.0.0}
 
+  '@babel/code-frame@7.29.20':
+    resolution: {integrity: sha512-ftjFDL2cqMzvvK/x59SijatQjZM4E3T3bPdE7SyLerjEKvoVwQ6KZHGNqadPM75GWCIWNf6oH5HhF+0zP1bVIA==}
+    engines: {node: '>=6.9.0'}
+
   '@babel/code-frame@7.29.7':
     resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
     engines: {node: '>=6.9.0'}
@@ -1264,6 +1265,10 @@ packages:
     resolution: {integrity: sha512-yChLiSYYpijYyl5NaJLhLMhO6gklmgKBG1BwibczlNPZ1U2PHMbv/y32xaHRabHOYVnicMkJdjRuXz0YrEXrjA==}
     engines: {node: ^22.18.0 || >=24.11.0}
 
+  '@babel/helper-validator-identifier@7.29.20':
+    resolution: {integrity: sha512-k1kpe/n+l8pQW3pgxjRZQbnesfk1DSQpVV7pQ98VEe0EtK4LD79cFg576z6epzA/5WsKv5Gm866TD2tkH2+kvA==}
+    engines: {node: '>=6.9.0'}
+
   '@babel/helper-validator-identifier@7.29.7':
     resolution: {integrity: sha512-qehxGkRj55h/ff8EMaJ+cYhyaKlHIxqYDn682wQD7RNp9UujOQsHog2uS0r2vzr4pW+sXf90NeeayjcNaX3fFg==}
     engines: {node: '>=6.9.0'}
@@ -1324,6 +1329,10 @@ packages:
 
   '@babel/runtime-corejs3@7.29.7':
     resolution: {integrity: sha512-ppj9ouYku+RX0ljtgZd+KMO5mkM2bCqg8H2PYAFWnLsHEIKIdRojqbJ2i3eVHrisuxy7nOFCmngTDdWtUCdXUQ==}
+    engines: {node: '>=6.9.0'}
+
+  '@babel/runtime@7.29.20':
+    resolution: {integrity: sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ==}
     engines: {node: '>=6.9.0'}
 
   '@babel/runtime@7.29.7':
@@ -1916,8 +1925,8 @@ packages:
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
 
-  '@kuralle-agents/cf-agent@0.30.3':
-    resolution: {integrity: sha512-R6KtsznwgQzotRK7Iz/8PmrTi/nRTZq8I/Z7X1YwZcMjyP1AFG4qdsCeIIkUAOW1JZmj6YzJs0HrUNPVsg7RpA==}
+  '@kuralle-agents/cf-agent@0.31.0':
+    resolution: {integrity: sha512-MwDH5kcRacai2uu86aGWJJ4afZY9IAQwhrVlq20P/Z3XCmC6Usdo1RqQpHlgmuHWFOSYOQ3otUQKwKEipyY0Qw==}
     engines: {node: '>=22'}
     peerDependencies:
       agents: '>=0.37.0 <1.0.0'
@@ -1929,25 +1938,25 @@ packages:
       ai: ^7.0.0
       zod: ^4.1.8
 
-  '@kuralle-agents/core@0.30.3':
-    resolution: {integrity: sha512-5Gqt4T1IfBAGSpTiI21LSh00baEc/1nifFem0orQA4isD/Zh1OFUjVLwO3SdOZpZ305JH8lDotUGcr1qtg1/HQ==}
+  '@kuralle-agents/core@0.31.0':
+    resolution: {integrity: sha512-XEzVa9tWbFdOOc8EE0/YMaYhnUn6eGesGlGBoyOgEmS8X9Py2RTXBFp94NdInGeWVDSjfRCxltsYBkI/Qz+DPw==}
     peerDependencies:
       ai: ^7.0.0
       zod: ^4.1.8
 
-  '@kuralle-agents/deployment@0.30.3':
-    resolution: {integrity: sha512-Ok1/9eyhj5gYH9fvV5Rpx8inhsblCtiyhLgC15hCgJMOfg9Sv+QlcMVb6D34vOu/ea8O4uHl2ZPIUql1iKpfVA==}
+  '@kuralle-agents/deployment@0.31.0':
+    resolution: {integrity: sha512-j4mO9LZ7d8rugHXQ1GfQhQOaxiibkrzbO5ttR2HHXjPD0g68jKYarXPGnJXlFmNnzgaN/RDGifQz85cavw5s8w==}
     peerDependencies:
       ai: ^7.0.0
       zod: ^4.1.8
 
-  '@kuralle-agents/fs@0.30.3':
-    resolution: {integrity: sha512-2FlSZ8LYRV/2KF19VNVrUyyLaJzOCrizXRcUFfpDEVG6BSMCQFXAsmDg/2M29sU3mkVNBiw/uio2uIXD2TcLag==}
+  '@kuralle-agents/fs@0.31.0':
+    resolution: {integrity: sha512-hSociH/+qL5J7QyNi2nhAgNOCl8LvP/dFbcTCDgdvxIgZA+N/Tu7q8PpWrRzBFqTHJQ+dK9SZBrzJxsF5sTNwQ==}
     peerDependencies:
       zod: ^4.1.8
 
-  '@kuralle-agents/messaging@0.30.3':
-    resolution: {integrity: sha512-y1KI0CIcMzaRPJHYb5n5IeYKdL+8uAOlUtGILM6bQYR/Xpw8HzEITV5oM8+jFB1O+jCdaw6VCAfgo+TTNMMfGA==}
+  '@kuralle-agents/messaging@0.31.0':
+    resolution: {integrity: sha512-u87l4bsQtwCTPLVoEAsFaXsfG65lD+8e9C/2JQOptEGmJoRoM2CIDcmnnG3c7IlsEQtLZKLC+N9RhVKSl121dA==}
 
   '@kuralle-agents/rag@0.28.0':
     resolution: {integrity: sha512-6YIOf5cjXqREQlxkoigiXEMc144IEQ1u+h96fMjjc7deSOSN/MU0IbjyT0IFwc5Hf7SH2vjjKxuAVe+eHA2utA==}
@@ -2004,11 +2013,12 @@ packages:
     resolution: {integrity: sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA==}
     engines: {node: '>=20'}
 
-  '@napi-rs/wasm-runtime@1.1.6':
-    resolution: {integrity: sha512-ZLv/JdUfkvOy9eCnnBaGfiO+XimbjebAeO+MRQqD/B+FR1tnRN0tpKSJHRbE8sFfS6aqsXZ67TQjfwfsxULVbg==}
+  '@napi-rs/wasm-runtime@1.3.1':
+    resolution: {integrity: sha512-HwDMQm8QfcE7bkg1ufyYB6N+cQ6weleHcU7WDwqviUmO5NLdxQCVd+TSXuLuor5moiGiH74mYsJUNhyI21wjzQ==}
+    engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
     peerDependencies:
-      '@emnapi/core': ^1.7.1
-      '@emnapi/runtime': ^1.7.1
+      '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6 || 2.0.0-rc.1
+      '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6 || 2.0.0-rc.1
 
   '@opentelemetry/api@1.9.1':
     resolution: {integrity: sha512-gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q==}
@@ -2480,8 +2490,8 @@ packages:
   '@rolldown/pluginutils@1.0.0-rc.3':
     resolution: {integrity: sha512-eybk3TjzzzV97Dlj5c+XrBFW57eTNhzod66y9HrBlzJ6NsCrWCp/2kaPS3K9wJmurBC0Tdw4yPjXKZqlznim3Q==}
 
-  '@rolldown/pluginutils@1.0.1':
-    resolution: {integrity: sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw==}
+  '@rolldown/pluginutils@1.1.2':
+    resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
 
   '@rollup/pluginutils@5.4.0':
     resolution: {integrity: sha512-MfPp06CjRLfXQ3wY0R8vJDYBy/MvVcc9OulEfR0B8Iv9ko+GCNaRZ+EpJYFl27LhKsZK0o420sYCRHCjfCgeUg==}
@@ -2819,8 +2829,8 @@ packages:
       '@types/react-dom':
         optional: true
 
-  '@tybys/wasm-util@0.10.3':
-    resolution: {integrity: sha512-F3fo1MYrRJYL3zER0OUOmkutjr1Vp23m7OsSgp7nq4SP6OqX6C/56XFIPAl5bt3zaBRjmW7SGz3u/6LwFpYcOg==}
+  '@tybys/wasm-util@0.11.3':
+    resolution: {integrity: sha512-XH2aTATkLWMdOSvCl33Ntplqo75WQThGtsY1Qo7Fw7tMVh4HimC06fVYlZnErRZbBUNvmK5caxo3CZJxyHTsiQ==}
 
   '@types/aria-query@5.0.4':
     resolution: {integrity: sha512-rfT93uj5s0PRL7EzccGMs3brplhcrghnDoV26NqKhCAS1hVo+WdNsPvE/yb6ilfr5hi2MEk6d5EWJTKdxg8jVw==}
@@ -3218,6 +3228,11 @@ packages:
     engines: {node: '>=6.0.0'}
     hasBin: true
 
+  baseline-browser-mapping@2.11.46:
+    resolution: {integrity: sha512-Jk24mGVzPSBapc3c6BQYCfVl0utM/TSF2m45rv7N751py9N6Xyfu+gDyAXEUxxREstjLmpCgHq4ucYuQaP9BQQ==}
+    engines: {node: '>=6.0.0'}
+    hasBin: true
+
   bcp-47-match@2.0.3:
     resolution: {integrity: sha512-JtTezzbAibu8G0R9op9zb3vcWZd9JF6M0xOYGPn0fNCd7wOpRB1mU2mH9T8gaBGbAAyIIVgB2G7xG0GP98zMAQ==}
 
@@ -3250,6 +3265,11 @@ packages:
     engines: {node: ^6 || ^7 || ^8 || ^9 || ^10 || ^11 || ^12 || >=13.7}
     hasBin: true
 
+  browserslist@4.30.0:
+    resolution: {integrity: sha512-t4ozzUM4hG9tl8A7aKwCVFmXBSbKDkYeduivsnuYQ50ZremInN4uYkxAq4AnwqLxOp03cC4cMf3Dl2VkCxOUEQ==}
+    engines: {node: ^6 || ^7 || ^8 || ^9 || ^10 || ^11 || ^12 || >=13.7}
+    hasBin: true
+
   buffer-equal-constant-time@1.0.1:
     resolution: {integrity: sha512-zRpUiDwd/xk6ADqPMATG8vc9VPrkck7T07OIx0gnjmJAnHnTVXNQG3vfvWNuiZIkwu9KrKdA1iJKfsfTVxE6NA==}
 
@@ -3263,6 +3283,9 @@ packages:
 
   caniuse-lite@1.0.30001793:
     resolution: {integrity: sha512-iwSsYWaCOoh26cV8NwNRViHlrfUvYsHDfRVcbtmw0Kg6PJIZZXwMkj1442FYLBGkeUf1juAsU3DTfxW579mrPA==}
+
+  caniuse-lite@1.0.30001835:
+    resolution: {integrity: sha512-IG9v1v4TDMba/t3JZ1D1z1N+t2WIkFg3OnHbYwKR0tgbFbDK86BjYKUF1tPV4AzSESzvrSEDCPHvNs6oL5oyww==}
 
   capnweb@0.12.0:
     resolution: {integrity: sha512-jgZ/LMtMVTi+RVlooIslH78Gg23XbDTdvcLghWx3oz17D6u5GuJARt+uhZk/wcTo+f81eeabfnow4d3zLBj+JQ==}
@@ -3374,6 +3397,10 @@ packages:
 
   cross-spawn@7.0.6:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+    engines: {node: '>= 8'}
+
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
   crossws@0.3.5:
@@ -3536,6 +3563,9 @@ packages:
   electron-to-chromium@1.5.368:
     resolution: {integrity: sha512-7RckJJK4uESJF9PxvfMWd3TGqIiieUTG4HxnKaKuIpGbcr+r2ZEB3g2gAhCP3Fqm42vJSzLfgab9eva/C4/XVw==}
 
+  electron-to-chromium@1.5.515:
+    resolution: {integrity: sha512-WF3ablRiaduQgpJUG2CaaZE/mE9KoJJoe7vbcZ8SgxD1eo3iSEANlgo7UOl34qFxhsFjxq+/9AISR3ySEnrdqw==}
+
   empathic@2.1.0:
     resolution: {integrity: sha512-AnfC1ATldl49/cvZdLPDjBfrRNwbDO05aibiOtzQu3qtlbJtomNLhF30HEtn/7iBz50dlMECqATo3fG0LrdEgw==}
     engines: {node: '>=14'}
@@ -3686,6 +3716,10 @@ packages:
 
   eventsource-parser@3.1.1:
     resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
+    engines: {node: '>=18.0.0'}
+
+  eventsource-parser@3.1.2:
+    resolution: {integrity: sha512-/5t4SYyW9BKNYLq0xUpyZlEILwcKHo60oz4fQWIUuLiWuP1rCOfEj+yKX2Yby2dgwFW+Uz3mGPN+VUKIXq+FYA==}
     engines: {node: '>=18.0.0'}
 
   eventsource@3.0.7:
@@ -4120,8 +4154,8 @@ packages:
     resolution: {integrity: sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==}
     hasBin: true
 
-  jose@6.2.3:
-    resolution: {integrity: sha512-YYVDInQKFJfR/xa3ojUTl8c2KoTwiL1R5Wg9YCydwH0x0B9grbzlg5HC7mMjCtUJjbQ/YnGEZIhI5tCgfTb4Hw==}
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
   jpeg-js@0.4.4:
     resolution: {integrity: sha512-WZzeDOEtTOBK4Mdsar0IqEU5sMr3vSV2RqkAIzUEV2BHnUfKGyswWFPFwK5EeDo93K3FohSHbLAjj0s1Wzd+dg==}
@@ -4596,6 +4630,10 @@ packages:
     resolution: {integrity: sha512-Uzmd6LXpouKo8EUK68IjH4+E01w/hXyV3R3g/geCJo+rXLNfh1xucB+LOzYEOQPSiUK3h/xZf0cQGcSsmyL2Og==}
     engines: {node: '>=18'}
 
+  node-releases@2.0.71:
+    resolution: {integrity: sha512-cStaBkGexA4a3nKGgUOEwSMTmRkRtj6KQGFAPpa/erYWTA72Hkc63mAP1pAC+TA96cdXdGbX5mKDojzdqRR1Kg==}
+    engines: {node: '>=18'}
+
   normalize-path@3.0.0:
     resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}
     engines: {node: '>=0.10.0'}
@@ -4763,8 +4801,8 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
-  pkce-challenge@5.0.1:
-    resolution: {integrity: sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ==}
+  pkce-challenge@5.0.2:
+    resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
     engines: {node: '>=16.20.0'}
 
   platform@1.3.6:
@@ -5247,6 +5285,9 @@ packages:
   tslib@2.8.1:
     resolution: {integrity: sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==}
 
+  tslib@2.9.1:
+    resolution: {integrity: sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==}
+
   tsx@4.22.3:
     resolution: {integrity: sha512-mdoNxBC/cSQObGGVQ5Bpn5i+yv7j68gk3Nfm3wFjcJg3Z0Mix9jzAFfP12prmm5eVGmDKtp0yyArrs0Q+8gZHg==}
     engines: {node: '>=18.0.0'}
@@ -5281,6 +5322,10 @@ packages:
 
   undici-types@7.18.2:
     resolution: {integrity: sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==}
+
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
+    engines: {node: '>=22.19.0'}
 
   undici@8.7.0:
     resolution: {integrity: sha512-N7iQtfyLhIMOFgQubvmLV26svHpO0bqKnAiWotTQCVKCmWrcGbBotPuW1x+xwYZ2VHdSTVUfPQQnlEt1/LouTQ==}
@@ -5396,6 +5441,12 @@ packages:
 
   update-browserslist-db@1.2.3:
     resolution: {integrity: sha512-Js0m9cx+qOgDxo0eMiFGEueWztz+d4+M3rGlmKPT+T4IS/jP4ylw3Nwpu6cpTTP8R1MAC1kF4VbdLt3ARf209w==}
+    hasBin: true
+    peerDependencies:
+      browserslist: '>= 4.21.0'
+
+  update-browserslist-db@1.4.1:
+    resolution: {integrity: sha512-6wmRjs6dnDMdO/Lez70VsBVHFnnKnhH2klppmVds65i3Pf4U93jaxLp789FgG0lJcAdED7bvxPSK5HFDvbMlzQ==}
     hasBin: true
     peerDependencies:
       browserslist: '>= 4.21.0'
@@ -5730,17 +5781,10 @@ snapshots:
 
   '@a2a-js/sdk@1.0.1':
     dependencies:
-      jose: 6.2.3
+      jose: 6.3.1
       uuid: 11.1.1
 
   '@adobe/css-tools@4.5.0': {}
-
-  '@ai-sdk/gateway@4.0.180(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.43
-      '@ai-sdk/provider-utils': 5.0.99(zod@4.4.3)
-      '@vercel/oidc': 6.0.4
-      zod: 4.4.3
 
   '@ai-sdk/gateway@4.0.180(zod@4.6.7)':
     dependencies:
@@ -5749,23 +5793,11 @@ snapshots:
       '@vercel/oidc': 6.0.4
       zod: 4.6.7
 
-  '@ai-sdk/openai@4.0.144(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.43
-      '@ai-sdk/provider-utils': 5.0.99(zod@4.4.3)
-      zod: 4.4.3
-
   '@ai-sdk/openai@4.0.144(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 4.0.43
       '@ai-sdk/provider-utils': 5.0.99(zod@4.6.7)
       zod: 4.6.7
-
-  '@ai-sdk/otel@1.0.211(ai@7.1.20(zod@4.4.3))':
-    dependencies:
-      '@ai-sdk/provider': 4.0.43
-      '@opentelemetry/api': 1.9.1
-      ai: 7.1.20(zod@4.4.3)
 
   '@ai-sdk/otel@1.0.211(ai@7.1.20(zod@4.6.7))':
     dependencies:
@@ -5773,45 +5805,21 @@ snapshots:
       '@opentelemetry/api': 1.9.1
       ai: 7.1.20(zod@4.6.7)
 
-  '@ai-sdk/provider-utils@4.0.69(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 3.0.19
-      '@standard-schema/spec': 1.1.0
-      eventsource-parser: 3.1.1
-      undici: 8.7.0
-      zod: 4.4.3
-
   '@ai-sdk/provider-utils@4.0.69(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
-      eventsource-parser: 3.1.1
-      undici: 8.7.0
+      eventsource-parser: 3.1.2
+      undici: 8.14.1
       zod: 4.6.7
-
-  '@ai-sdk/provider-utils@5.0.92(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.40
-      '@standard-schema/spec': 1.1.0
-      '@workflow/serde': 4.1.0
-      eventsource-parser: 3.1.1
-      zod: 4.4.3
 
   '@ai-sdk/provider-utils@5.0.92(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 4.0.40
       '@standard-schema/spec': 1.1.0
       '@workflow/serde': 4.1.0
-      eventsource-parser: 3.1.1
+      eventsource-parser: 3.1.2
       zod: 4.6.7
-
-  '@ai-sdk/provider-utils@5.0.99(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.43
-      '@standard-schema/spec': 1.1.0
-      '@workflow/serde': 4.1.0
-      eventsource-parser: 3.1.1
-      zod: 4.4.3
 
   '@ai-sdk/provider-utils@5.0.99(zod@4.6.7)':
     dependencies:
@@ -6015,6 +6023,12 @@ snapshots:
       is-wsl: 3.1.1
       which-pm-runs: 1.1.0
 
+  '@babel/code-frame@7.29.20':
+    dependencies:
+      '@babel/helper-validator-identifier': 7.29.20
+      js-tokens: 4.0.0
+      picocolors: 1.1.1
+
   '@babel/code-frame@7.29.7':
     dependencies:
       '@babel/helper-validator-identifier': 7.29.7
@@ -6103,7 +6117,7 @@ snapshots:
     dependencies:
       '@babel/compat-data': 8.1.7
       '@babel/helper-validator-option': 8.1.5
-      browserslist: 4.28.2
+      browserslist: 4.30.0
       flru: 1.0.2
       verkit: 0.5.0
 
@@ -6170,6 +6184,8 @@ snapshots:
 
   '@babel/helper-string-parser@8.1.8': {}
 
+  '@babel/helper-validator-identifier@7.29.20': {}
+
   '@babel/helper-validator-identifier@7.29.7': {}
 
   '@babel/helper-validator-identifier@8.1.8': {}
@@ -6221,6 +6237,8 @@ snapshots:
   '@babel/runtime-corejs3@7.29.7':
     dependencies:
       core-js-pure: 3.49.0
+
+  '@babel/runtime@7.29.20': {}
 
   '@babel/runtime@7.29.7': {}
 
@@ -6288,9 +6306,9 @@ snapshots:
       fast-wrap-ansi: 0.2.2
       sisteransi: 1.0.5
 
-  '@cloudflare/ai-chat@0.13.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(ai@7.1.20(zod@4.6.7))(react@19.2.7)':
+  '@cloudflare/ai-chat@0.13.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(ai@7.1.20(zod@4.6.7))(react@19.2.7)':
     dependencies:
-      agents: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
+      agents: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
       ai: 7.1.20(zod@4.6.7)
       nanoid: 5.1.16
     optionalDependencies:
@@ -6352,7 +6370,7 @@ snapshots:
   '@emnapi/core@1.11.1':
     dependencies:
       '@emnapi/wasi-threads': 1.2.2
-      tslib: 2.8.1
+      tslib: 2.9.1
     optional: true
 
   '@emnapi/runtime@1.11.1':
@@ -6362,7 +6380,7 @@ snapshots:
 
   '@emnapi/wasi-threads@1.2.2':
     dependencies:
-      tslib: 2.8.1
+      tslib: 2.9.1
     optional: true
 
   '@esbuild/aix-ppc64@0.28.1':
@@ -6684,38 +6702,30 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kuralle-agents/cf-agent@0.30.3(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)':
+  '@kuralle-agents/cf-agent@0.31.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)':
     dependencies:
-      '@cloudflare/ai-chat': 0.13.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(ai@7.1.20(zod@4.6.7))(react@19.2.7)
-      '@kuralle-agents/core': 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-agents/deployment': 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-agents/fs': 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-agents/messaging': 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      agents: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
+      '@cloudflare/ai-chat': 0.13.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(ai@7.1.20(zod@4.6.7))(react@19.2.7)
+      '@kuralle-agents/core': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/deployment': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/fs': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/messaging': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      agents: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
       ai: 7.1.20(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@ai-sdk/react'
       - react
 
-  '@kuralle-agents/core@0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3)':
+  '@kuralle-agents/core@0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/otel': 1.0.211(ai@7.1.20(zod@4.4.3))
+      '@ai-sdk/otel': 1.0.211(ai@7.1.20(zod@4.6.7))
       '@opentelemetry/api': 1.9.1
-      ai: 7.1.20(zod@4.4.3)
+      ai: 7.1.20(zod@4.6.7)
       chrono-node: 2.9.1
       yaml: 2.9.0
-      zod: 4.4.3
+      zod: 4.6.7
 
-  '@kuralle-agents/core@0.30.3(ai@7.1.20(zod@4.4.3))(zod@4.4.3)':
-    dependencies:
-      '@ai-sdk/otel': 1.0.211(ai@7.1.20(zod@4.4.3))
-      '@opentelemetry/api': 1.9.1
-      ai: 7.1.20(zod@4.4.3)
-      yaml: 2.9.1
-      zod: 4.4.3
-
-  '@kuralle-agents/core@0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
+  '@kuralle-agents/core@0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
       '@ai-sdk/otel': 1.0.211(ai@7.1.20(zod@4.6.7))
       '@opentelemetry/api': 1.9.1
@@ -6723,38 +6733,38 @@ snapshots:
       yaml: 2.9.1
       zod: 4.6.7
 
-  '@kuralle-agents/deployment@0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
+  '@kuralle-agents/deployment@0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@kuralle-agents/core': 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-agents/fs': 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/core': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/fs': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       ai: 7.1.20(zod@4.6.7)
       semver: 7.8.1
       zod: 4.6.7
 
-  '@kuralle-agents/fs@0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
+  '@kuralle-agents/fs@0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@kuralle-agents/core': 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/core': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - ai
 
-  '@kuralle-agents/messaging@0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
+  '@kuralle-agents/messaging@0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@kuralle-agents/core': 0.30.3(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/core': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       hono: 4.12.29
     transitivePeerDependencies:
       - ai
       - zod
 
-  '@kuralle-agents/rag@0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3)':
+  '@kuralle-agents/rag@0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@kuralle-agents/core': 0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
-      ai: 7.1.20(zod@4.4.3)
-      zod: 4.4.3
+      '@kuralle-agents/core': 0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      ai: 7.1.20(zod@4.6.7)
+      zod: 4.6.7
 
-  '@kuralle-agents/vectorize-store@0.28.0(@kuralle-agents/rag@0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3))':
+  '@kuralle-agents/vectorize-store@0.28.0(@kuralle-agents/rag@0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))':
     dependencies:
-      '@kuralle-agents/rag': 0.28.0(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
+      '@kuralle-agents/rag': 0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
 
   '@lukeed/csprng@1.1.0': {}
 
@@ -6762,60 +6772,13 @@ snapshots:
     dependencies:
       '@lukeed/csprng': 1.1.0
 
-  '@mastra/cloudflare@1.4.1(@cloudflare/workers-types@4.20260702.1)(@mastra/core@1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3))':
+  '@mastra/cloudflare@1.4.1(@cloudflare/workers-types@4.20260702.1)(@mastra/core@1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))':
     dependencies:
       '@cloudflare/workers-types': 4.20260702.1
-      '@mastra/core': 1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
+      '@mastra/core': 1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       cloudflare: 5.2.0
     transitivePeerDependencies:
       - encoding
-
-  '@mastra/core@1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3)':
-    dependencies:
-      '@a2a-js/sdk-v0_3': '@a2a-js/sdk@0.3.14'
-      '@a2a-js/sdk-v1': '@a2a-js/sdk@1.0.1'
-      '@ai-sdk/provider-utils-v6': '@ai-sdk/provider-utils@4.0.69(zod@4.4.3)'
-      '@ai-sdk/provider-utils-v7': '@ai-sdk/provider-utils@5.0.92(zod@4.4.3)'
-      '@ai-sdk/provider-v5': '@ai-sdk/provider@2.0.5'
-      '@ai-sdk/provider-v6': '@ai-sdk/provider@3.0.19'
-      '@ai-sdk/provider-v7': '@ai-sdk/provider@4.0.40'
-      '@isaacs/ttlcache': 2.1.5
-      '@lukeed/uuid': 2.0.1
-      '@mastra/schema-compat': 1.4.4(zod@4.4.3)
-      '@standard-schema/spec': 1.1.0
-      '@types/json-schema': 7.0.15
-      chat: 4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
-      croner: 10.0.1
-      dotenv: 17.4.2
-      execa: 9.6.1
-      fastq: 1.20.5
-      hono: 4.12.29
-      ignore: 7.0.18
-      jpeg-js: 0.4.4
-      json-schema: 0.4.0
-      lru-cache: 11.6.6
-      openapi-types: 12.1.3
-      p-map: 7.1.2
-      p-retry: 7.1.1
-      picomatch: 4.0.7
-      posthog-node: 5.74.0(@opentelemetry/api@1.9.1)
-      re2js: 2.13.0
-      ws: 8.21.0
-      xxhash-wasm: 1.1.0
-      yaml: 2.9.1
-      zod: 4.4.3
-    transitivePeerDependencies:
-      - '@bufbuild/protobuf'
-      - '@grpc/grpc-js'
-      - '@opentelemetry/api'
-      - '@react-email/render'
-      - ai
-      - bufferutil
-      - express
-      - rxjs
-      - supports-color
-      - utf-8-validate
-      - workflow
 
   '@mastra/core@1.91.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
@@ -6864,12 +6827,6 @@ snapshots:
       - utf-8-validate
       - workflow
 
-  '@mastra/schema-compat@1.4.4(zod@4.4.3)':
-    dependencies:
-      json-schema-to-zod: 2.8.1
-      zod: 4.4.3
-      zod-from-json-schema: 0.5.2
-
   '@mastra/schema-compat@1.4.4(zod@4.6.7)':
     dependencies:
       json-schema-to-zod: 2.8.1
@@ -6910,22 +6867,22 @@ snapshots:
     dependencies:
       '@modelcontextprotocol/core': 2.6.0
       '@opentelemetry/api': 1.9.1
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       eventsource: 3.0.7
-      eventsource-parser: 3.1.1
-      jose: 6.2.3
-      pkce-challenge: 5.0.1
+      eventsource-parser: 3.1.2
+      jose: 6.3.1
+      pkce-challenge: 5.0.2
       zod: 4.6.7
 
   '@modelcontextprotocol/core@2.6.0':
     dependencies:
       zod: 4.6.7
 
-  '@napi-rs/wasm-runtime@1.1.6(@emnapi/core@1.11.1)(@emnapi/runtime@1.11.1)':
+  '@napi-rs/wasm-runtime@1.3.1(@emnapi/core@1.11.1)(@emnapi/runtime@1.11.1)':
     dependencies:
       '@emnapi/core': 1.11.1
       '@emnapi/runtime': 1.11.1
-      '@tybys/wasm-util': 0.10.3
+      '@tybys/wasm-util': 0.11.3
     optional: true
 
   '@opentelemetry/api@1.9.1': {}
@@ -7262,7 +7219,7 @@ snapshots:
     dependencies:
       '@emnapi/core': 1.11.1
       '@emnapi/runtime': 1.11.1
-      '@napi-rs/wasm-runtime': 1.1.6(@emnapi/core@1.11.1)(@emnapi/runtime@1.11.1)
+      '@napi-rs/wasm-runtime': 1.3.1(@emnapi/core@1.11.1)(@emnapi/runtime@1.11.1)
     optional: true
 
   '@rolldown/binding-win32-arm64-msvc@1.1.5':
@@ -7271,27 +7228,27 @@ snapshots:
   '@rolldown/binding-win32-x64-msvc@1.1.5':
     optional: true
 
-  '@rolldown/plugin-babel@0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))':
+  '@rolldown/plugin-babel@0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.20)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))':
     dependencies:
       '@babel/core': 8.1.9
       picomatch: 4.0.7
       rolldown: 1.1.5
     optionalDependencies:
-      '@babel/runtime': 7.29.7
+      '@babel/runtime': 7.29.20
       vite: 6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1)
 
-  '@rolldown/plugin-babel@0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))':
+  '@rolldown/plugin-babel@0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.20)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))':
     dependencies:
       '@babel/core': 8.1.9
       picomatch: 4.0.7
       rolldown: 1.1.5
     optionalDependencies:
-      '@babel/runtime': 7.29.7
+      '@babel/runtime': 7.29.20
       vite: 6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1)
 
   '@rolldown/pluginutils@1.0.0-rc.3': {}
 
-  '@rolldown/pluginutils@1.0.1': {}
+  '@rolldown/pluginutils@1.1.2': {}
 
   '@rollup/pluginutils@5.4.0(rollup@4.62.2)':
     dependencies:
@@ -7523,8 +7480,8 @@ snapshots:
 
   '@testing-library/dom@10.4.1':
     dependencies:
-      '@babel/code-frame': 7.29.7
-      '@babel/runtime': 7.29.7
+      '@babel/code-frame': 7.29.20
+      '@babel/runtime': 7.29.20
       '@types/aria-query': 5.0.4
       aria-query: 5.3.0
       dom-accessibility-api: 0.5.16
@@ -7551,9 +7508,7 @@ snapshots:
       '@types/react': 19.2.16
       '@types/react-dom': 19.2.3(@types/react@19.2.16)
 
-  '@tybys/wasm-util@0.10.3':
-    dependencies:
-      tslib: 2.8.1
+  '@tybys/wasm-util@0.11.3':
     optional: true
 
   '@types/aria-query@5.0.4': {}
@@ -7852,41 +7807,13 @@ snapshots:
     dependencies:
       humanize-ms: 1.2.1
 
-  agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.4.3))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.4.3):
+  agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7):
     dependencies:
       '@babel/plugin-proposal-decorators': 8.1.7(@babel/core@8.1.9)
       '@cfworker/json-schema': 4.1.1
       '@modelcontextprotocol/client': 2.6.0
       '@opentelemetry/api': 1.9.1
-      '@rolldown/plugin-babel': 0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))
-      capnweb: 0.12.0
-      cron-schedule: 6.0.0
-      devtools-protocol: 0.0.1752859
-      mimetext: 3.0.28
-      nanoid: 5.1.16
-      partysocket: 1.3.0(react@19.2.7)
-      postal-mime: 2.7.6
-      yaml: 2.9.1
-      zod: 4.4.3
-    optionalDependencies:
-      '@ai-sdk/provider': 4.0.43
-      ai: 7.1.20(zod@4.4.3)
-      chat: 4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3)
-      react: 19.2.7
-      vite: 6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1)
-    transitivePeerDependencies:
-      - '@babel/core'
-      - '@babel/plugin-transform-runtime'
-      - '@babel/runtime'
-      - rolldown
-
-  agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7):
-    dependencies:
-      '@babel/plugin-proposal-decorators': 8.1.7(@babel/core@8.1.9)
-      '@cfworker/json-schema': 4.1.1
-      '@modelcontextprotocol/client': 2.6.0
-      '@opentelemetry/api': 1.9.1
-      '@rolldown/plugin-babel': 0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))
+      '@rolldown/plugin-babel': 0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.20)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))
       capnweb: 0.12.0
       cron-schedule: 6.0.0
       devtools-protocol: 0.0.1752859
@@ -7908,13 +7835,13 @@ snapshots:
       - '@babel/runtime'
       - rolldown
 
-  agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.7)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7):
+  agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7):
     dependencies:
       '@babel/plugin-proposal-decorators': 8.1.7(@babel/core@8.1.9)
       '@cfworker/json-schema': 4.1.1
       '@modelcontextprotocol/client': 2.6.0
       '@opentelemetry/api': 1.9.1
-      '@rolldown/plugin-babel': 0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))
+      '@rolldown/plugin-babel': 0.2.3(@babel/core@8.1.9)(@babel/runtime@7.29.20)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))
       capnweb: 0.12.0
       cron-schedule: 6.0.0
       devtools-protocol: 0.0.1752859
@@ -7935,13 +7862,6 @@ snapshots:
       - '@babel/plugin-transform-runtime'
       - '@babel/runtime'
       - rolldown
-
-  ai@7.1.20(zod@4.4.3):
-    dependencies:
-      '@ai-sdk/gateway': 4.0.180(zod@4.4.3)
-      '@ai-sdk/provider': 4.0.43
-      '@ai-sdk/provider-utils': 5.0.99(zod@4.4.3)
-      zod: 4.4.3
 
   ai@7.1.20(zod@4.6.7):
     dependencies:
@@ -8100,6 +8020,8 @@ snapshots:
 
   baseline-browser-mapping@2.10.33: {}
 
+  baseline-browser-mapping@2.11.46: {}
+
   bcp-47-match@2.0.3: {}
 
   bcp-47@2.1.1:
@@ -8132,6 +8054,14 @@ snapshots:
       node-releases: 2.0.47
       update-browserslist-db: 1.2.3(browserslist@4.28.2)
 
+  browserslist@4.30.0:
+    dependencies:
+      baseline-browser-mapping: 2.11.46
+      caniuse-lite: 1.0.30001835
+      electron-to-chromium: 1.5.515
+      node-releases: 2.0.71
+      update-browserslist-db: 1.4.1(browserslist@4.30.0)
+
   buffer-equal-constant-time@1.0.1: {}
 
   cac@6.7.14: {}
@@ -8142,6 +8072,8 @@ snapshots:
       function-bind: 1.1.2
 
   caniuse-lite@1.0.30001793: {}
+
+  caniuse-lite@1.0.30001835: {}
 
   capnweb@0.12.0: {}
 
@@ -8162,23 +8094,6 @@ snapshots:
   character-entities@2.0.2: {}
 
   character-reference-invalid@2.0.1: {}
-
-  chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.4.3))(zod@4.4.3):
-    dependencies:
-      '@chat-adapter/catalog': 4.49.0
-      '@workflow/serde': 4.1.0-beta.2
-      mdast-util-to-string: 4.0.0
-      remark-gfm: 4.0.1
-      remark-parse: 11.0.0
-      remark-stringify: 11.0.0
-      remend: 1.3.0
-      unified: 11.0.5
-    optionalDependencies:
-      '@opentelemetry/api': 1.9.1
-      ai: 7.1.20(zod@4.4.3)
-      zod: 4.4.3
-    transitivePeerDependencies:
-      - supports-color
 
   chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7):
     dependencies:
@@ -8252,6 +8167,12 @@ snapshots:
   croner@10.0.1: {}
 
   cross-spawn@7.0.6:
+    dependencies:
+      path-key: 3.1.1
+      shebang-command: 2.0.0
+      which: 2.0.2
+
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -8396,6 +8317,8 @@ snapshots:
       safe-buffer: 5.2.1
 
   electron-to-chromium@1.5.368: {}
+
+  electron-to-chromium@1.5.515: {}
 
   empathic@2.1.0: {}
 
@@ -8591,9 +8514,11 @@ snapshots:
 
   eventsource-parser@3.1.1: {}
 
+  eventsource-parser@3.1.2: {}
+
   eventsource@3.0.7:
     dependencies:
-      eventsource-parser: 3.1.1
+      eventsource-parser: 3.1.2
 
   execa@5.1.1:
     dependencies:
@@ -9156,7 +9081,7 @@ snapshots:
 
   jiti@2.7.0: {}
 
-  jose@6.2.3: {}
+  jose@6.3.1: {}
 
   jpeg-js@0.4.4: {}
 
@@ -9876,6 +9801,8 @@ snapshots:
 
   node-releases@2.0.47: {}
 
+  node-releases@2.0.71: {}
+
   normalize-path@3.0.0: {}
 
   npm-run-path@4.0.1:
@@ -10044,7 +9971,7 @@ snapshots:
 
   picomatch@4.0.7: {}
 
-  pkce-challenge@5.0.1: {}
+  pkce-challenge@5.0.2: {}
 
   platform@1.3.6: {}
 
@@ -10347,7 +10274,7 @@ snapshots:
   rolldown@1.1.5:
     dependencies:
       '@oxc-project/types': 0.139.0
-      '@rolldown/pluginutils': 1.0.1
+      '@rolldown/pluginutils': 1.1.2
     optionalDependencies:
       '@rolldown/binding-android-arm64': 1.1.5
       '@rolldown/binding-darwin-arm64': 1.1.5
@@ -10624,6 +10551,9 @@ snapshots:
 
   tslib@2.8.1: {}
 
+  tslib@2.9.1:
+    optional: true
+
   tsx@4.22.3:
     dependencies:
       esbuild: 0.28.1
@@ -10647,6 +10577,8 @@ snapshots:
   uncrypto@0.1.3: {}
 
   undici-types@7.18.2: {}
+
+  undici@8.14.1: {}
 
   undici@8.7.0: {}
 
@@ -10740,6 +10672,12 @@ snapshots:
   update-browserslist-db@1.2.3(browserslist@4.28.2):
     dependencies:
       browserslist: 4.28.2
+      escalade: 3.2.0
+      picocolors: 1.1.1
+
+  update-browserslist-db@1.4.1(browserslist@4.30.0):
+    dependencies:
+      browserslist: 4.30.0
       escalade: 3.2.0
       picocolors: 1.1.1
 

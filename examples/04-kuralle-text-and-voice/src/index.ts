@@ -1,5 +1,5 @@
 import { createOpenAI } from "@ai-sdk/openai";
-import { createDurableRuntime, KuralleAgent } from "@kuralle-agents/cf-agent";
+import { KuralleAgent } from "@kuralle-agents/cf-agent";
 import { defineAgent, defineProcedure } from "@kuralle-agents/core";
 import { withVoice } from "@kuralle-syrinx/cf-agents";
 import { DeepgramFluxSTTPlugin, DeepgramTTSPlugin } from "@kuralle-syrinx/deepgram";
@@ -44,21 +44,12 @@ class TextDesk extends KuralleAgent<Env> {
   protected override getDefaultAgentId() {
     return "desk";
   }
-
-  async voiceReasoner() {
-    const sessionId = this.getDurableObjectId();
-    const runtime = await createDurableRuntime(this.getSqlExecutor(), sessionId, {
-      ...this.getRuntimeConfig(),
-      agents: this.getAgents(),
-      defaultAgentId: this.getDefaultAgentId(),
-      defaultWorkingMemoryStore: this.getWorkingMemoryStore(),
-    });
-    return fromKuralleRuntime(runtime, { sessionId });
-  }
 }
 
 export class ClinicDesk extends withVoice<Env, typeof TextDesk>(TextDesk, {
   isVoiceConnection: (request) => new URL(request.url).searchParams.has("voice"),
+  reasoner: (_env, _ctx, agent) =>
+    fromKuralleRuntime(() => agent.getRuntime(), { sessionId: agent.getDurableObjectId() }),
   endpointingOwner: "provider_stt",
   stt: (env) => ({
     plugin: new DeepgramFluxSTTPlugin(createWorkersSocket),

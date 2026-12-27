@@ -33,10 +33,10 @@
     "@kuralle-syrinx/core": "workspace:*"
   },
   "peerDependencies": {
-    "@kuralle-agents/core": ">=0.29.0 <1"
+    "@kuralle-agents/core": ">=0.31.0 <1"
   },
   "devDependencies": {
-    "@kuralle-agents/core": "^0.30.3",
+    "@kuralle-agents/core": "^0.31.0",
     "@kuralle-syrinx/aisdk": "workspace:*",
     "@types/node": "^22.0.0",
     "ai": "^7.0.0",

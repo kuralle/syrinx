@@ -17,7 +17,6 @@ import type {
   UserTurnCommittedPacket,
   VoiceAgentSession,
 } from "@kuralle-syrinx/core";
-import { fromKuralleRuntime, type KuralleRuntimeLike } from "@kuralle-syrinx/kuralle";
 import type { RealtimeAdapter } from "@kuralle-syrinx/realtime";
 import {
   connectionManagedSocket,
@@ -78,7 +77,7 @@ export interface DelegateResultContext<Env = unknown> {
   readonly env: Env;
 }
 
-export interface WithVoiceOptions<Env> {
+export interface WithVoiceOptions<Env, TAgent = unknown> {
   readonly transport?: "edge" | "twilio" | "telnyx";
   readonly twilio?: (env: Env, ctx: VoicePipelineContext) => TwilioControlOptions;
   readonly telnyx?: (env: Env, ctx: VoicePipelineContext) => TelnyxControlOptions;
@@ -93,7 +92,7 @@ export interface WithVoiceOptions<Env> {
   readonly endpointingOwner?: CascadedEndpointingOwner | ((env: Env) => CascadedEndpointingOwner);
   readonly sttForceFinalizeTimeoutMs?: number;
   readonly speculative?: boolean;
-  readonly reasoner?: (env: Env, ctx: VoicePipelineContext) => Reasoner | Promise<Reasoner>;
+  readonly reasoner?: (env: Env, ctx: VoicePipelineContext, agent: TAgent) => Reasoner | Promise<Reasoner>;
   readonly recorder?: (env: Env, ctx: VoicePipelineContext) => EdgeRecorder | undefined;
   readonly backgroundAudio?: BackgroundAudioConfig;
   readonly onToolCallStart?: (ctx: ToolCallStartContext) => void | Promise<void>;
@@ -117,8 +116,6 @@ export interface WithVoiceMembers {
 interface VoiceHostSurface {
   readonly env: unknown;
   readonly name: string;
-  readonly runtime?: unknown;
-  voiceReasoner?(ctx: VoicePipelineContext): Reasoner | Promise<Reasoner>;
   keepAlive(): Promise<() => void>;
   onConnect?(connection: Connection, ctx: ConnectionContext): unknown;
   onMessage?(connection: Connection, message: WSMessage): unknown;
@@ -127,14 +124,6 @@ interface VoiceHostSurface {
 
 function isCarrierTransport(transport: WithVoiceOptions<unknown>["transport"]): boolean {
   return transport === "twilio" || transport === "telnyx";
-}
-
-function isKuralleRuntime(value: unknown): value is KuralleRuntimeLike {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { run?: unknown }).run === "function"
-  );
 }
 
 const MAX_PENDING_USER_TURNS = 64;
@@ -221,7 +210,7 @@ export function createConsultedTurnTracker(cap: number = MAX_CONSULTED_TURNS): {
 
 export function withVoice<Env, TBase extends AgentLike>(
   Base: TBase,
-  options: WithVoiceOptions<Env>,
+  options: WithVoiceOptions<Env, InstanceType<TBase>>,
 ): TBase & Constructor<WithVoiceMembers> {
   const isVoiceConnection = options.isVoiceConnection ?? (() => true);
 
@@ -321,7 +310,7 @@ export function withVoice<Env, TBase extends AgentLike>(
               : { reasonerSessionStore: durable }
             : {}),
         };
-        const reasoner = await this.#resolveReasoner(env, ctx);
+        const reasoner = await options.reasoner?.(env, ctx, this as InstanceType<TBase>);
         const session = buildVoiceSession(options, env, reasoner, ctx, wiring);
         if (usesRealtimeBridge) {
           const persist = (): void => {
@@ -499,15 +488,6 @@ export function withVoice<Env, TBase extends AgentLike>(
         } catch {
         }
       }
-    }
-
-    async #resolveReasoner(env: Env, ctx: VoicePipelineContext): Promise<Reasoner | undefined> {
-      if (options.reasoner) return options.reasoner(env, ctx);
-      const host = this as unknown as VoiceHostSurface;
-      if (host.voiceReasoner) return host.voiceReasoner(ctx);
-      const { runtime } = host;
-      if (isKuralleRuntime(runtime)) return fromKuralleRuntime(runtime, { sessionId: ctx.sessionId });
-      return undefined;
     }
 
     #durable: SqliteReasonerSessionStore | null = null;

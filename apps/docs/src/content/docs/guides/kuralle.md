@@ -5,7 +5,7 @@ description: Let the same Kuralle agent answer text chats and phone or browser c
 
 [Kuralle](https://agents.kuralle.com) is an agent framework on top of the AI SDK. Syrinx can put a voice on a Kuralle agent, so a person can start in a chat, call, and go back to the chat without repeating themselves.
 
-You need Kuralle `0.29.0` or later.
+You need Kuralle `0.31.0` or later.
 
 ## On Node.js
 
@@ -41,7 +41,7 @@ One Durable Object holds the agent, the chat and the call. Your class extends `K
 
 ```ts
 import { createOpenAI } from "@ai-sdk/openai";
-import { createDurableRuntime, KuralleAgent } from "@kuralle-agents/cf-agent";
+import { KuralleAgent } from "@kuralle-agents/cf-agent";
 import { defineAgent, defineProcedure } from "@kuralle-agents/core";
 import { withVoice } from "@kuralle-syrinx/cf-agents";
 import { DeepgramFluxSTTPlugin, DeepgramTTSPlugin } from "@kuralle-syrinx/deepgram";
@@ -86,21 +86,12 @@ class TextDesk extends KuralleAgent<Env> {
   protected override getDefaultAgentId() {
     return "desk";
   }
-
-  async voiceReasoner() {
-    const sessionId = this.getDurableObjectId();
-    const runtime = await createDurableRuntime(this.getSqlExecutor(), sessionId, {
-      ...this.getRuntimeConfig(),
-      agents: this.getAgents(),
-      defaultAgentId: this.getDefaultAgentId(),
-      defaultWorkingMemoryStore: this.getWorkingMemoryStore(),
-    });
-    return fromKuralleRuntime(runtime, { sessionId });
-  }
 }
 
 export class ClinicDesk extends withVoice<Env, typeof TextDesk>(TextDesk, {
   isVoiceConnection: (request) => new URL(request.url).searchParams.has("voice"),
+  reasoner: (_env, _ctx, agent) =>
+    fromKuralleRuntime(() => agent.getRuntime(), { sessionId: agent.getDurableObjectId() }),
   endpointingOwner: "provider_stt",
   stt: (env) => ({
     plugin: new DeepgramFluxSTTPlugin(createWorkersSocket),
@@ -121,7 +112,7 @@ export default {
 
 - **Text** connects to `/agents/clinic-desk/<person>`.
 - **Voice** connects to `/agents/clinic-desk/<person>?voice`. `isVoiceConnection` tells the two apart.
-- **`voiceReasoner()`** builds a Kuralle runtime on the same SQLite storage as the chat.
+- **`reasoner`** gets the agent, and `agent.getRuntime()` is the runtime that answers the chat. A call and a chat share history, tools and one turn lock, so they never answer at the same time. Pass it as a function: a new deployment of your agents then answers the next turn, also during a call.
 
 The endpoint accepts any connection. Check who is calling before you call `routeAgentRequest`.
 
@@ -140,20 +131,19 @@ Kuralle saves a reply when it is written, but a caller may hear only half of it.
 
 ## Confirm before an action
 
-Set `requiresConfirmation: true` on a procedure action, as `book` does above. Kuralle then runs it only after the agent has repeated the details and the person has answered.
+Set `requiresConfirmation: true` on a procedure action, as `book` does above. Kuralle then runs it only after the agent has repeated the details and the person has agreed. Kuralle's model decides whether the answer agrees, which adds one short model call before the action runs. For calls, set a fast but capable `controlModel` on the agent.
 
 On a call, the details must also be heard. If the caller says "yes, yes" over the start of the sentence, the action stays locked and the agent asks again.
-
-The lock covers the turn right after the interruption. If the agent then says something else in full and the caller says "yes" to that, Kuralle allows the action. Ask for the details to be repeated after an interruption in the procedure's `instructions`.
 
 ## Ask staff for approval
 
 When a tool has `needsApproval: true`, the caller hears "I need someone on the team to approve that first." and the call goes on. Change the sentence with `approvalMessage`:
 
 ```ts
-import { fromKuralleRuntime, type KuralleRuntimeLike } from '@kuralle-syrinx/kuralle';
+import type { Runtime } from '@kuralle-agents/core';
+import { fromKuralleRuntime } from '@kuralle-syrinx/kuralle';
 
-export const createReasoner = (runtime: KuralleRuntimeLike, sessionId: string) =>
+export const createReasoner = (runtime: Runtime, sessionId: string) =>
   fromKuralleRuntime(runtime, { sessionId, approvalMessage: 'Let me check that with my manager.' });
 ```
 

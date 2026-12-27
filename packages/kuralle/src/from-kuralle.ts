@@ -1,13 +1,9 @@
-import type { HitlInterrupt, RunOptions, RunStore, StreamPart, TurnHandle } from "@kuralle-agents/core";
+import type { HitlInterrupt, Runtime, StreamPart, TurnHandle } from "@kuralle-agents/core";
 import type { Reasoner, ReasonerTurn, ReasonerUsage, ReasoningPart } from "@kuralle-syrinx/core";
 import { categorizeLlmError, isRecoverable } from "@kuralle-syrinx/core";
-import { HeardConversation, type FinishedToolCall } from "./heard-conversation.js";
+import { HeardConversation } from "./heard-conversation.js";
 
-export interface KuralleRuntimeLike {
-  run(opts: Pick<RunOptions, "input" | "sessionId" | "userId" | "agentId" | "abortSignal" | "historyDelta">): TurnHandle;
-  getSession(sessionId: string): Promise<unknown>;
-  getRunStore(sessionId: string): Pick<RunStore, "getRunState" | "putRunState">;
-}
+type KuralleRuntime = Pick<Runtime, "run" | "getRunStore" | "correctTurn" | "appendHistory">;
 
 export interface FromKuralleRuntimeOptions {
   readonly sessionId: string;
@@ -19,25 +15,32 @@ export interface FromKuralleRuntimeOptions {
 
 const DEFAULT_APPROVAL_MESSAGE = "I need someone on the team to approve that first.";
 
-export function fromKuralleRuntime(runtime: KuralleRuntimeLike, opts: FromKuralleRuntimeOptions): Reasoner {
-  const conversation = new HeardConversation(runtime, opts.sessionId);
+export function fromKuralleRuntime(
+  runtime: KuralleRuntime | (() => Promise<KuralleRuntime>),
+  opts: FromKuralleRuntimeOptions,
+): Reasoner {
+  const currentRuntime = typeof runtime === "function" ? runtime : async () => runtime;
+  const conversation = new HeardConversation(opts.sessionId);
   let previousTurn: Promise<unknown> = Promise.resolve();
 
   async function* stream(turn: ReasonerTurn): AsyncGenerator<ReasoningPart> {
     if (turn.confirmed) await Promise.race([turn.confirmed, aborted(turn.signal)]);
     await previousTurn;
     if (turn.signal.aborted) return;
-    const unsaved = await conversation.open(turn);
+    const kuralle = await currentRuntime();
+    const unsaved = await conversation.open(kuralle, turn);
     if (turn.signal.aborted) return;
-    const handle = runtime.run({
+    const handle = kuralle.run({
       sessionId: opts.sessionId,
       userId: opts.userId,
       agentId: opts.agentId,
+      turnId: turn.turnId,
       abortSignal: turn.signal,
       ...(turn.userText ? { input: turn.userText } : {}),
       ...(unsaved.length > 0 ? { historyDelta: unsaved } : {}),
     });
-    const { events, finished } = follow(handle, (call) => conversation.finishedTool(call));
+    conversation.started(turn.turnId, handle.runId);
+    const { events, finished } = follow(handle);
     previousTurn = finished;
     for await (const part of readTurn(handle, events, turn.signal, opts)) {
       if (part.type === "finish") conversation.answered();
@@ -50,7 +53,7 @@ export function fromKuralleRuntime(runtime: KuralleRuntimeLike, opts: FromKurall
     stream,
     settle: async (heard) => {
       await previousTurn;
-      await conversation.settle(heard);
+      await conversation.settle(await currentRuntime(), heard);
     },
   };
 }
@@ -122,30 +125,18 @@ async function* readTurn(
   yield toErrorPart((await turnFailure(handle)) ?? unansweredError ?? new Error("Kuralle stream ended without a done part"));
 }
 
-function follow(
-  handle: TurnHandle,
-  onToolFinished: (call: FinishedToolCall) => void,
-): { readonly events: AsyncIterable<StreamPart>; readonly finished: Promise<unknown> } {
+function follow(handle: TurnHandle): {
+  readonly events: AsyncIterable<StreamPart>;
+  readonly finished: Promise<unknown>;
+} {
   const unread: StreamPart[] = [];
-  const toolInputs = new Map<string, unknown>();
   let ended = false;
   let failure: unknown;
   let wake = (): void => undefined;
 
-  const noteTool = ({ type, payload }: StreamPart): void => {
-    if (type === "tool-call" && payload.toolCallId && !payload.imperative) {
-      toolInputs.set(payload.toolCallId, payload.args);
-    }
-    if (type === "tool-result" && payload.toolCallId && !payload.preliminary && toolInputs.has(payload.toolCallId)) {
-      const { toolCallId, toolName, result } = payload;
-      onToolFinished({ toolCallId, toolName, input: toolInputs.get(toolCallId), result });
-    }
-  };
-
   const readAll = async (): Promise<void> => {
     try {
       for await (const part of handle.events) {
-        noteTool(part);
         unread.push(part);
         wake();
       }
