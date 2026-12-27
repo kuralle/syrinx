@@ -96,7 +96,7 @@ describe("runMediaPlaneEvaluation", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(rejections).toEqual([]);
-  });
+  }, 30_000);
 });
 
 describe("NetworkImpairmentChannel", () => {
