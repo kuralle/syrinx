@@ -1,0 +1,61 @@
+{
+  "name": "@kuralle-syrinx/guardrails",
+  "version": "8.0.0",
+  "private": false,
+  "description": "Yes/no guardrails for Syrinx voice agents: check a turn, a tool call or a confirmation with a small decision model",
+  "keywords": [
+    "voice",
+    "voice-agent",
+    "speech",
+    "syrinx",
+    "guardrails"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/kuralle/syrinx#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kuralle/syrinx.git",
+    "directory": "packages/guardrails"
+  },
+  "bugs": {
+    "url": "https://github.com/kuralle/syrinx/issues"
+  },
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@kuralle-syrinx/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@kuralle-agents/core": ">=0.31.0 <1"
+  },
+  "peerDependenciesMeta": {
+    "@kuralle-agents/core": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@kuralle-agents/core": "^0.31.0",
+    "@kuralle-syrinx/aisdk": "workspace:*",
+    "@types/node": "^22.0.0",
+    "ai": "^7.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.6",
+    "zod": "^4.1.8"
+  },
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ]
+}

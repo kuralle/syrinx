@@ -58,6 +58,7 @@ export default defineConfig({
             { slug: 'guides/background-observer' },
             { slug: 'guides/background-sound' },
             { slug: 'guides/failover-and-resilience' },
+            { slug: 'guides/guardrails' },
             { slug: 'guides/webrtc-transport' },
             { slug: 'guides/deploy-on-cloudflare' },
           ],
