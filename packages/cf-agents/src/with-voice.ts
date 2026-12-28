@@ -10,7 +10,6 @@ import { InMemorySessionStore } from "@kuralle-syrinx/server-websocket/session-s
 import type {
   AssistantResponseCompletedPacket,
   AssistantResponseInterruptedPacket,
-  IdleTimeoutConfig,
   PipelineBus,
   Reasoner,
   ReasonerMessage,
@@ -29,6 +28,7 @@ import {
   type CascadedEndpointingOwner,
   type CascadedStage,
   type VoicePipelineContext,
+  type VoiceCallOptions,
   type VoiceSessionWiring,
 } from "./build-session.js";
 import { SqliteReasonerSessionStore, type SqlTag } from "./durable-history.js";
@@ -77,7 +77,7 @@ export interface DelegateResultContext<Env = unknown> {
   readonly env: Env;
 }
 
-export interface WithVoiceOptions<Env, TAgent = unknown> {
+export interface WithVoiceOptions<Env, TAgent = unknown> extends VoiceCallOptions {
   readonly transport?: "edge" | "twilio" | "telnyx";
   readonly twilio?: (env: Env, ctx: VoicePipelineContext) => TwilioControlOptions;
   readonly telnyx?: (env: Env, ctx: VoicePipelineContext) => TelnyxControlOptions;
@@ -100,8 +100,6 @@ export interface WithVoiceOptions<Env, TAgent = unknown> {
   readonly onDelegateResult?: (ctx: DelegateResultContext<Env>) => void | Promise<void>;
   readonly onTurn?: (ctx: TurnContext) => void | Promise<void>;
   readonly durableHistory?: boolean;
-  readonly delayCueAfterMs?: number;
-  readonly idleTimeout?: Partial<IdleTimeoutConfig>;
   readonly inputSampleRateHz?: number;
   readonly outputSampleRateHz?: number;
   readonly resumeWindowMs?: number;
@@ -302,8 +300,6 @@ export function withVoice<Env, TBase extends AgentLike>(
         };
         const usesRealtimeBridge = resolveVoiceShape(options) !== "cascade";
         const wiring: VoiceSessionWiring = {
-          ...(options.delayCueAfterMs !== undefined ? { delayCueAfterMs: options.delayCueAfterMs } : {}),
-          ...(options.idleTimeout !== undefined ? { idleTimeout: options.idleTimeout } : {}),
           ...(durable
             ? usesRealtimeBridge
               ? { contextProvider: () => liveHistory }

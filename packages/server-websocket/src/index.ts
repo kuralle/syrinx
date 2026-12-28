@@ -25,9 +25,16 @@ export {
   type TelnyxTransferCommand,
   type TwilioRestCredentials,
   type TelnyxRestCredentials,
+  type RescueOptions,
   type WarmTransferSummarizer,
   type FetchLike,
 } from "./carrier-commands.js";
+export {
+  createTransferDesk,
+  type TransferDesk,
+  type TransferDeskLink,
+  type TransferDeskOptions,
+} from "./transfer-desk.js";
 export { wireCarrierControl, type CarrierControlOptions } from "./wire-carrier-control.js";
 export {
   attachWebRtcSession,

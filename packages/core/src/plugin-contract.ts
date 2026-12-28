@@ -41,6 +41,10 @@ export interface VoicePlugin {
 
   bindIuLedger?(ledger: import("./iu-ledger.js").IuLedger): void;
 
+  bindIsListening?(isListening: () => boolean): void;
+
+  readonly watchesFirstAudio?: boolean;
+
   bindTranscriptViews?(views: import("./transcript-views.js").TranscriptViews): void;
 
   initialize(bus: PipelineBus, config: PluginConfig): Promise<void>;

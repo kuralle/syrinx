@@ -79,6 +79,8 @@ export interface TelnyxTransferCommand {
   readonly method: "POST";
   readonly json: {
     readonly to: string;
+    readonly timeout_secs?: number;
+    readonly audio_url?: string;
     readonly command_id?: string;
     readonly client_state?: string;
     readonly webhook_url?: string;
@@ -88,19 +90,68 @@ export interface TelnyxTransferCommand {
 
 export type TransferCommand = TwilioTransferCommand | TelnyxTransferCommand;
 
+export interface RescueOptions {
+  readonly say?: string;
+  readonly transferTo?: string;
+  readonly language?: string;
+}
+
+export interface TwilioBriefingLinks {
+  readonly briefingUrl: string;
+  readonly afterUrl: string;
+  readonly ringSeconds: number;
+}
+
+export interface TwilioRescueCommand {
+  readonly carrier: "twilio";
+  readonly kind: "rescue";
+  readonly path: string;
+  readonly method: "POST";
+  readonly form: {
+    readonly Twiml: string;
+  };
+}
+
+export interface TelnyxSpeakCommand {
+  readonly carrier: "telnyx";
+  readonly kind: "speak";
+  readonly path: string;
+  readonly method: "POST";
+  readonly json: {
+    readonly payload: string;
+    readonly voice: string;
+    readonly language: string;
+  };
+}
+
+export interface TelnyxHangUpCommand {
+  readonly carrier: "telnyx";
+  readonly kind: "hangup";
+  readonly path: string;
+  readonly method: "POST";
+  readonly json: Record<string, never>;
+}
+
+export type TwilioCommand = TwilioSendDigitsCommand | TwilioTransferCommand | TwilioRescueCommand;
+export type TelnyxCommand =
+  | TelnyxSendDtmfCommand
+  | TelnyxTransferCommand
+  | TelnyxSpeakCommand
+  | TelnyxHangUpCommand;
+
 export function buildTwilioTransfer(
   callSid: string,
   packet: Pick<CallTransferPacket, "mode" | "target" | "summary">,
-  opts?: { readonly redirectUrl?: string },
+  opts?: { readonly redirectUrl?: string; readonly briefing?: TwilioBriefingLinks },
 ): TwilioTransferCommand {
-  const twiml = twilioTransferTwiml(packet);
+  const twiml = twilioTransferTwiml(packet, opts?.briefing);
   return {
     carrier: "twilio",
     kind: "transfer",
     mode: packet.mode,
     path: `/Calls/${encodeURIComponent(callSid)}.json`,
     method: "POST",
-    form: opts?.redirectUrl
+    form: opts?.redirectUrl && !opts.briefing
       ? { Url: opts.redirectUrl, Method: "POST" }
       : { Twiml: twiml },
     twiml,
@@ -111,7 +162,12 @@ export function buildTwilioTransfer(
 export function buildTelnyxTransfer(
   callControlId: string,
   packet: Pick<CallTransferPacket, "mode" | "target" | "summary">,
-  opts?: { readonly webhookUrl?: string; readonly commandId?: string },
+  opts?: {
+    readonly webhookUrl?: string;
+    readonly commandId?: string;
+    readonly ringSeconds?: number;
+    readonly audioUrl?: string;
+  },
 ): TelnyxTransferCommand {
   const clientState =
     packet.mode === "warm" && packet.summary
@@ -125,6 +181,8 @@ export function buildTelnyxTransfer(
     method: "POST",
     json: {
       to: packet.target,
+      ...(opts?.ringSeconds !== undefined ? { timeout_secs: opts.ringSeconds } : {}),
+      ...(opts?.audioUrl ? { audio_url: opts.audioUrl } : {}),
       ...(opts?.commandId ? { command_id: opts.commandId } : {}),
       ...(clientState ? { client_state: clientState } : {}),
       ...(opts?.webhookUrl ? { webhook_url: opts.webhookUrl } : {}),
@@ -133,16 +191,60 @@ export function buildTelnyxTransfer(
   };
 }
 
-function twilioTransferTwiml(packet: Pick<CallTransferPacket, "mode" | "target" | "summary">): string {
-  const target = escapeXml(packet.target);
-  if (packet.target.startsWith("sip:")) {
-    return `<Response><Dial><Sip>${target}</Sip></Dial></Response>`;
-  }
-  const warmNote =
-    packet.mode === "warm" && packet.summary
-      ? `<!-- warm-handoff: ${escapeXml(packet.summary)} -->`
-      : "";
-  return `<Response>${warmNote}<Dial>${target}</Dial></Response>`;
+export function buildTwilioRescue(callSid: string, rescue: RescueOptions): TwilioRescueCommand {
+  const speech = rescue.say ? sayTwiml(rescue.say, rescue.language) : "";
+  const ending = rescue.transferTo ? dialTwiml(rescue.transferTo) : "<Hangup/>";
+  return {
+    carrier: "twilio",
+    kind: "rescue",
+    path: `/Calls/${encodeURIComponent(callSid)}.json`,
+    method: "POST",
+    form: { Twiml: `<Response>${speech}${ending}</Response>` },
+  };
+}
+
+export function buildTelnyxSpeak(callControlId: string, text: string, language = "en-US"): TelnyxSpeakCommand {
+  return {
+    carrier: "telnyx",
+    kind: "speak",
+    path: `/v2/calls/${encodeURIComponent(callControlId)}/actions/speak`,
+    method: "POST",
+    json: { payload: text, voice: "female", language },
+  };
+}
+
+export function buildTelnyxHangUp(callControlId: string): TelnyxHangUpCommand {
+  return {
+    carrier: "telnyx",
+    kind: "hangup",
+    path: `/v2/calls/${encodeURIComponent(callControlId)}/actions/hangup`,
+    method: "POST",
+    json: {},
+  };
+}
+
+function twilioTransferTwiml({ target }: Pick<CallTransferPacket, "target">, briefing?: TwilioBriefingLinks): string {
+  if (!briefing) return `<Response>${dialTwiml(target)}</Response>`;
+  const { briefingUrl, afterUrl, ringSeconds } = briefing;
+  const noun = isSipAddress(target) ? "Sip" : "Number";
+  return (
+    `<Response><Dial timeout="${String(ringSeconds)}" answerOnBridge="true" action="${escapeXml(afterUrl)}">` +
+    `<${noun} url="${escapeXml(briefingUrl)}">${escapeXml(target)}</${noun}></Dial></Response>`
+  );
+}
+
+function dialTwiml(target: string): string {
+  const callee = escapeXml(target);
+  return isSipAddress(target) ? `<Dial><Sip>${callee}</Sip></Dial>` : `<Dial>${callee}</Dial>`;
+}
+
+function isSipAddress(target: string): boolean {
+  return target.startsWith("sip:");
+}
+
+export function sayTwiml(text: string, language?: string): string {
+  const spokenIn = language ? ` language="${escapeXml(language)}"` : "";
+  return `<Say${spokenIn}>${escapeXml(text)}</Say>`;
 }
 
 export interface TwilioRestCredentials {
@@ -160,7 +262,7 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 export async function dispatchTwilioCommand(
   creds: TwilioRestCredentials,
-  command: TwilioSendDigitsCommand | TwilioTransferCommand,
+  command: TwilioCommand,
   fetchImpl: FetchLike = globalThis.fetch.bind(globalThis),
 ): Promise<Response> {
   const base =
@@ -181,7 +283,7 @@ export async function dispatchTwilioCommand(
 
 export async function dispatchTelnyxCommand(
   creds: TelnyxRestCredentials,
-  command: TelnyxSendDtmfCommand | TelnyxTransferCommand,
+  command: TelnyxCommand,
   fetchImpl: FetchLike = globalThis.fetch.bind(globalThis),
 ): Promise<Response> {
   const base = (creds.baseUrl ?? "https://api.telnyx.com").replace(/\/$/, "");
@@ -211,8 +313,11 @@ export async function resolveTransferSummary(
   return summarizer({ contextId: packet.contextId, target: packet.target });
 }
 
-function escapeXml(value: string): string {
+const NOT_ALLOWED_IN_XML = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
+
+export function escapeXml(value: string): string {
   return value
+    .replace(NOT_ALLOWED_IN_XML, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

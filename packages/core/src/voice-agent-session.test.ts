@@ -502,6 +502,11 @@ describe("VoiceAgentSession", () => {
           textAggregationMs: 0,
           ttsTtfbMs: 250,
           unattributedMs: 0,
+          parts: [
+            { name: "end_of_turn", ms: 200, owner: "provider_stt" },
+            { name: "model", ms: 700, owner: "llm" },
+            { name: "voice", ms: 250, owner: "tts" },
+          ],
           fillerUsed: false,
           backchannelUsed: false,
         },
@@ -530,6 +535,71 @@ describe("VoiceAgentSession", () => {
         expect(histogram.tags).not.toHaveProperty("sessionId");
         expect(histogram.tags).not.toHaveProperty("speechId");
       }
+    });
+
+    it("names the tool the caller waited for", async () => {
+      const { session, events } = await startLatencySession();
+      const t0 = Date.now() - 1000;
+      completeTurn(session, "turn-1", "where is my order", t0);
+      await sleep(10);
+      pushPacket(session.bus, "llm.tool_call", "turn-1", { toolId: "1", toolName: "find_order", toolArgs: {} }, t0 + 400);
+      await sleep(10);
+      pushPacket(session.bus, "llm.tool_result", "turn-1", { toolId: "1", toolName: "find_order", result: "found" });
+      await sleep(10);
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "It is on" }, t0 + 1300);
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: " its way." }, t0 + 1400);
+      await sleep(10);
+      pushAudio(session, "turn-1", SILENT_10MS, t0 + 1600);
+      pushPacket(session.bus, "tts.end", "turn-1");
+      await sleep(20);
+
+      const { parts, ttfaMs } = events[0]!;
+      expect(parts.map(({ name, owner }) => [name, owner])).toEqual([
+        ["model", "llm"],
+        ["tools", "find_order"],
+        ["first_sentence", "syrinx"],
+        ["voice", "tts"],
+      ]);
+      expect(parts.reduce((sum, { ms }) => sum + ms, 0)).toBe(ttfaMs);
+      expect(parts[1]!.ms).toBeGreaterThanOrEqual(600);
+      expect(parts[1]!.ms).toBeLessThan(800);
+    });
+
+    it("counts only what happened before the first sound when a waiting line was the first sound", async () => {
+      const session = createSession({ waitingLines: { afterMs: 30, everyMs: 10_000, say: () => "One moment." } });
+      session.registerPlugin("tts", { initialize: async () => {}, close: async () => {} });
+      const events = collectEvents(session, "turn_latency");
+      await session.start();
+      completeTurn(session, "turn-1", "where is my order", Date.now());
+      const lines = collectPackets(session.bus, "tts.text");
+      await sleep(50);
+      pushPacket(session.bus, "llm.tool_call", "turn-1", { toolId: "1", toolName: "find_order", toolArgs: {} });
+      await vi.waitFor(() => expect(lines).toHaveLength(1));
+      pushAudio(session, "turn-1", SILENT_10MS, Date.now());
+      await sleep(60);
+      pushPacket(session.bus, "llm.tool_result", "turn-1", { toolId: "1", toolName: "find_order", result: "found" });
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "It is on its way." });
+      pushPacket(session.bus, "llm.done", "turn-1", { text: "" });
+      pushPacket(session.bus, "tts.end", "turn-1");
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      const { parts, ttfaMs } = events[0]!;
+      expect(parts.reduce((sum, { ms }) => sum + ms, 0)).toBe(ttfaMs);
+      expect(parts.map(({ name }) => name)).toEqual(expect.arrayContaining(["model", "tools"]));
+    });
+
+    it("says that it does not know what took the time when the end of the turn was never reported", async () => {
+      const { session, events } = await startLatencySession();
+      const t0 = 700_000;
+      pushPacket(session.bus, "vad.speech_ended", "turn-1", {}, t0);
+      await sleep(10);
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "Hi." }, t0 + 300);
+      await sleep(10);
+      pushAudio(session, "turn-1", SILENT_10MS, t0 + 600);
+      await sleep(20);
+      expect(events[0]!.parts).toEqual([
+        { name: "unknown", ms: 300, owner: "unknown" },
+        { name: "voice", ms: 300, owner: "tts" },
+      ]);
     });
 
     it("still emits turn_latency when a barge-in interrupts before tts.end", async () => {
@@ -1027,6 +1097,17 @@ describe("VoiceAgentSession", () => {
     expect(ttsText).toEqual(spoken.map((text) => ({ kind: "tts.text", ...envelope, text })));
     expect(ttsDone).toEqual([{ kind: "tts.done", ...envelope, text: deltas.join("") }]);
     expect(flushed.map((metric) => metric.value)).toEqual(flushedTails);
+  });
+
+  it("speaks a sentence that ends in a number before the lookup it announces", async () => {
+    const session = await startSession();
+    const ttsText = collectPackets(session.bus, "tts.text");
+
+    pushPacket(session.bus, "llm.delta", "turn-1", { text: "I am looking up order 4412." });
+    pushPacket(session.bus, "llm.tool_call", "turn-1", { toolId: "1", toolName: "lookup", toolArgs: {} });
+    await sleep(20);
+
+    expect(ttsText.map(({ text }) => text)).toEqual(["I am looking up order 4412."]);
   });
 
   it("streams non-English terminal punctuation as complete TTS text", async () => {
@@ -1546,6 +1627,13 @@ describe("VoiceAgentSession", () => {
 
     expect(vaqiMetrics).toContainEqual({ name: "vaqi.interruption", value: "1" });
     expect(vaqiMetrics).toContainEqual({ name: "interrupt.latency_ms", value: "300" });
+  });
+
+  it("reports no reaction time when the client asked for the interruption, as nothing was measured", async () => {
+    const { session, vaqiMetrics } = await startWithAssistantSpeaking({});
+    session.requestClientInterrupt("assistant-turn");
+    await sleep(20);
+    expect(vaqiMetrics).toEqual([{ name: "vaqi.interruption", value: "1" }]);
   });
 
   it("emits vaqi.interruption immediately when the interruption gate is disabled", async () => {

@@ -64,6 +64,7 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
   private lastTimestampMs: number | null = null;
   private pendingEndMark = "";
   private readonly pendingMarks = new Set<string>();
+  private readonly heardWaiters: Array<() => void> = [];
 
   constructor(
     protected readonly carrier: CarrierIdentity,
@@ -162,6 +163,7 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
 
   onDisconnect(): void {
     if (this.active) this.flushInbound();
+    this.forgetMarks();
     this.outbound?.clearPlayout("disconnect");
     closeStreamingResamplers(this.resamplers);
   }
@@ -172,6 +174,16 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
 
   errorMessage(_category: ConnectionErrorCategory, message: string): unknown {
     return this.errorPayload(message);
+  }
+
+  protected whenHeard(): Promise<void> {
+    if (!this.active || this.pendingMarks.size === 0) return Promise.resolve();
+    return new Promise((resolve) => this.heardWaiters.push(resolve));
+  }
+
+  private forgetMarks(): void {
+    this.pendingMarks.clear();
+    for (const resolve of this.heardWaiters.splice(0)) resolve();
   }
 
   protected metric(name: string, value: string, contextId = this.contextId, route = Route.Background): void {
@@ -281,7 +293,7 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
     this.ended = true;
     this.stopped = true;
     this.started = false;
-    this.pendingMarks.clear();
+    this.forgetMarks();
     this.outbound?.clearPlayout("stop");
     if (this.options.onStop) this.options.onStop();
     else void this.session.close().catch(() => undefined);
@@ -292,12 +304,13 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
     const { label, name } = this.carrier;
     const markName = optionalString(mark.name, `${name} mark.name`) ?? "";
     this.pendingMarks.delete(markName);
+    if (this.pendingMarks.size === 0) this.forgetMarks();
     this.sendPendingEndMark();
     this.metric(`${label}.mark_received`, markName);
   }
 
   private onInterrupt(contextId: string): void {
-    this.pendingMarks.clear();
+    this.forgetMarks();
     this.pendingEndMark = "";
     const clear = this.clearMessage();
     if (clear === undefined) {

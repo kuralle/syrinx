@@ -143,7 +143,7 @@ Only `RealtimeBridge` emits these packets. See [Two timelines](/providers/realti
 | Kind | Fields |
 |---|---|
 | `dtmf.send` | `digits` |
-| `call.transfer` | `mode`, `target`, `summary?` |
+| `call.transfer` | `mode`, `target`, `summary?`, `announcement?` |
 
 Build them with `dtmfSend` and `callTransfer`. See [Codecs, DTMF and transfer](/telephony/codecs-dtmf-transfer/).
 
@@ -153,8 +153,28 @@ Build them with `dtmfSend` and `callTransfer`. See [Codecs, DTMF and transfer](/
 |---|---|
 | `inject.message` | `text`, `mode?`. Speaks the text, or adds it as context |
 | `mode.switch_requested`, `mode.switch_completed` | Change between text and audio |
-| `session.disconnect` | End the session |
+| `session.disconnect` | `reason`, `announcement?`. Ends the call after the agent has finished speaking |
+| `session.announcement` | `purpose`, `text`. A sentence that Syrinx says itself: `sorry`, `repeat`, `goodbye` or `transfer_failed` |
 | `interaction.backchannel`, `interaction.duck`, `interaction.resume` | Actions from an interaction policy |
+
+### End a call politely
+
+```ts
+import { Route, sessionDisconnect, type VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function sayGoodbye(session: VoiceAgentSession): void {
+  session.bus.push(Route.Critical, sessionDisconnect(
+    session.currentContextId,
+    Date.now(),
+    'caller_is_done',
+    'Thanks for calling. Goodbye.',
+  ));
+}
+```
+
+The agent finishes its sentence, says the announcement, and then the call ends. It no longer listens to the caller. On Twilio and Telnyx, Syrinx waits until the carrier confirms that it played the last word, but not longer than 5 seconds after the expected end. To end a session at once, call `session.close()`.
+
+A speech-to-speech model has its own voice, so Syrinx cannot speak the announcement in a session without a `tts` plugin. Let the model say goodbye first, and then push `session.disconnect` without an announcement. The model's last sentence is still heard to the end.
 
 ## Measurements
 

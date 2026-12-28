@@ -1,6 +1,6 @@
 import {
   VoiceAgentSession,
-  type IdleTimeoutConfig,
+  type VoiceAgentSessionConfig,
   type Reasoner,
   type ReasonerMessage,
   type ReasonerSessionStore,
@@ -21,8 +21,18 @@ export interface VoicePipelineContext {
 export interface VoiceSessionWiring {
   readonly reasonerSessionStore?: ReasonerSessionStore;
   readonly contextProvider?: () => readonly ReasonerMessage[];
-  readonly delayCueAfterMs?: number;
-  readonly idleTimeout?: Partial<IdleTimeoutConfig>;
+}
+
+const CALL_OPTION_NAMES = [
+  "delayCueAfterMs", "idleTimeout", "waitingLines", "errorFallbackText", "repeatRequestText", "errorGoodbyeText", "transferFailedText",
+] as const;
+
+export type VoiceCallOptions = Readonly<Pick<VoiceAgentSessionConfig, (typeof CALL_OPTION_NAMES)[number]>>;
+
+function pickCallOptions(options: VoiceCallOptions): VoiceCallOptions {
+  return Object.fromEntries(
+    CALL_OPTION_NAMES.filter((name) => options[name] !== undefined).map((name) => [name, options[name]]),
+  );
 }
 
 export interface CascadedStage {
@@ -32,7 +42,7 @@ export interface CascadedStage {
 
 export type CascadedEndpointingOwner = "provider_stt" | "smart_turn";
 
-export interface VoicePipelineFields<Env> {
+export interface VoicePipelineFields<Env> extends VoiceCallOptions {
   readonly realtime?: (env: Env, ctx: VoicePipelineContext) => RealtimeAdapter;
   readonly stt?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
   readonly tts?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
@@ -103,8 +113,7 @@ export function buildVoiceSession<Env>(
     const session = new VoiceAgentSession({
       plugins: { realtime: {} },
       endpointingOwner: "timer",
-      ...(wiring.delayCueAfterMs !== undefined ? { delayCueAfterMs: wiring.delayCueAfterMs } : {}),
-      ...(wiring.idleTimeout !== undefined ? { idleTimeout: wiring.idleTimeout } : {}),
+      ...pickCallOptions(fields),
     });
     session.registerPlugin("realtime", bridge);
     return session;
@@ -122,8 +131,7 @@ export function buildVoiceSession<Env>(
     const session = new VoiceAgentSession({
       plugins: { realtime: {}, tts: tts.config ?? {} },
       endpointingOwner: "timer",
-      ...(wiring.delayCueAfterMs !== undefined ? { delayCueAfterMs: wiring.delayCueAfterMs } : {}),
-      ...(wiring.idleTimeout !== undefined ? { idleTimeout: wiring.idleTimeout } : {}),
+      ...pickCallOptions(fields),
     });
     session.registerPlugin("realtime", bridge);
     session.registerPlugin("tts", tts.plugin);
@@ -164,8 +172,7 @@ export function buildVoiceSession<Env>(
     ...(fields.sttForceFinalizeTimeoutMs !== undefined
       ? { sttForceFinalizeTimeoutMs: fields.sttForceFinalizeTimeoutMs }
       : {}),
-    ...(wiring.delayCueAfterMs !== undefined ? { delayCueAfterMs: wiring.delayCueAfterMs } : {}),
-    ...(wiring.idleTimeout !== undefined ? { idleTimeout: wiring.idleTimeout } : {}),
+    ...pickCallOptions(fields),
   });
   session.registerPlugin("stt", stt.plugin);
   session.registerPlugin(

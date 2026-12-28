@@ -1,133 +1,253 @@
-import { Route, toError, type CallTransferPacket, type DtmfSendPacket, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import {
+  Route,
+  toError,
+  type CallControl,
+  type CallTransferPacket,
+  type CarrierAnswer,
+  type DtmfSendPacket,
+  type VoiceAgentSession,
+} from "@kuralle-syrinx/core";
+import {
+  buildTelnyxHangUp,
   buildTelnyxSendDtmf,
+  buildTelnyxSpeak,
   buildTelnyxTransfer,
+  buildTwilioRescue,
   buildTwilioSendDigits,
   buildTwilioTransfer,
   dispatchTelnyxCommand,
   dispatchTwilioCommand,
   resolveTransferSummary,
   type FetchLike,
-  type TelnyxSendDtmfCommand,
-  type TelnyxTransferCommand,
-  type TwilioSendDigitsCommand,
-  type TwilioTransferCommand,
+  type RescueOptions,
+  type TelnyxCommand,
   type TelnyxRestCredentials,
+  type TwilioCommand,
   type TwilioRestCredentials,
   type WarmTransferSummarizer,
 } from "./carrier-commands.js";
+import { openTransferDeskLinks, type TransferDeskLink } from "./transfer-desk.js";
 
-export interface TwilioCarrierControlOptions {
+interface SharedCarrierControlOptions {
+  readonly fetchImpl?: FetchLike;
+  readonly warmSummarizer?: WarmTransferSummarizer;
+  readonly rescue?: RescueOptions;
+  readonly whenHeard?: () => Promise<void>;
+}
+
+export interface TwilioCarrierControlOptions extends SharedCarrierControlOptions {
   readonly carrier: "twilio";
   getCallSid: () => string | undefined;
   readonly credentials?: TwilioRestCredentials;
-  readonly fetchImpl?: FetchLike;
   readonly redirectUrl?: string;
-  readonly warmSummarizer?: WarmTransferSummarizer;
+  readonly transferDesk?: TransferDeskLink;
 }
 
-export interface TelnyxCarrierControlOptions {
+export interface TelnyxCarrierControlOptions extends SharedCarrierControlOptions {
   readonly carrier: "telnyx";
   getCallControlId: () => string | undefined;
   readonly credentials?: TelnyxRestCredentials;
-  readonly fetchImpl?: FetchLike;
   readonly webhookUrl?: string;
-  readonly warmSummarizer?: WarmTransferSummarizer;
+  readonly transferRingSeconds?: number;
+  readonly transferAudioUrl?: string;
 }
 
 export type CarrierControlOptions = TwilioCarrierControlOptions | TelnyxCarrierControlOptions;
 
+export type CarrierControlSession = Pick<VoiceAgentSession, "bus" | "currentContextId" | "attachCallControl">;
+
 export function wireCarrierControl(
-  session: VoiceAgentSession,
+  session: CarrierControlSession,
   disposers: Array<() => void>,
   options: CarrierControlOptions,
 ): void {
+  const { sendDigits, callControl } =
+    options.carrier === "twilio" ? twilioControl(session, options) : telnyxControl(session, options);
   disposers.push(
     session.bus.on("dtmf.send", (pkt) => {
-      void handleDtmfSend(session, pkt as DtmfSendPacket, options);
+      void sendDigits(pkt).catch(() => undefined);
     }),
-    session.bus.on("call.transfer", (pkt) => {
-      void handleCallTransfer(session, pkt as CallTransferPacket, options);
-    }),
+    session.attachCallControl(callControl),
   );
 }
 
-interface PreparedCommand {
+interface CarrierControl {
+  readonly sendDigits: (packet: DtmfSendPacket) => Promise<CarrierAnswer>;
+  readonly callControl: CallControl;
+}
+
+interface CarrierRequest<Command> {
+  readonly contextId: string;
+  readonly metric: "carrier.dtmf_send" | "carrier.transfer" | "carrier.hang_up" | "carrier.rescue";
   readonly built: Record<string, unknown>;
-  dispatch(): Promise<Response> | undefined;
+  readonly command: (callHandle: string) => Command | Promise<Command>;
 }
 
-function prepareTwilio(
-  { credentials, fetchImpl }: TwilioCarrierControlOptions,
-  command: TwilioSendDigitsCommand | TwilioTransferCommand,
-  built: Record<string, unknown>,
-): PreparedCommand {
-  return { built, dispatch: () => credentials && dispatchTwilioCommand(credentials, command, fetchImpl) };
+interface CarrierLine<Command> {
+  readonly carrier: CarrierControlOptions["carrier"];
+  readonly callHandle: () => string | undefined;
+  readonly dispatch: ((command: Command) => Promise<Response>) | undefined;
 }
 
-function prepareTelnyx(
-  { credentials, fetchImpl }: TelnyxCarrierControlOptions,
-  command: TelnyxSendDtmfCommand | TelnyxTransferCommand,
-  built: Record<string, unknown>,
-): PreparedCommand {
-  return { built, dispatch: () => credentials && dispatchTelnyxCommand(credentials, command, fetchImpl) };
+function twilioControl(session: CarrierControlSession, options: TwilioCarrierControlOptions): CarrierControl {
+  const { credentials, fetchImpl, redirectUrl, transferDesk, rescue, whenHeard } = options;
+  const line: CarrierLine<TwilioCommand> = {
+    carrier: "twilio",
+    callHandle: options.getCallSid,
+    dispatch: credentials && ((command) => dispatchTwilioCommand(credentials, command, fetchImpl)),
+  };
+  return {
+    sendDigits: (packet) => sendDigits(session, line, packet, (callSid) => buildTwilioSendDigits(callSid, packet)),
+    callControl: {
+      whenHeard,
+      transfer: (packet) =>
+        transfer(session, line, packet, options.warmSummarizer, async (callSid, briefed) => {
+          const briefing =
+            credentials && transferDesk && briefed.mode === "warm"
+              ? await openTransferDeskLinks(transferDesk, credentials.authToken, { callSid, summary: briefed.summary })
+              : undefined;
+          return buildTwilioTransfer(callSid, briefed, { redirectUrl, briefing });
+        }),
+      rescue:
+        rescue &&
+        (() =>
+          askCarrier(session, line, {
+            contextId: session.currentContextId,
+            metric: "carrier.rescue",
+            built: { ...rescue },
+            command: (callSid) => buildTwilioRescue(callSid, rescue),
+          })),
+    },
+  };
 }
 
-async function handleDtmfSend(session: VoiceAgentSession, pkt: DtmfSendPacket, options: CarrierControlOptions): Promise<void> {
-  await runCommand(session, pkt.contextId, "carrier.dtmf_send", options, (handle) => {
-    if (options.carrier === "twilio") {
-      const command = buildTwilioSendDigits(handle, pkt);
-      return prepareTwilio(options, command, { digits: command.form.SendDigits });
-    }
-    const command = buildTelnyxSendDtmf(handle, pkt);
-    return prepareTelnyx(options, command, { digits: command.json.digits });
+function telnyxControl(session: CarrierControlSession, options: TelnyxCarrierControlOptions): CarrierControl {
+  const { credentials, fetchImpl, webhookUrl, rescue, whenHeard } = options;
+  const line: CarrierLine<TelnyxCommand> = {
+    carrier: "telnyx",
+    callHandle: options.getCallControlId,
+    dispatch: credentials && ((command) => dispatchTelnyxCommand(credentials, command, fetchImpl)),
+  };
+  const hangUp = (metric: "carrier.hang_up" | "carrier.rescue"): Promise<CarrierAnswer> =>
+    askCarrier(session, line, {
+      contextId: session.currentContextId,
+      metric,
+      built: { action: "hangup" },
+      command: buildTelnyxHangUp,
+    });
+  const transferOptions = {
+    webhookUrl,
+    ringSeconds: options.transferRingSeconds,
+    audioUrl: options.transferAudioUrl,
+  };
+  return {
+    sendDigits: (packet) => sendDigits(session, line, packet, (callId) => buildTelnyxSendDtmf(callId, packet)),
+    callControl: {
+      whenHeard,
+      get hangUp() {
+        return credentials && options.getCallControlId() ? () => hangUp("carrier.hang_up") : undefined;
+      },
+      transfer: (packet) =>
+        transfer(session, line, packet, options.warmSummarizer, (callId, briefed) =>
+          buildTelnyxTransfer(callId, briefed, transferOptions),
+        ),
+      rescue:
+        rescue &&
+        (async () => {
+          const { say, transferTo, language } = rescue;
+          if (say) {
+            const isSpeaking = await askCarrier(session, line, {
+              contextId: session.currentContextId,
+              metric: "carrier.rescue",
+              built: { action: "speak", say },
+              command: (callId) => buildTelnyxSpeak(callId, say, language),
+            }).then((answer) => answer === "accepted", () => false);
+            if (isSpeaking) await new Promise((resolve) => setTimeout(resolve, estimatedSpeakingMs(say)));
+          }
+          if (!transferTo) return hangUp("carrier.rescue");
+          return askCarrier(session, line, {
+            contextId: session.currentContextId,
+            metric: "carrier.rescue",
+            built: { action: "transfer", target: transferTo },
+            command: (callId) => buildTelnyxTransfer(callId, { mode: "cold", target: transferTo }, transferOptions),
+          });
+        }),
+    },
+  };
+}
+
+function sendDigits<Command>(
+  session: CarrierControlSession,
+  line: CarrierLine<Command>,
+  { contextId, digits }: DtmfSendPacket,
+  command: (callHandle: string) => Command,
+): Promise<CarrierAnswer> {
+  return askCarrier(session, line, { contextId, metric: "carrier.dtmf_send", built: { digits }, command });
+}
+
+async function transfer<Command>(
+  session: CarrierControlSession,
+  line: CarrierLine<Command>,
+  packet: CallTransferPacket,
+  summarizer: WarmTransferSummarizer | undefined,
+  command: (callHandle: string, packet: CallTransferPacket) => Command | Promise<Command>,
+): Promise<CarrierAnswer> {
+  const { contextId, mode, target } = packet;
+  const summary = await resolveTransferSummary(packet, summarizer).catch((err: unknown) => {
+    emitMetric(session, contextId, "carrier.transfer.summary_failed", toError(err).message);
+    return undefined;
+  });
+  return askCarrier(session, line, {
+    contextId,
+    metric: "carrier.transfer",
+    built: { mode, target, summary: summary ?? null },
+    command: (callHandle) => command(callHandle, { ...packet, summary }),
   });
 }
 
-async function handleCallTransfer(
-  session: VoiceAgentSession,
-  pkt: CallTransferPacket,
-  options: CarrierControlOptions,
-): Promise<void> {
-  await runCommand(session, pkt.contextId, "carrier.transfer", options, async (handle) => {
-    const summary = await resolveTransferSummary(pkt, options.warmSummarizer);
-    const resolved = summary !== undefined ? { ...pkt, summary } : pkt;
-    const built = { mode: pkt.mode, target: pkt.target, summary: summary ?? null };
-    return options.carrier === "twilio"
-      ? prepareTwilio(options, buildTwilioTransfer(handle, resolved, { redirectUrl: options.redirectUrl }), built)
-      : prepareTelnyx(options, buildTelnyxTransfer(handle, resolved, { webhookUrl: options.webhookUrl }), built);
-  });
-}
-
-async function runCommand(
-  session: VoiceAgentSession,
-  contextId: string,
-  metric: string,
-  options: CarrierControlOptions,
-  prepare: (callHandle: string) => PreparedCommand | Promise<PreparedCommand>,
-): Promise<void> {
-  const { carrier } = options;
-  try {
-    const handle = options.carrier === "twilio" ? options.getCallSid() : options.getCallControlId();
-    if (!handle) {
-      emitMetric(session, contextId, `${metric}.missing_call_handle`, carrier);
-      return;
-    }
-    const { built, dispatch } = await prepare(handle);
-    emitMetric(session, contextId, `${metric}.built`, JSON.stringify({ carrier, ...built }));
-    const response = await dispatch();
-    emitMetric(
-      session,
-      contextId,
-      response ? `${metric}.dispatched` : `${metric}.no_credentials`,
-      response ? String(response.status) : carrier,
-    );
-  } catch (err) {
-    emitMetric(session, contextId, `${metric}.error`, toError(err).message);
+async function askCarrier<Command>(
+  session: CarrierControlSession,
+  { carrier, callHandle, dispatch }: CarrierLine<Command>,
+  { contextId, metric, built, command: build }: CarrierRequest<Command>,
+): Promise<CarrierAnswer> {
+  const report = (outcome: string, value: string): void => emitMetric(session, contextId, `${metric}.${outcome}`, value);
+  const handle = callHandle();
+  if (!handle) {
+    report("missing_call_handle", carrier);
+    return "refused";
   }
+  let command: Command;
+  try {
+    command = await build(handle);
+  } catch (err) {
+    report("error", toError(err).message);
+    return "refused";
+  }
+  report("built", JSON.stringify({ carrier, ...built }));
+  if (!dispatch) {
+    report("no_credentials", carrier);
+    return "refused";
+  }
+  let response: Response;
+  try {
+    response = await dispatch(command);
+  } catch (err) {
+    report("error", toError(err).message);
+    throw err;
+  }
+  report("dispatched", String(response.status));
+  if (response.status >= 500) throw new Error(`${carrier} answered ${String(response.status)} to ${metric}`);
+  return response.ok ? "accepted" : "refused";
 }
 
-function emitMetric(session: VoiceAgentSession, contextId: string, name: string, value: string): void {
+const SYNTHESIS_START_MS = 1_000;
+const SPEAKING_MS_PER_CHARACTER = 80;
+
+function estimatedSpeakingMs(text: string): number {
+  return SYNTHESIS_START_MS + text.length * SPEAKING_MS_PER_CHARACTER;
+}
+
+function emitMetric(session: CarrierControlSession, contextId: string, name: string, value: string): void {
   session.bus.push(Route.Background, {
     kind: "metric.conversation",
     contextId,

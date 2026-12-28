@@ -44,12 +44,9 @@ describe("buildTwilioTransfer", () => {
     expect(cmd.form.Twiml).toBe(cmd.twiml);
   });
 
-  it("warm transfer carries summary in a TwiML comment and command field", () => {
-    const summary = "Caller asked about billing";
-    const cmd = buildTwilioTransfer("CAcall", { mode: "warm", target: "+15557654321", summary });
-    expect(cmd.summary).toBe(summary);
-    expect(cmd.twiml).toContain(`<!-- warm-handoff: ${summary} -->`);
-    expect(cmd.twiml).toContain("<Dial>+15557654321</Dial>");
+  it("never writes the summary of a warm transfer into the TwiML", () => {
+    const cmd = buildTwilioTransfer("CAcall", { mode: "warm", target: "+15557654321", summary: "Caller asked about billing" });
+    expect(cmd.form.Twiml).toBe("<Response><Dial>+15557654321</Dial></Response>");
   });
 
   it("redirectUrl mode posts Url instead of inline Twiml", () => {
@@ -68,6 +65,19 @@ describe("buildTelnyxTransfer", () => {
     expect(cmd.path).toBe("/v2/calls/v3%3Aid/actions/transfer");
     expect(cmd.json.to).toBe(target);
     expect(cmd.json.client_state).toBeUndefined();
+  });
+
+  it("limits how long the phone rings and plays a recording to the person who answers", () => {
+    const cmd = buildTelnyxTransfer(
+      "v3:id",
+      { mode: "cold", target: "+15551234567" },
+      { ringSeconds: 20, audioUrl: "https://example.com/incoming.mp3" },
+    );
+    expect(cmd.json).toEqual({
+      to: "+15551234567",
+      timeout_secs: 20,
+      audio_url: "https://example.com/incoming.mp3",
+    });
   });
 
   it("warm transfer encodes summary into client_state", () => {

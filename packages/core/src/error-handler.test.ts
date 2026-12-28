@@ -26,6 +26,10 @@ describe("provider error categorization", () => {
       categorizeSttError,
       NetworkTimeout,
     ],
+    ["a connection that dropped", "WebSocket closed unexpectedly: code=1006", categorizeSttError, NetworkTimeout],
+    ["a provider that restarts", "WebSocket closed unexpectedly: code=1012 reason=restart", categorizeTtsError, NetworkTimeout],
+    ["a provider that stays away", "failed to reconnect after 6 attempts", categorizeSttError, NetworkTimeout],
+    ["a provider that refuses the connection for now", "Unexpected server response: 503", categorizeTtsError, NetworkTimeout],
     ["concurrency limits (G8)", "Cartesia TTS provider error: concurrency limit exceeded", categorizeTtsError, RateLimit],
     ["concurrency limits (G8)", "Too many concurrent connections", categorizeTtsError, RateLimit],
     ["concurrency limits (G8)", "max concurrency reached", categorizeTtsError, RateLimit],
@@ -34,6 +38,15 @@ describe("provider error categorization", () => {
     const category = categorize(new Error(message));
     expect(category).toBe(expected);
     expect(isRecoverable(category)).toBe(true);
+  });
+
+  it.each([
+    "WebSocket closed unexpectedly: code=1008 reason=policy",
+    "WebSocket closed unexpectedly: code=1007",
+    "Unexpected server response: 401",
+    "WebSocket closed within 5000ms of connecting 3 times — check credentials or provider policy",
+  ])("does not expect %j to go away", (message) => {
+    expect(isRecoverable(categorizeSttError(new Error(message)))).toBe(false);
   });
 
   it("maps Deepgram DATA websocket close frames to fatal input failures", () => {

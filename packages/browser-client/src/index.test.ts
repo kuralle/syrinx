@@ -209,6 +209,7 @@ describe("SyrinxBrowserClient — server messages", () => {
       ttfaMs: 900,
       anchor: "speech_end",
       unattributedMs: 0,
+      parts: [{ name: "tools", ms: 420, owner: "find_order" }],
       retrievalMs: 120,
       llmTtftMs: 300,
       ttsTtfbMs: 200,

@@ -42,6 +42,7 @@ Add a `bridge` plugin to complete the agent. On Workers, pass `createWorkersSock
 | `output_format` | `pcm_<sample_rate>` | Also `ulaw_8000` and `alaw_8000` |
 | `voice_settings` | None | Stability, similarity and style |
 | `language_code` | None | Force a language |
+| `auto_mode` | `true` | Start speaking after each sentence. The default is `false` when `generation_config` has a `chunk_length_schedule` |
 
 The plugin always requests `sync_alignment=true` and emits `tts.word_timestamps`. Syrinx uses them to know which words the caller heard before an interruption.
 

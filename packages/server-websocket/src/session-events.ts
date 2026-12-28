@@ -51,6 +51,7 @@ export function forwardSessionEvents(
       ttfaMs: event.ttfaMs,
       anchor: event.anchor,
       unattributedMs: event.unattributedMs,
+      parts: event.parts,
       eouDelayMs: event.eouDelayMs,
       llmTtftMs: event.llmTtftMs,
       textAggregationMs: event.textAggregationMs,

@@ -138,6 +138,43 @@ export function watchConsults(session: VoiceAgentSession, setThinking: (on: bool
 
 `delayed` fires only when the call is still running after `delayCueAfterMs`, which defaults to 2000. Set it on `VoiceAgentSession`; `0` turns it off. Browser clients receive the same phases as `tool_call_started`, `tool_call_delayed`, `tool_call_complete` and `tool_call_failed` messages.
 
+### Say something while a tool is slow
+
+A caller who hears nothing thinks the call dropped. Set `waitingLines` on a cascade session to fill the silence:
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export const session = new VoiceAgentSession({
+  plugins: { stt: {}, bridge: {}, tts: {} },
+  waitingLines: {
+    afterMs: 3000,
+    everyMs: 8000,
+    say: ({ toolName, saidBefore }) => {
+      if (saidBefore > 1) return undefined;
+      if (toolName === 'find_order') return saidBefore ? 'Still looking for it.' : 'I am looking for your order.';
+      return 'One moment, please.';
+    },
+  },
+});
+```
+
+| Field | Meaning |
+|---|---|
+| `afterMs` | Silence before the first line |
+| `everyMs` | Silence before each later line. The default is `afterMs` |
+| `say` | Returns the line, or `undefined` to stay silent. It receives `toolName`, `waitedMs` and `saidBefore` |
+
+The time counts only real silence. It starts again after the agent or the caller speaks. The lines stop when the tool returns or the caller interrupts. On Cloudflare Workers, pass `waitingLines` to `withVoice`.
+
+The line needs a voice that speaks a sentence as soon as it gets one:
+
+| Voice | A waiting line is heard |
+|---|---|
+| Deepgram, ElevenLabs, OpenAI-compatible | At once |
+| Cartesia | Up to 3 seconds later, because Cartesia waits for more text |
+| Grok, Gemini | Not before the reply is complete. Do not use `waitingLines` with these |
+
 ### Handle other tools yourself
 
 Give the bridge an `onFrontToolCall` function for tools that should not reach the thinker, such as ending the call. Return the text to give back to the talker. If you return `undefined`, the talker receives an empty result.

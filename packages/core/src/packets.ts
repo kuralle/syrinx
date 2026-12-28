@@ -27,6 +27,7 @@ export interface VoiceErrorPacket extends VoicePacket {
   readonly category: ErrorCategory;
   readonly cause: Error;
   readonly isRecoverable: boolean;
+  readonly isRecovered?: boolean;
 }
 
 export enum SessionState {
@@ -273,6 +274,7 @@ export interface CallTransferPacket extends VoicePacket {
   readonly mode: CallTransferMode;
   readonly target: string;
   readonly summary?: string;
+  readonly announcement?: string;
 }
 
 export interface LlmDeltaPacket extends VoicePacket {
@@ -451,6 +453,13 @@ export interface InjectMessagePacket extends VoicePacket {
 export interface DisconnectRequestedPacket extends VoicePacket {
   readonly kind: "session.disconnect";
   readonly reason: string;
+  readonly announcement?: string;
+}
+
+export interface SessionAnnouncementPacket extends VoicePacket {
+  readonly kind: "session.announcement";
+  readonly purpose: "sorry" | "repeat" | "goodbye" | "transfer_failed";
+  readonly text: string;
 }
 
 export interface ModeSwitchRequestedPacket extends VoicePacket {
@@ -685,6 +694,7 @@ export interface PacketKindMap {
   "behavior.idle_timeout_stop": StopIdleTimeoutPacket;
   "inject.message": InjectMessagePacket;
   "session.disconnect": DisconnectRequestedPacket;
+  "session.announcement": SessionAnnouncementPacket;
   "mode.switch_requested": ModeSwitchRequestedPacket;
   "mode.switch_completed": ModeSwitchCompletedPacket;
   "message.create": MessageCreatePacket;

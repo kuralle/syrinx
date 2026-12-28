@@ -257,19 +257,25 @@ interface TtsContext {
   timerArmed: boolean;
 }
 
+const DEFAULT_FIRST_AUDIO_LIMIT_MS = 3000;
+
 export class TtsFailoverPool extends FailoverPool {
   protected readonly slot = "tts";
   protected readonly capturedKinds: ReadonlySet<string> = new Set(["tts.text", "tts.done"]);
   private readonly contexts = new Map<string, TtsContext>();
-  private readonly firstByteTimeoutMs: number;
+  private readonly firstByteTimeoutMs: number | undefined;
   private readonly scheduler: Scheduler;
   private replayQueue: TtsInput[] = [];
   private primaryFormats: readonly AudioFormat[] | undefined;
 
   constructor(opts: TtsFailoverPoolOptions) {
     super(opts);
-    this.firstByteTimeoutMs = opts.firstByteTimeoutMs ?? 0;
+    this.firstByteTimeoutMs = opts.firstByteTimeoutMs;
     this.scheduler = opts.scheduler ?? new TimerScheduler();
+  }
+
+  get watchesFirstAudio(): boolean {
+    return this.firstByteTimeoutMs !== 0;
   }
 
   protected subscribe(bus: PipelineBus): void {
@@ -303,11 +309,24 @@ export class TtsFailoverPool extends FailoverPool {
       return;
     }
     if (packet.kind === "tts.end") {
+      if (this.isSilent(packet.contextId)) {
+        const cause = new Error(`${attempt.candidate.id} ended a reply without any audio`);
+        this.handleError(bus, attempt, make.ttsError(packet.contextId, Date.now(), cause, ErrorCategory.NetworkTimeout, true));
+        return;
+      }
       if (this.contexts.get(packet.contextId)?.status === "speaking") this.recordSuccess(attempt);
       this.release(packet.contextId, "passthrough");
       this.contexts.delete(packet.contextId);
     }
     bus.push(route, packet);
+  }
+
+  private isSilent(contextId: string): boolean {
+    const context = this.contexts.get(contextId);
+    return (
+      context?.status === "pending" &&
+      context.input.some((packet) => packet.kind === "tts.text" && /[\p{L}\p{N}]/u.test(packet.text))
+    );
   }
 
   protected async replayThenGoLive(attempt: Attempt): Promise<void> {
@@ -344,7 +363,7 @@ export class TtsFailoverPool extends FailoverPool {
   private speak(attempt: Attempt, packet: TtsInput): Promise<void> | undefined {
     const context = this.contexts.get(packet.contextId);
     if (!context || context.status === "dropped") return undefined;
-    if (context.status === "pending" && packet.kind === "tts.text") this.armFirstByteTimer(packet.contextId, context);
+    if (context.status === "pending") this.armFirstByteTimer(packet, context);
     return attempt.bus.deliver(packet);
   }
 
@@ -388,19 +407,21 @@ export class TtsFailoverPool extends FailoverPool {
     for (const [contextId, { status }] of this.contexts) {
       if (status !== "speaking") continue;
       this.release(contextId, "dropped");
-      bus.push(Route.Critical, { ...packet, contextId, isRecoverable: true });
+      bus.push(Route.Critical, { ...packet, contextId, isRecoverable: true, isRecovered: true });
       bus.push(Route.Main, { kind: "tts.end", contextId, timestampMs: Date.now() });
     }
   }
 
-  private armFirstByteTimer(contextId: string, context: TtsContext): void {
-    if (this.firstByteTimeoutMs <= 0 || context.timerArmed) return;
+  private armFirstByteTimer({ kind, contextId }: TtsInput, context: TtsContext): void {
+    const isWholeReplySent = kind === "tts.done" && this.isSilent(contextId);
+    const limitMs = this.firstByteTimeoutMs ?? (isWholeReplySent ? DEFAULT_FIRST_AUDIO_LIMIT_MS : 0);
+    if (limitMs <= 0 || context.timerArmed) return;
     context.timerArmed = true;
-    this.scheduler.schedule(firstByteTimerKey(contextId), this.firstByteTimeoutMs, () => {
+    this.scheduler.schedule(firstByteTimerKey(contextId), limitMs, () => {
       context.timerArmed = false;
       const { bus, current } = this;
       if (!bus || !current) return;
-      const cause = new Error(`${current.candidate.id} produced no audio within ${String(this.firstByteTimeoutMs)} ms`);
+      const cause = new Error(`${current.candidate.id} produced no audio within ${String(limitMs)} ms`);
       this.handleError(bus, current, make.ttsError(contextId, Date.now(), cause, ErrorCategory.NetworkTimeout, true));
     });
   }

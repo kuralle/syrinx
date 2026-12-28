@@ -72,6 +72,7 @@ export interface VoiceSessionWatchdogsDeps {
   readonly inputCadenceTimeoutMs: number;
   readonly getSessionState: () => SessionState;
   readonly isGenerationInterrupted: (contextId: string) => boolean;
+  readonly isGenerating: (contextId: string) => boolean;
   readonly onVaqiMissedResponseFired: (contextId: string) => void;
   readonly scheduler?: Scheduler;
   readonly now?: () => number;
@@ -103,7 +104,7 @@ export class VoiceSessionWatchdogs {
   }
 
   dispose(): void {
-    this.clearSttForceFinalizeTimer();
+    this.clearSttForceFinalize();
     this.clearVaqiMissedResponseTimer();
     this.clearTtsStallTimer();
     this.clearInputCadenceWatchdog();
@@ -136,7 +137,7 @@ export class VoiceSessionWatchdogs {
 
   clearSttForceFinalizeIfContext(contextId: string): void {
     if (this.pendingSttContextId === contextId) {
-      this.clearSttForceFinalizeTimer();
+      this.clearSttForceFinalize();
     }
   }
 
@@ -171,6 +172,10 @@ export class VoiceSessionWatchdogs {
 
   private fireTtsStall(): void {
     const cid = this.ttsStallContextId;
+    if (this.deps.isGenerating(cid)) {
+      this.armTtsStallTimer(cid);
+      return;
+    }
     this.ttsStallContextId = "";
     if (this.deps.isGenerationInterrupted(cid)) return;
     if (!this.deps.ttsPlayout.isActive(cid)) return;
@@ -226,7 +231,7 @@ export class VoiceSessionWatchdogs {
     this.inputCadenceContextId = "";
   }
 
-  private clearSttForceFinalizeTimer(): void {
+  clearSttForceFinalize(): void {
     this.sttForceFinalize.clear();
     this.pendingSttContextId = "";
   }

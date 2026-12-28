@@ -145,6 +145,26 @@ describe("buildVoiceSession", () => {
     expect(bridgeOpts).toMatchObject({ textOnly: true });
   });
 
+  it("lets the agent apologise in the caller's language", async () => {
+    const session = build({ ...bareCascade, errorFallbackText: "Lo siento, ¿puede repetirlo?" });
+    const spoken: string[] = [];
+    session.bus.on("tts.text", ({ text }) => {
+      spoken.push(text);
+    });
+    await session.start();
+    session.bus.push(core.Route.Critical, {
+      kind: "llm.error",
+      contextId: "turn-1",
+      timestampMs: Date.now(),
+      component: "llm",
+      category: core.ErrorCategory.NetworkTimeout,
+      cause: new Error("model is away"),
+      isRecoverable: true,
+    } as core.VoiceErrorPacket);
+    await vi.waitFor(() => expect(spoken.join(" ")).toBe("Lo siento, ¿puede repetirlo?"));
+    await session.close();
+  });
+
   it("propagates resolveVoiceShape's error for an invalid field combination", () => {
     expect(() => build({ stt: stage })).toThrow("withVoice: a cascade needs both `stt` and `tts`; got stt only");
   });

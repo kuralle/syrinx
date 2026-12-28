@@ -169,11 +169,61 @@ describe("RealtimeBridge", () => {
     session.on("turn_latency", (event) => { latencies.push(event); });
     closers.push(() => session.close());
     await session.start();
-    return { adapter, bus: session.bus, latencies };
+    return { adapter, session, bus: session.bus, latencies };
   }
 
   const openInterruptibleSession = (reasoner: Reasoner) =>
     openSession({ plugins: { realtime: {} }, endpointingOwner: "timer", minInterruptionMs: 0 }, reasoner);
+
+  it("keeps the call through errors that good replies separate, and counts no recovery as an error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { adapter, session, bus } = await openSession({ endpointingOwner: "timer" });
+    const completed = collectPackets(bus, "assistant.response_completed");
+    const errors = collectPackets(bus, "llm.error");
+    const dropped: RealtimeEvent = { type: "error", cause: new Error("dropped"), recoverable: true };
+    for (let round = 1; round <= 4; round += 1) {
+      adapter.emit(dropped, { ...dropped, recovered: true }, STARTED, audio(), said("assistant", "Yes."), DONE);
+      await waitFor(() => completed.length === round);
+    }
+    await sleep(300);
+    expect(errors).toHaveLength(8);
+    expect(session.state).toBe("ready");
+  });
+
+  it("finishes the reply it has begun and stops listening when the call is ending", async () => {
+    const { adapter, session, bus } = await openSession({ endpointingOwner: "timer" });
+    const interruptions = collectPackets(bus, "interrupt.detected");
+    const frames = collectPackets(bus, "tts.audio");
+    let isClosed = false;
+    session.on("closed", () => { isClosed = true; });
+    adapter.emit(STARTED);
+    await sleep(20);
+    pushPacket(bus, "session.disconnect", "x", { reason: "done" });
+    await sleep(20);
+    pushPacket(bus, "user.audio_received", "u", { audio: new Uint8Array(640), sampleRateHz: 16_000 });
+    adapter.emit(audio(frameSizedPcm24k()), SPEECH_STARTED);
+    await sleep(5);
+    expect(isClosed).toBe(false);
+    expect(adapter.sentAudio).toEqual([]);
+    adapter.emit(said("assistant", "Goodbye."), DONE);
+    await waitFor(() => isClosed);
+    expect(frames.length).toBeGreaterThan(0);
+    expect(interruptions).toEqual([]);
+  });
+
+  it("closes at once when a typed question has been answered", async () => {
+    const { adapter, session, bus } = await openSession({ endpointingOwner: "timer" });
+    const completed = collectPackets(bus, "assistant.response_completed");
+    const closed = new Promise<number>((resolve) => { session.on("closed", ({ tsMs }) => resolve(tsMs)); });
+    pushPacket(bus, "user.text_received", "typed-1", { text: "hello" });
+    await waitFor(() => adapter.sentText.length === 1);
+    adapter.emit(STARTED, audio(), said("assistant", "Hi."), DONE);
+    await waitFor(() => completed.length === 1);
+    await sleep(100);
+    const askedAtMs = Date.now();
+    pushPacket(bus, "session.disconnect", "x", { reason: "done" });
+    expect((await closed) - askedAtMs).toBeLessThan(1_000);
+  });
 
   it("forwards silent context to the adapter without creating a response", () => {
     const adapter = new FakeRealtimeAdapter();

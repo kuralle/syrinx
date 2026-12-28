@@ -1,7 +1,70 @@
 ---
 title: Failover and resilience
-description: Keep a live call running when a provider fails, with SttFailoverPool, TtsFailoverPool, DuplexFailoverPool and ProviderCircuitBreaker.
+description: Keep a live call running when a provider fails, end it politely when it cannot continue, and switch to a backup with failover pools.
 ---
+
+A provider can drop a connection, stop answering or go silent during a call. Syrinx has two layers for this:
+
+- The session restarts a provider that fails. If that does not help, it says goodbye and ends the call. You do not set anything up.
+- A failover pool switches to a backup provider. You list the backups.
+
+## What the session does on its own
+
+| Problem | What happens |
+|---|---|
+| Speech-to-text or text-to-speech fails with a temporary error, such as a dropped connection | The session restarts the plugin and keeps trying for about 5 seconds |
+| The caller's words or the agent's reply were lost | The agent says `errorFallbackText` |
+| Text-to-speech ends a reply without any sound, or sends none in 5 seconds | The session treats it as a failure and restarts the plugin |
+| The caller stops the agent with a sound, but no words arrive in 3 seconds | The agent says `repeatRequestText` |
+| Two long pieces of speech in a row bring no words | The session restarts speech-to-text |
+| A provider cannot be restarted, or fails again before it works once | The agent says `errorGoodbyeText` and the call ends |
+| The model fails three times and completes no reply in between | The agent says `errorGoodbyeText` and the call ends |
+
+A wrong key or an exhausted quota is a permanent error. The session does not restart the plugin, because a restart cannot help.
+
+On a phone call, set `rescue` so that the carrier speaks to the caller or connects them to a person when the agent cannot. See [Rescue a call](/telephony/codecs-dtmf-transfer/#rescue-a-call-when-the-agent-cannot-speak).
+
+### Change the sentences
+
+The defaults are in English. Translate them if your agent speaks another language:
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export const session = new VoiceAgentSession({
+  plugins: { stt: {}, bridge: {}, tts: {} },
+  errorFallbackText: 'Lo siento, tengo un problema. ¿Puede repetirlo?',
+  repeatRequestText: 'Perdone, no le he oído. ¿Puede repetirlo?',
+  errorGoodbyeText: 'Lo siento, algo ha fallado por nuestra parte.',
+  transferFailedText: 'No he podido pasarle. ¿Le ayudo con otra cosa?',
+});
+```
+
+| Option | Default |
+|---|---|
+| `errorFallbackText` | `Sorry, I'm having trouble right now. Could you try again?` |
+| `repeatRequestText` | `Sorry, I didn't catch that. Could you say it again?` |
+| `errorGoodbyeText` | `I'm sorry, something went wrong on our side.` |
+| `transferFailedText` | `Sorry, I couldn't connect you. Is there anything else I can help with?` |
+| `ttsFirstAudioMs` | `5000`. How long to wait for sound after the whole reply was sent. `0` turns the check off |
+
+On Cloudflare Workers, pass the four sentences to `withVoice`.
+
+### Find calls that failed
+
+The `closed` event says why the call ended. `failed` is `true` when a fault ended it:
+
+```ts
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function countFailedCalls(session: VoiceAgentSession, count: (reason: string) => void): void {
+  session.on('closed', ({ reason, failed }) => {
+    if (failed) count(reason);
+  });
+}
+```
+
+## Choose a failover pool
 
 `@kuralle-syrinx/core` has three failover pools. Each pool is a `VoicePlugin` that holds several providers. When the active one fails, the pool starts the next and replays the unfinished work.
 
@@ -11,7 +74,7 @@ description: Keep a live call running when a provider fails, with SttFailoverPoo
 | `TtsFailoverPool` | `tts` | Text-to-speech | Text whose audio did not arrive |
 | `DuplexFailoverPool` | `realtime` or `bridge` | A realtime model | Recent caller audio |
 
-Reconnecting is separate. Each provider plugin already reconnects its own socket. A pool acts when the plugin reports an error it cannot fix.
+A pool switches as soon as the active provider reports an error. The caller usually does not notice, because the unfinished work goes to the backup. The session restarts the pool only when every candidate is down.
 
 ## Add failover to STT and TTS
 
@@ -97,7 +160,7 @@ On Cloudflare Workers, pass a socket factory: `createPlugin: () => new DeepgramS
 | `candidates` | All | Required | Providers in order of preference |
 | `breaker` | All | A new breaker | Share one breaker so sessions learn from each other |
 | `replayBufferFrames` | STT, duplex | `150` | Audio frames kept for replay |
-| `firstByteTimeoutMs` | TTS | Off | Fail over when no audio arrives in this time |
+| `firstByteTimeoutMs` | TTS | `3000` after the whole reply was sent | Fail over when no audio arrives in this time. If you set it, the time starts at the first text. `0` turns it off |
 | `scheduler` | All | Timers | Timer source, for tests |
 
 ## How the circuit breaker decides
@@ -133,6 +196,8 @@ export function logFailovers(session: VoiceAgentSession): void {
   });
 }
 ```
+
+A text-to-speech provider that ends a reply without any sound also counts as failed. The backup then speaks that reply.
 
 Alert on `switched`. A call that recovers still means a provider failed.
 

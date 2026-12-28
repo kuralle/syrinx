@@ -35,7 +35,8 @@ Facts to get right when you write code with Syrinx:
 - [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/): A fast talker with a slower thinker, in realtime and cascade pipelines
 - [Background observer](https://syrinx.asyncdot.com/guides/background-observer/): Watch a conversation and step in
 - [Background sound](https://syrinx.asyncdot.com/guides/background-sound/): Room sound for the whole call, and typing while the agent thinks
-- [Failover and resilience](https://syrinx.asyncdot.com/guides/failover-and-resilience/): Failover pools and the circuit breaker
+- [Failover and resilience](https://syrinx.asyncdot.com/guides/failover-and-resilience/): What happens when a provider fails, failover pools and the circuit breaker
+- [Guardrails](https://syrinx.asyncdot.com/guides/guardrails/): Yes/no checks on replies and tool calls with a small decision model
 - [WebRTC transport](https://syrinx.asyncdot.com/guides/webrtc-transport/): Carry a session over a peer connection
 - [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/): Deploy, place in US-East, verify and roll back
 
@@ -51,7 +52,7 @@ Facts to get right when you write code with Syrinx:
 - [Telephony](https://syrinx.asyncdot.com/telephony/overview/): Compare carriers and see what is tested
 - [Twilio](https://syrinx.asyncdot.com/telephony/twilio/): Media Streams setup and webhook signatures
 - [Telnyx](https://syrinx.asyncdot.com/telephony/telnyx/): Media Streaming setup and codecs
-- [Codecs, DTMF and transfer](https://syrinx.asyncdot.com/telephony/codecs-dtmf-transfer/): Passthrough rules, touch-tones and transfers
+- [Codecs, DTMF and transfer](https://syrinx.asyncdot.com/telephony/codecs-dtmf-transfer/): Passthrough rules, touch-tones, transfers with a private briefing, hang-up and rescue
 
 ## Reference
 
@@ -61,7 +62,7 @@ Facts to get right when you write code with Syrinx:
 - [Reconfigure STT](https://syrinx.asyncdot.com/reference/stt-reconfigure/): Change recognition settings during a call
 - [Observability](https://syrinx.asyncdot.com/reference/observability/): Events, metrics and latency fields
 - [Recording a call](https://syrinx.asyncdot.com/reference/recording/): Record to disk or R2
-- [Testing an agent](https://syrinx.asyncdot.com/reference/testing/): Packet tests, media evaluation and the CLI
+- [Testing an agent](https://syrinx.asyncdot.com/reference/testing/): Packet tests, media evaluation, load tests and the CLI
 - [Browser client](https://syrinx.asyncdot.com/reference/browser-client/): Microphone, playback, messages and session views
 - [Usage and pricing](https://syrinx.asyncdot.com/reference/usage-and-pricing/): Usage counts, cost estimates and spend limits
 

@@ -127,6 +127,7 @@ export type SyrinxStudioMessage =
       readonly ttfaMs?: number;
       readonly anchor?: "speech_end" | "eos";
       readonly unattributedMs?: number;
+      readonly parts?: readonly TurnLatencyPart[];
       readonly eouDelayMs?: number;
       readonly retrievalMs?: number;
       readonly llmTtftMs?: number;
@@ -146,6 +147,12 @@ export type SyrinxStudioMessage =
       readonly endpointingReason?: TurnEndReason;
     }
   | { readonly type: "error"; readonly component?: string; readonly category?: string; readonly message: string };
+
+export interface TurnLatencyPart {
+  readonly name: string;
+  readonly ms: number;
+  readonly owner: string;
+}
 
 type SyrinxReadyAudio = Extract<SyrinxStudioMessage, { readonly type: "ready" }>["audio"];
 
@@ -895,6 +902,7 @@ function parseStudioMessage(value: unknown): SyrinxStudioMessage {
       firstAudioPlayedMs: optionalNumber(value.firstAudioPlayedMs, "metrics.firstAudioPlayedMs"),
       lastAudioPlayedMs: optionalNumber(value.lastAudioPlayedMs, "metrics.lastAudioPlayedMs"),
       ttfaPlayedMs: optionalNumber(value.ttfaPlayedMs, "metrics.ttfaPlayedMs"),
+      ...(Array.isArray(value.parts) ? { parts: value.parts.map(parseTurnLatencyPart) } : {}),
       ...(anchor !== undefined ? { anchor } : {}),
       ...(endpointingOwner !== undefined ? { endpointingOwner } : {}),
       ...(endpointingReason !== undefined ? { endpointingReason } : {}),
@@ -951,6 +959,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function parseTurnLatencyPart(value: unknown): TurnLatencyPart {
+  if (!isRecord(value)) throw new Error("metrics.parts must contain objects");
+  return {
+    name: requiredString(value.name, "metrics.parts.name"),
+    ms: requiredNumber(value.ms, "metrics.parts.ms"),
+    owner: requiredString(value.owner, "metrics.parts.owner"),
+  };
+}
+
 function requiredString(value: unknown, name: string): string {
   if (typeof value !== "string" || value.length === 0) throw new Error(`${name} must be a non-empty string`);
   return value;
@@ -1002,7 +1019,10 @@ function requiredNonNegativeInteger(value: unknown, name: string): number {
 }
 
 function optionalNumber(value: unknown, name: string): number | undefined {
-  if (value === undefined) return undefined;
+  return value === undefined ? undefined : requiredNumber(value, name);
+}
+
+function requiredNumber(value: unknown, name: string): number {
   if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${name} must be a finite number`);
   return value;
 }

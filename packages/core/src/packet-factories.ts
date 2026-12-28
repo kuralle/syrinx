@@ -14,6 +14,7 @@ import type {
   DtmfReceivedPacket,
   DtmfSendPacket,
   CallTransferPacket,
+  DisconnectRequestedPacket,
   CallTransferMode,
   RecordUserAudioPacket,
   RecordAssistantAudioDataPacket,
@@ -72,6 +73,7 @@ export function callTransfer(
   mode: CallTransferMode,
   target: string,
   summary?: string,
+  announcement?: string,
 ): CallTransferPacket {
   const trimmed = target.trim();
   if (!trimmed) throw new Error("call.transfer target must be a non-empty E.164 / SIP URI");
@@ -82,6 +84,22 @@ export function callTransfer(
     mode,
     target: trimmed,
     ...(summary !== undefined ? { summary } : {}),
+    ...(announcement !== undefined ? { announcement } : {}),
+  };
+}
+
+export function sessionDisconnect(
+  contextId: string,
+  timestampMs: number,
+  reason: string,
+  announcement?: string,
+): DisconnectRequestedPacket {
+  return {
+    kind: "session.disconnect",
+    contextId,
+    timestampMs,
+    reason,
+    ...(announcement !== undefined ? { announcement } : {}),
   };
 }
 

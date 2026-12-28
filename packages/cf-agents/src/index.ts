@@ -13,6 +13,7 @@ export type {
   CascadedStage,
   CascadedEndpointingOwner,
   VoicePipelineContext,
+  VoiceCallOptions,
   VoiceSessionWiring,
 } from "./build-session.js";
 export { resolveVoiceShape } from "./build-session.js";

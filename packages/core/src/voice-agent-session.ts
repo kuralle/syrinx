@@ -59,7 +59,8 @@ import {
 } from "./packets.js";
 import { LatencyFillerController } from "./latency-filler.js";
 import { PrimarySpeakerGate } from "./primary-speaker-gate.js";
-import { takeCompleteVoiceText, takeFirstFragment, isCompleteVoiceText, appendVoiceText, normalizeForSpeech } from "./voice-text.js";
+import { appendVoiceText, normalizeForSpeech } from "./voice-text.js";
+import { SpeakableText } from "./speakable-text.js";
 import {
   HEARD_PREFIX_ESTIMATED_METRIC,
   HEARD_PREFIX_PRECISION_METRIC,
@@ -93,6 +94,10 @@ import { TurnSegmentation } from "./iu-segmentation.js";
 import type { IncrementalUnitId } from "./incremental-unit.js";
 import type { IuLedger } from "./iu-ledger.js";
 import type { TranscriptMessage } from "./transcript-views.js";
+import type { CallControl } from "./call-control.js";
+import { CallLifeline } from "./call-lifeline.js";
+import { turnLatencyParts, type TurnLatencyPart } from "./turn-latency-parts.js";
+import { WaitingLines, type WaitingLinesConfig } from "./waiting-lines.js";
 
 export interface VoiceAgentSessionConfig {
   plugins: Record<string, PluginConfig>;
@@ -116,7 +121,12 @@ export interface VoiceAgentSessionConfig {
   mediaPassthrough?: boolean;
   inputCadenceTimeoutMs?: number;
   errorFallbackText?: string;
+  repeatRequestText?: string;
+  errorGoodbyeText?: string;
+  transferFailedText?: string;
+  ttsFirstAudioMs?: number;
   delayCueAfterMs?: number;
+  waitingLines?: WaitingLinesConfig;
   endpointingOwner?: "provider_stt" | "smart_turn" | "timer";
   fullDuplex?: boolean;
   emitsBackchannel?: boolean;
@@ -183,6 +193,7 @@ export interface VoiceAgentSessionEvents {
     ttsTtfbMs?: number;
     queuedMs?: number;
     unattributedMs: number;
+    parts: readonly TurnLatencyPart[];
     llmCallCount?: number;
     llmPassTtftMs?: readonly number[];
     fillerUsed: boolean;
@@ -192,7 +203,7 @@ export interface VoiceAgentSessionEvents {
   agent_finished: (event: { tsMs: number; turnId: string; iuId: IncrementalUnitId } & Record<string, unknown>) => void;
   usage: (event: { tsMs: number; stages: readonly SessionStageUsage[] }) => void;
   error: (event: { tsMs: number; stage: string; category: string; message: string }) => void;
-  closed: (event: { tsMs: number; reason: string }) => void;
+  closed: (event: { tsMs: number; reason: string; failed: boolean }) => void;
   state_changed: (event: { tsMs: number; from: SessionState; to: SessionState }) => void;
 }
 
@@ -212,9 +223,8 @@ type EventHandler<T> = (event: T) => void;
 const TTFA_PATH_KINDS = new Set(["stt.audio", "stt.result", "eos.turn_complete", "llm.delta", "tts.text", "tts.audio"]);
 
 interface TtsTextBuffer {
-  pending: string;
+  readonly unspoken: SpeakableText;
   emitted: string;
-  dispatched?: boolean;
 }
 
 interface TurnTiming {
@@ -224,6 +234,9 @@ interface TurnTiming {
   firstTtsTextMs?: number;
   llmCallCount?: number;
   llmPassTtftMs?: number[];
+  toolsStartedMs?: number;
+  toolsMs?: number;
+  toolNames?: Set<string>;
   fillerUsed?: boolean;
   backchannelUsed?: boolean;
 }
@@ -324,6 +337,8 @@ export class VoiceAgentSession {
   private readonly playout: PlayoutLedger;
   private interruptedGenerationContextIds = new Set<string>();
   private generatingContextIds = new Set<string>();
+  private respondingContextId: string | null = null;
+  private heldForVoice: Array<{ readonly contextId: string; readonly send: () => void }> | null = null;
   private ttsTextBuffers = new Map<string, TtsTextBuffer>();
   private turnQueuedMs = new Map<string, number>();
   private currentLatencyContextId = "";
@@ -379,6 +394,9 @@ export class VoiceAgentSession {
   >();
   private readonly emittedTurnLocalizations = new Set<string>();
   private readonly segmentation: TurnSegmentation;
+  private callControl: CallControl = {};
+  private readonly lifeline: CallLifeline;
+  private readonly waitingLines: WaitingLines | null;
 
   constructor(config: VoiceAgentSessionConfig) {
     const owner = config.endpointingOwner;
@@ -494,11 +512,47 @@ export class VoiceAgentSession {
       inputCadenceTimeoutMs: config.inputCadenceTimeoutMs ?? 0,
       getSessionState: () => this._state,
       isGenerationInterrupted: (contextId) => this.interruptedGenerationContextIds.has(contextId),
+      isGenerating: (contextId) => this.generatingContextIds.has(contextId),
       onVaqiMissedResponseFired: (contextId) => {
         this.turnUserStoppedAtMs.delete(contextId);
       },
       scheduler: this.scheduler,
     });
+
+    this.lifeline = new CallLifeline({
+      bus: this.bus,
+      scheduler: this.scheduler,
+      playout: this.playout.clock,
+      firstAudioLimitMs: () => (this.plugins.get("tts")?.watchesFirstAudio ? 0 : (config.ttsFirstAudioMs ?? 5000)),
+      lines: {
+        sorry: this.errorFallbackText,
+        repeat: config.repeatRequestText ?? "Sorry, I didn't catch that. Could you say it again?",
+        goodbye: config.errorGoodbyeText ?? "I'm sorry, something went wrong on our side.",
+        transferFailed:
+          config.transferFailedText ?? "Sorry, I couldn't connect you. Is there anything else I can help with?",
+      },
+      canHear: () => this.plugins.has("stt") && this.modeSwitcher.mode === "audio",
+      canSpeak: () => this.plugins.has("tts") && this.modeSwitcher.mode === "audio",
+      isGenerating: () => this.generatingContextIds.size > 0 || this.respondingContextId !== null,
+      isCallerSpeaking: () => this.userSpeaking,
+      callControl: () => this.callControl,
+      restart: (stage) => this.restartStage(stage),
+      onEnding: () => this.stopListening(),
+      onSpeechLost: (contextId) => this.abandonReply(contextId),
+      end: (reason) => void this.end(reason).catch(() => {}),
+    });
+
+    this.waitingLines = config.waitingLines
+      ? new WaitingLines(config.waitingLines, {
+          scheduler: this.scheduler,
+          isCallerSpeaking: () => this.userSpeaking,
+          speak: (contextId, text) => {
+            this.speakAside(contextId, text);
+            if (!this.generatingContextIds.has(contextId)) this.finishSpeech(contextId, text);
+          },
+          onError: (contextId, cause) => this.reportWaitingLineFault(contextId, cause),
+        })
+      : null;
 
     this.wireMediaPlane();
 
@@ -549,6 +603,13 @@ export class VoiceAgentSession {
 
   registerPlugin(name: string, plugin: VoicePlugin): void {
     this.plugins.set(name, plugin);
+  }
+
+  attachCallControl(control: CallControl): () => void {
+    this.callControl = control;
+    return () => {
+      if (this.callControl === control) this.callControl = {};
+    };
   }
 
   async start(): Promise<void> {
@@ -627,7 +688,7 @@ export class VoiceAgentSession {
 
   async close(): Promise<void> {
     if (this._state === SessionState.Closed) return;
-    await this.end("closed");
+    await this.end(this.lifeline.ending?.reason ?? "closed");
   }
 
   private async end(reason: string): Promise<void> {
@@ -638,6 +699,8 @@ export class VoiceAgentSession {
   private async closeOnce(reason: string): Promise<void> {
     this._state = SessionState.Finalizing;
 
+    this.lifeline.dispose();
+    this.waitingLines?.dispose();
     this.idleTimeout.dispose();
     this.interaction.dispose();
     this.watchdogs.dispose();
@@ -681,7 +744,49 @@ export class VoiceAgentSession {
     this.emitDebug("session", "disconnected", { reason: "close" });
 
     this._state = SessionState.Closed;
-    this.emit("closed", { tsMs: Date.now(), reason });
+    this.emit("closed", { tsMs: Date.now(), reason, failed: this.lifeline.ending?.failed ?? false });
+  }
+
+  private async restartStage(stage: InitStage): Promise<void> {
+    if (stage === InitStage.TTS) this.heldForVoice ??= [];
+    for (const step of this.initSteps.filter((candidate) => candidate.stage === stage)) {
+      await Promise.resolve(step.cleanup?.()).catch(() => undefined);
+      if (this._state !== SessionState.Ready) return;
+      await step.run();
+      if (this._state !== SessionState.Ready) await step.cleanup?.();
+    }
+    if (stage === InitStage.TTS) this.releaseHeldForVoice();
+  }
+
+  private sendToVoice(contextId: string, send: () => void): void {
+    if (this.heldForVoice) this.heldForVoice.push({ contextId, send });
+    else send();
+  }
+
+  private releaseHeldForVoice(): void {
+    const held = this.heldForVoice ?? [];
+    this.heldForVoice = null;
+    for (const { contextId, send } of held) if (!this.interruptedGenerationContextIds.has(contextId)) send();
+  }
+
+  private clearVoice(contextId: string, timestampMs: number): void {
+    this.bus.push(Route.Critical, make.interruptTts(contextId, timestampMs));
+    this.lifeline.noteVoiceCleared(new Set(this.heldForVoice?.map((held) => held.contextId)));
+  }
+
+  private finishSpeech(contextId: string, spokenText: string): void {
+    this.sendToVoice(contextId, () => {
+      this.bus.push(Route.Main, make.ttsDone(contextId, Date.now(), spokenText));
+      this.lifeline.noteReplyGenerated(contextId, spokenText);
+    });
+  }
+
+  private stopListening(): void {
+    this.waitingLines?.dispose();
+    this.idleTimeout.stop(true);
+    this.turnArbiter.clear();
+    this.watchdogs.clearSttForceFinalize();
+    if (this.awaitingCallerWords) this.releaseHeldReply();
   }
 
   async switchMode(mode: "text" | "audio"): Promise<void> {
@@ -777,6 +882,7 @@ export class VoiceAgentSession {
     }
     if (pkt.kind === "tts.audio" || pkt.kind === "tts.end") {
       const reply = pkt as TextToSpeechAudioPacket | TextToSpeechEndPacket;
+      if (reply.kind === "tts.audio" && reply.audio.byteLength > 0) this.lifeline.noteSound(reply.contextId);
       if (this.admittedPackets.delete(pkt)) return pkt;
       if (reply.contextId === this.unheardReplyContextId) {
         if (this.awaitingCallerWords) {
@@ -954,7 +1060,10 @@ export class VoiceAgentSession {
     this.bus.on("init.failed", this.handleInitFailed.bind(this));
 
     this.bus.on<StartIdleTimeoutPacket>("behavior.idle_timeout_start", (pkt) => {
+      if (this.lifeline.isEnding) return;
       this.idleTimeout.handleStart(pkt);
+      const playoutEndMs = this.playout.clock.playoutEnd(pkt.contextId) ?? 0;
+      if (playoutEndMs > Date.now()) this.idleTimeout.extend(playoutEndMs - Date.now());
     });
     this.bus.on<StopIdleTimeoutPacket>("behavior.idle_timeout_stop", (pkt) => {
       this.idleTimeout.handleStop(pkt);
@@ -965,6 +1074,8 @@ export class VoiceAgentSession {
     this.bus.on("stt.reconfigure", this.handleSttReconfigure.bind(this));
 
     this.bus.on("session.disconnect", this.handleDisconnect.bind(this));
+    this.bus.on("call.transfer", (pkt) => this.lifeline.requestTransfer(pkt));
+    this.bus.on("session.announcement", (pkt) => this.lifeline.handleAnnouncement(pkt));
 
     this.bus.on("mode.switch_requested", (pkt) => this.modeSwitcher.handleSwitchRequested(pkt), {
       concurrent: true,
@@ -975,7 +1086,7 @@ export class VoiceAgentSession {
 
   private handleUserAudio(frame: Readonly<AudioFrameView>): void {
     if (frame.encoding === "pcm_s16le") this.shareUserPcm16(frame);
-    else this.bus.push(Route.Media, make.sttAudio(frame.contextId, frame.timestampMs, frame.bytes, frame.encoding));
+    else if (!this.lifeline.isEnding) this.bus.push(Route.Media, make.sttAudio(frame.contextId, frame.timestampMs, frame.bytes, frame.encoding));
 
     if (this.debugEvents.locked) {
       this.emitDebug("input", "audio_received", {
@@ -993,6 +1104,7 @@ export class VoiceAgentSession {
     if (this.hasMediaConsumer("record.user_audio")) {
       this.bus.push(Route.Media, make.recordUserAudio(frame.contextId, frame.timestampMs, frame.bytes));
     }
+    if (this.lifeline.isEnding) return;
     this.bus.push(
       Route.Media,
       make.vadAudio(frame.contextId, frame.timestampMs, frame.bytes),
@@ -1043,7 +1155,14 @@ export class VoiceAgentSession {
     );
   }
 
+  private noteCallerWords(text: string): void {
+    if (!text.trim()) return;
+    this.idleTimeout.noteCallerWords();
+    this.lifeline.noteCallerWords();
+  }
+
   private handleSttPartial(pkt: SttPartialPacket): void {
+    this.noteCallerWords(pkt.text);
     if (pkt.wordTimings) {
       this.sttPartialWordTimings.set(pkt.contextId, pkt.wordTimings);
     }
@@ -1051,9 +1170,11 @@ export class VoiceAgentSession {
   }
 
   private handleSttInterim(pkt: SttInterimPacket): void {
-    if (pkt.text.trim()) this.idleTimeout.noteCallerWords();
-    this.withdrawReplyIfCallerCarriedOn(pkt.contextId, pkt.text, pkt.timestampMs);
-    this.observeSttForBargeIn(pkt.contextId, pkt.timestampMs, pkt.text, "stt_partial");
+    this.noteCallerWords(pkt.text);
+    if (!this.lifeline.isEnding) {
+      this.withdrawReplyIfCallerCarriedOn(pkt.contextId, pkt.text, pkt.timestampMs);
+      this.observeSttForBargeIn(pkt.contextId, pkt.timestampMs, pkt.text, "stt_partial");
+    }
     this.segmentation.onSttPartial(pkt.contextId);
     this.currentTurnId = pkt.contextId;
     this.segmentation.recordUserTranscript(pkt.contextId, pkt.text);
@@ -1068,10 +1189,12 @@ export class VoiceAgentSession {
 
   private handleSttResult(pkt: SttResultPacket): void {
     const { contextId, timestampMs, text, confidence } = pkt;
-    if (text.trim()) this.idleTimeout.noteCallerWords();
+    this.noteCallerWords(text);
     if (pkt.isTurnFinal === true) this.watchdogs.clearSttForceFinalizeIfContext(contextId);
-    this.withdrawReplyIfCallerCarriedOn(contextId, text, timestampMs);
-    this.observeSttForBargeIn(contextId, timestampMs, text, "stt_final", confidence);
+    if (!this.lifeline.isEnding) {
+      this.withdrawReplyIfCallerCarriedOn(contextId, text, timestampMs);
+      this.observeSttForBargeIn(contextId, timestampMs, text, "stt_final", confidence);
+    }
     this.recordUserSegment(contextId, timestampMs, text, confidence);
     this.emitDebug("stt", "final", { context_id: contextId, text, confidence: String(confidence) }, timestampMs);
   }
@@ -1133,9 +1256,11 @@ export class VoiceAgentSession {
   }
 
   private handleVadSpeechStarted(pkt: VadSpeechStartedPacket): void {
+    if (this.lifeline.isEnding) return;
     this.segmentation.beginTurn(pkt.contextId);
     this.lastFinalizedContextId = "";
     this.userSpeaking = true;
+    this.lifeline.noteCallerStarted(pkt.timestampMs);
 
     if (this.latencyFiller.isFillerOnly(this.currentTurnId)) {
       this.cancelLatencyFillerTurn(this.currentTurnId, pkt.timestampMs);
@@ -1210,6 +1335,8 @@ export class VoiceAgentSession {
 
   private handleVadSpeechEnded(pkt: VadSpeechEndedPacket): void {
     this.userSpeaking = false;
+    this.lifeline.noteCallerStopped(pkt.timestampMs);
+    this.waitingLines?.noteSoundUntil(pkt.timestampMs);
     if (this.awaitingCallerWords) {
       const isSpeech = pkt.timestampMs - this.callerSoundStartedAtMs >= LONGEST_NOISE_MS;
       this.awaitCallerWords(isSpeech ? LATE_WORDS_AFTER_SPEECH_LIMIT_MS : LATE_WORDS_AFTER_NOISE_LIMIT_MS);
@@ -1314,6 +1441,16 @@ export class VoiceAgentSession {
       ...(textAggregationMs !== undefined ? { textAggregationMs } : {}),
       ...(ttsTtfbMs !== undefined ? { ttsTtfbMs } : {}),
       unattributedMs,
+      parts: turnLatencyParts({
+        startMs: anchorMs,
+        firstAudioMs,
+        endOfTurnOwner: this.endpointingOwner,
+        endOfTurnMs: timing.eosMs,
+        firstReplyTextMs: timing.firstLlmDeltaMs,
+        firstSentenceMs: timing.firstTtsTextMs,
+        toolsMs: timing.toolsMs,
+        toolNames: timing.toolNames,
+      }),
       ...(timing.llmCallCount !== undefined ? { llmCallCount: timing.llmCallCount } : {}),
       ...(timing.llmPassTtftMs !== undefined ? { llmPassTtftMs: [...timing.llmPassTtftMs] } : {}),
       fillerUsed,
@@ -1343,6 +1480,11 @@ export class VoiceAgentSession {
 
   private handleTurnComplete(pkt: EndOfSpeechPacket): void {
     this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
+    if (this.lifeline.isEnding) {
+      this.bus.push(Route.Background, make.metric(pkt.contextId, "turn.ignored_after_goodbye", "1"));
+      return;
+    }
+    this.noteCallerWords(pkt.text);
     if (this.lastFinalizedContextId === pkt.contextId) {
       this.bus.push(Route.Background, make.metric(pkt.contextId, "eos.duplicate_dropped", "1"));
       return;
@@ -1377,6 +1519,7 @@ export class VoiceAgentSession {
       if (activeCtx !== pkt.contextId) this.cancelStaleGeneration(activeCtx, pkt.timestampMs);
     }
 
+    this.generatingContextIds.clear();
     this.generatingContextIds.add(pkt.contextId);
     this.idleTimeout.setContextId(pkt.contextId);
     this.recordUserTurn(pkt.contextId, pkt.timestampMs, pkt.text);
@@ -1391,8 +1534,7 @@ export class VoiceAgentSession {
     if (fillerText) {
       timing.fillerUsed = true;
       timing.firstTtsTextMs ??= pkt.timestampMs;
-      this.bus.push(Route.Main, make.ttsText(pkt.contextId, Date.now(), fillerText));
-      this.playout.noteEmittedText(pkt.contextId, fillerText);
+      this.speakAside(pkt.contextId, fillerText);
       this.bus.push(Route.Background, make.metric(pkt.contextId, "filler.started", fillerText));
     }
 
@@ -1403,6 +1545,7 @@ export class VoiceAgentSession {
   }
 
   private handleUserTurnCommitted(pkt: UserTurnCommittedPacket): void {
+    this.generatingContextIds.delete(pkt.contextId);
     this.segmentation.endUserTurn(pkt.contextId);
     if (this.lastFinalizedContextId === pkt.contextId) return;
     this.lastFinalizedContextId = pkt.contextId;
@@ -1423,16 +1566,26 @@ export class VoiceAgentSession {
   private handleAssistantResponseStarted(pkt: AssistantResponseStartedPacket): void {
     const timing = this.turnTimings.get(pkt.contextId);
     if (timing) timing.eosMs ??= pkt.timestampMs;
+    this.respondingContextId = pkt.contextId;
     this.debugResponse("response_started", pkt);
   }
 
   private handleAssistantResponseCompleted(pkt: AssistantResponseCompletedPacket): void {
     this.bus.push(Route.Main, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
     this.debugResponse("response_completed", pkt);
+    this.lifeline.noteReply();
+    this.finishResponse(pkt.contextId);
   }
 
   private handleAssistantResponseInterrupted(pkt: AssistantResponseInterruptedPacket): void {
     this.debugResponse("response_interrupted", pkt, { played_out_ms: String(pkt.playedOutMs) });
+    this.finishResponse(pkt.contextId);
+  }
+
+  private finishResponse(contextId: string): void {
+    if (this.respondingContextId !== contextId) return;
+    this.respondingContextId = null;
+    this.lifeline.checkSilence();
   }
 
   private debugResponse(
@@ -1465,7 +1618,10 @@ export class VoiceAgentSession {
     if (!this.firstLlmDeltaReceived.has(pkt.contextId)) {
       this.firstLlmDeltaReceived.add(pkt.contextId);
       const timing = this.turnTimings.get(pkt.contextId);
-      if (timing) timing.firstLlmDeltaMs ??= pkt.timestampMs;
+      if (timing) {
+        this.noteToolsDone(pkt.contextId, pkt.timestampMs);
+        timing.firstLlmDeltaMs ??= pkt.timestampMs;
+      }
       if (this.latencyFiller.isActive(pkt.contextId)) {
         deltaText = this.latencyFiller.spliceLlmDelta(pkt.contextId, deltaText);
         this.bus.push(Route.Background, make.metric(pkt.contextId, "filler.spliced", "1"));
@@ -1497,7 +1653,7 @@ export class VoiceAgentSession {
   }
 
   private handleLlmDone(pkt: LlmResponseDonePacket): void {
-    this.generatingContextIds.delete(pkt.contextId);
+    if (this.generatingContextIds.delete(pkt.contextId)) this.lifeline.noteReply();
     if (this.interruptedGenerationContextIds.has(pkt.contextId)) {
       this.ttsTextBuffers.delete(pkt.contextId);
       this.bus.push(Route.Background, make.metric(pkt.contextId, "llm.done_ignored_after_interrupt", "1"));
@@ -1519,46 +1675,74 @@ export class VoiceAgentSession {
 
     this.bus.push(Route.Main, make.startIdleTimeout(pkt.contextId, Date.now()));
 
-    this.bus.push(Route.Main, make.ttsDone(pkt.contextId, Date.now(), spokenText));
+    this.finishSpeech(pkt.contextId, spokenText);
   }
 
-  private bufferTtsText(contextId: string, text: string, tsMs?: number): void {
-    const buffer = this.ttsTextBuffers.get(contextId) ?? { pending: "", emitted: "" };
-    buffer.pending += text;
-    let complete = takeCompleteVoiceText(buffer.pending);
-    if (!complete.text && buffer.dispatched !== true && this.firstFragmentMinChars > 0) {
-      const fragment = takeFirstFragment(buffer.pending, this.firstFragmentMinChars);
-      if (fragment.text) complete = fragment;
+  private bufferTtsText(contextId: string, text: string, tsMs: number): void {
+    let buffer = this.ttsTextBuffers.get(contextId);
+    if (!buffer) {
+      buffer = { unspoken: new SpeakableText(this.firstFragmentMinChars), emitted: "" };
+      this.ttsTextBuffers.set(contextId, buffer);
     }
-    if (complete.text) {
-      const timing = this.turnTimings.get(contextId);
-      if (timing) timing.firstTtsTextMs ??= tsMs ?? Date.now();
-      const spoken = normalizeForSpeech(complete.text);
-      this.bus.push(Route.Main, make.ttsText(contextId, Date.now(), spoken));
-      buffer.emitted = appendVoiceText(buffer.emitted, spoken);
-      this.playout.noteEmittedText(contextId, spoken);
-      buffer.dispatched = true;
-    }
-    buffer.pending = complete.remaining;
-    this.ttsTextBuffers.set(contextId, buffer);
+    this.speakReplyText(contextId, buffer, buffer.unspoken.push(text), tsMs);
   }
 
-  private flushTtsText(contextId: string, tsMs?: number): string {
+  private speakAside(contextId: string, text: string): void {
+    this.timingFor(contextId).firstTtsTextMs ??= Date.now();
+    this.sendToVoice(contextId, () => this.bus.push(Route.Main, make.ttsText(contextId, Date.now(), text)));
+    this.playout.noteEmittedText(contextId, text);
+    this.lifeline.oweSpeech(contextId, text);
+  }
+
+  private reportWaitingLineFault(contextId: string, cause: unknown): void {
+    this.bus.push(Route.Critical, {
+      kind: "pipeline.error",
+      contextId,
+      timestampMs: Date.now(),
+      component: "pipeline",
+      category: ErrorCategory.InternalFault,
+      cause: cause instanceof Error ? cause : new Error(String(cause)),
+      isRecoverable: true,
+    });
+  }
+
+  private noteToolsStarted(contextId: string, toolName: string, tsMs: number): void {
+    const timing = this.turnTimings.get(contextId);
+    if (!timing || timing.firstLlmDeltaMs !== undefined) return;
+    timing.toolsStartedMs ??= tsMs;
+    (timing.toolNames ??= new Set()).add(toolName);
+  }
+
+  private noteToolsDone(contextId: string, tsMs: number): void {
+    const timing = this.turnTimings.get(contextId);
+    if (timing?.toolsStartedMs === undefined) return;
+    const endMs = Math.min(tsMs, timing.firstTtsTextMs ?? tsMs);
+    timing.toolsMs = (timing.toolsMs ?? 0) + Math.max(0, endMs - timing.toolsStartedMs);
+    timing.toolsStartedMs = undefined;
+  }
+
+  private speakUnspoken(contextId: string, tsMs: number): void {
+    const buffer = this.ttsTextBuffers.get(contextId);
+    if (buffer) this.speakReplyText(contextId, buffer, buffer.unspoken.flush(), tsMs);
+  }
+
+  private speakReplyText(contextId: string, buffer: TtsTextBuffer, text: string, tsMs: number): string {
+    const spoken = normalizeForSpeech(text);
+    if (!spoken) return "";
+    const timing = this.turnTimings.get(contextId);
+    if (timing) timing.firstTtsTextMs ??= tsMs;
+    this.sendToVoice(contextId, () => this.bus.push(Route.Main, make.ttsText(contextId, Date.now(), spoken)));
+    buffer.emitted = appendVoiceText(buffer.emitted, spoken);
+    this.playout.noteEmittedText(contextId, spoken);
+    this.lifeline.oweSpeech(contextId, spoken);
+    return spoken;
+  }
+
+  private flushTtsText(contextId: string, tsMs: number): string {
     const buffer = this.ttsTextBuffers.get(contextId);
     if (!buffer) return "";
-    const tail = normalizeForSpeech(buffer.pending.trim());
-    if (tail) {
-      const timing = this.turnTimings.get(contextId);
-      if (timing) timing.firstTtsTextMs ??= tsMs ?? Date.now();
-      this.bus.push(Route.Main, make.ttsText(contextId, Date.now(), tail));
-      buffer.emitted = appendVoiceText(buffer.emitted, tail);
-      this.playout.noteEmittedText(contextId, tail);
-      buffer.pending = "";
-      this.bus.push(
-        Route.Background,
-        make.metric(contextId, isCompleteVoiceText(tail) ? "tts.final_text_flushed" : "tts.final_tail_flushed", tail),
-      );
-    }
+    const tail = this.speakReplyText(contextId, buffer, buffer.unspoken.flush(), tsMs);
+    if (tail) this.bus.push(Route.Background, make.metric(contextId, "tts.final_tail_flushed", tail));
     this.ttsTextBuffers.delete(contextId);
     this.latencyFiller.clear(contextId);
     this.firstLlmDeltaReceived.delete(contextId);
@@ -1573,6 +1757,7 @@ export class VoiceAgentSession {
   }
 
   private handleLlmToolCall(pkt: LlmToolCallPacket): void {
+    this.speakUnspoken(pkt.contextId, pkt.timestampMs);
     this.emit("agent_tool_call", {
       tsMs: pkt.timestampMs,
       turnId: pkt.contextId,
@@ -1587,6 +1772,8 @@ export class VoiceAgentSession {
     }, pkt.timestampMs);
 
     const pending = this.pendingToolCues.get(pkt.contextId) ?? new Map<string, string>();
+    if (pending.size === 0 && this.lifeline.canSpeak) this.waitingLines?.start(pkt.contextId, pkt.toolName);
+    this.noteToolsStarted(pkt.contextId, pkt.toolName, pkt.timestampMs);
     pending.set(pkt.toolId, pkt.toolName);
     this.pendingToolCues.set(pkt.contextId, pending);
     this.emitToolCallCue(pkt.contextId, "started", pkt.toolId, pkt.toolName);
@@ -1629,7 +1816,11 @@ export class VoiceAgentSession {
     const toolName = pending?.get(toolId);
     if (toolName === undefined) return;
     pending!.delete(toolId);
-    if (pending!.size === 0) this.pendingToolCues.delete(contextId);
+    if (pending!.size === 0) {
+      this.pendingToolCues.delete(contextId);
+      this.waitingLines?.stop(contextId);
+      this.noteToolsDone(contextId, Date.now());
+    }
     this.scheduler.cancel(toolCueTimerKey(contextId, toolId));
     this.emitToolCallCue(contextId, phase, toolId, toolName);
   }
@@ -1824,10 +2015,14 @@ export class VoiceAgentSession {
     const audioDurationMs = estimateAudioDurationMs(audio, sampleRateHz, frame.encoding);
     const now = Date.now();
     this.playout.noteAudio(frame.contextId, audioDurationMs, now);
+    this.lifeline.notePlayout();
     this.observeAssistantAudio(frame);
 
     const playoutEndMs = this.playout.clock.playoutEnd(frame.contextId);
-    this.idleTimeout.extend(playoutEndMs !== undefined ? Math.max(0, playoutEndMs - now) : audioDurationMs);
+    if (playoutEndMs !== undefined) this.waitingLines?.noteSoundUntil(playoutEndMs);
+    if (!this.generatingContextIds.has(frame.contextId)) {
+      this.idleTimeout.extend(playoutEndMs !== undefined ? Math.max(0, playoutEndMs - now) : audioDurationMs);
+    }
 
     if (this.debugEvents.locked) {
       this.emitDebug("tts", "audio", { context_id: frame.contextId, bytes: String(audio.length) }, frame.timestampMs);
@@ -1860,14 +2055,18 @@ export class VoiceAgentSession {
   private handleTtsEnd(pkt: TextToSpeechEndPacket): void {
     this.generatingContextIds.delete(pkt.contextId);
     this.flushPendingTurnLatency(pkt.contextId);
-    const now = Date.now();
-    this.playout.scheduleRelease(pkt.contextId, now);
-    const playoutEndMs = this.playout.clock.playoutEnd(pkt.contextId);
-    const remainingMs = playoutEndMs === undefined ? 0 : Math.max(0, playoutEndMs - now);
-    this.scheduleInteractionPlayoutTick(pkt.contextId, remainingMs);
-    this.watchdogs.clearTtsStallTimerFor(pkt.contextId);
+    this.letPlayoutFinish(pkt.contextId);
     this.emitDebug("tts", "end", {});
     this.scheduleTurnLocalization(pkt.contextId);
+    this.lifeline.noteSpeechEnd(pkt.contextId);
+  }
+
+  private letPlayoutFinish(contextId: string): void {
+    const now = Date.now();
+    this.playout.scheduleRelease(contextId, now);
+    const playoutEndMs = this.playout.clock.playoutEnd(contextId);
+    this.scheduleInteractionPlayoutTick(contextId, playoutEndMs === undefined ? 0 : Math.max(0, playoutEndMs - now));
+    this.watchdogs.clearTtsStallTimerFor(contextId);
   }
 
   private scheduleInteractionPlayoutTick(contextId: string, delayMs: number): void {
@@ -1882,6 +2081,7 @@ export class VoiceAgentSession {
         timestampMs: Date.now(),
         ttsActive: false,
       });
+      this.lifeline.checkSilence();
     });
   }
 
@@ -1905,6 +2105,7 @@ export class VoiceAgentSession {
       playedOutMs: pkt.playedOutMs,
       ttsActive: !pkt.complete,
     });
+    if (pkt.complete) this.lifeline.checkSilence();
   }
 
   private handleTtsWordTimestamps(pkt: TextToSpeechWordTimestampsPacket): void {
@@ -1929,6 +2130,7 @@ export class VoiceAgentSession {
       );
     }
     this.interruptedGenerationContextIds.add(pkt.contextId);
+    this.lifeline.noteInterruption(pkt);
     this.flushPendingTurnLatency(pkt.contextId);
     this.emitAcousticSignal(pkt.contextId, pkt.timestampMs, "interruption", {
       source: pkt.source,
@@ -1952,7 +2154,7 @@ export class VoiceAgentSession {
 
     this.bus.push(Route.Critical, make.recordAssistantTruncate(pkt.contextId, Date.now()));
 
-    this.bus.push(Route.Critical, make.interruptTts(pkt.contextId, pkt.timestampMs));
+    this.clearVoice(pkt.contextId, pkt.timestampMs);
     this.bus.push(Route.Critical, make.interruptLlm(pkt.contextId, pkt.timestampMs));
     this.bus.push(Route.Critical, make.interruptStt(pkt.contextId, pkt.timestampMs));
   }
@@ -1975,6 +2177,8 @@ export class VoiceAgentSession {
     this.ttsTextBuffers.delete(contextId);
     this.playout.clear(contextId);
     this.watchdogs.clearTtsStallTimerFor(contextId);
+    this.lifeline.forgetSpeech(contextId);
+    this.lifeline.checkSilence();
   }
 
   private cancelStaleGeneration(contextId: string, timestampMs: number): void {
@@ -1988,7 +2192,7 @@ export class VoiceAgentSession {
     this.interruptedGenerationContextIds.add(contextId);
     this.dropGeneration(contextId);
     this.bus.push(Route.Critical, make.recordAssistantTruncate(contextId, Date.now()));
-    this.bus.push(Route.Critical, make.interruptTts(contextId, timestampMs));
+    this.clearVoice(contextId, timestampMs);
     this.bus.push(Route.Critical, make.interruptLlm(contextId, timestampMs));
     this.bus.push(Route.Background, make.metric(contextId, "supersede.cancelled_stale_generation", "1"));
   }
@@ -2020,22 +2224,39 @@ export class VoiceAgentSession {
 
     if (pkt.component === "llm" || pkt.component === "bridge") {
       this.failPendingToolCues(pkt.contextId);
+      this.respondingContextId = null;
     }
     this.latencyFiller.clear(pkt.contextId);
     this.generatingContextIds.delete(pkt.contextId);
     const recoverable = typeof pkt.isRecoverable === "boolean" ? pkt.isRecoverable : isRecoverable(pkt.category);
-    if (!recoverable) {
-      void this.end(`${pkt.component}_error: ${pkt.category}`).catch(() => {});
+    if (this._state !== SessionState.Ready) {
+      if (!recoverable) void this.end(`${pkt.component}_error: ${pkt.category}`).catch(() => {});
       return;
     }
-    this.maybeSpeakErrorFallback(pkt);
+    this.lifeline.noteFailure(pkt, recoverable);
+    if (!this.lifeline.isEnding) this.maybeSpeakErrorFallback(pkt);
+    if (pkt.component === "tts") this.abandonReply(pkt.contextId);
     this.emitTurnLocalization(pkt.contextId);
   }
 
+  private abandonReply(contextId: string): void {
+    if (!contextId || this.interruptedGenerationContextIds.has(contextId)) return;
+    this.commitHeardReply(contextId);
+    this.interruptedGenerationContextIds.add(contextId);
+    this.ttsTextBuffers.delete(contextId);
+    this.failPendingToolCues(contextId);
+    this.letPlayoutFinish(contextId);
+    this.bus.push(Route.Critical, make.interruptLlm(contextId, Date.now()));
+    this.bus.push(Route.Main, make.startIdleTimeout(`${contextId}-abandoned`, Date.now()));
+  }
+
   private maybeSpeakErrorFallback(pkt: VoiceErrorPacket): void {
-    if (!this.errorFallbackText) return;
     if (pkt.component !== "llm") return;
     const contextId = pkt.contextId;
+    if (!this.errorFallbackText) {
+      this.bus.push(Route.Main, make.startIdleTimeout(contextId, Date.now()));
+      return;
+    }
     if (contextId.endsWith(FALLBACK_CONTEXT_SUFFIX)) return;
     if (this.fallbackInjectedContexts.has(contextId)) return;
     this.fallbackInjectedContexts.add(contextId);
@@ -2068,6 +2289,7 @@ export class VoiceAgentSession {
       return;
     }
 
+    this.lifeline.oweSpeech(pkt.contextId, pkt.text);
     this.bus.push(Route.Main, make.llmDelta(pkt.contextId, Date.now(), pkt.text));
     this.bus.push(Route.Main, make.llmDone(pkt.contextId, Date.now(), pkt.text));
   }
@@ -2085,7 +2307,8 @@ export class VoiceAgentSession {
 
   private handleDisconnect(pkt: DisconnectRequestedPacket): void {
     this.emitDebug("session", "disconnect_requested", { reason: pkt.reason }, pkt.timestampMs);
-    void this.end(pkt.reason).catch(() => {});
+    if (this._state === SessionState.Ready) this.lifeline.requestEnd(pkt);
+    else void this.end(pkt.reason).catch(() => {});
   }
 
   private buildInitChain(): void {
@@ -2100,6 +2323,7 @@ export class VoiceAgentSession {
         run: () => {
           plugin.bindIuLedger?.(this.segmentation.ledger);
           plugin.bindTranscriptViews?.(this.segmentation.asTranscriptViews());
+          plugin.bindIsListening?.(() => !this.lifeline.isEnding);
           return plugin.initialize(this.bus, this.config.plugins[name] ?? {});
         },
         cleanup: () => plugin.close(),

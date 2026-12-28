@@ -2,7 +2,7 @@ import { ErrorCategory, type VoiceErrorPacket } from "./packets.js";
 
 export function categorizeSttError(err: unknown): ErrorCategory {
   const msg = extractMessage(err).toLowerCase();
-  const code = extractHttpStatus(err);
+  const code = extractHttpStatus(err) ?? refusedUpgradeStatus(msg);
 
   if (
     code === 429 ||
@@ -40,7 +40,7 @@ export function categorizeSttError(err: unknown): ErrorCategory {
     msg.includes("timed out") ||
     msg.includes("econnrefused") ||
     msg.includes("socket hang up") ||
-    msg.includes("code=1011") ||
+    isDroppedConnection(msg) ||
     msg.includes("internal error has occurred") ||
     (code !== null && code >= 500 && code <= 599)
   ) {
@@ -74,6 +74,14 @@ export function isRecoverable(category: ErrorCategory): boolean {
   return category === ErrorCategory.RateLimit || category === ErrorCategory.NetworkTimeout;
 }
 
+const DROPPED_CONNECTION_CLOSE_CODES = new Set(["1000", "1001", "1005", "1006", "1011", "1012", "1013", "1014"]);
+
+function isDroppedConnection(msg: string): boolean {
+  const closeCode = /\bcode=(\d{4})\b/.exec(msg)?.[1];
+  if (closeCode !== undefined) return DROPPED_CONNECTION_CLOSE_CODES.has(closeCode);
+  return msg.includes("failed to reconnect") || msg.includes("websocket reconnect exceeded");
+}
+
 function extractMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === "string") return err;
@@ -81,6 +89,11 @@ function extractMessage(err: unknown): string {
     return String((err as { message: unknown }).message);
   }
   return String(err);
+}
+
+function refusedUpgradeStatus(msg: string): number | null {
+  const status = /unexpected server response: (\d{3})\b/.exec(msg)?.[1];
+  return status === undefined ? null : Number(status);
 }
 
 const MAX_WRAPPED_ERROR_DEPTH = 5;

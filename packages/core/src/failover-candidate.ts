@@ -157,6 +157,10 @@ export abstract class FailoverPool implements VoicePlugin {
     this.bindPlugin.push((plugin) => plugin.bindTranscriptViews?.(views));
   }
 
+  bindIsListening(isListening: () => boolean): void {
+    this.bindPlugin.push((plugin) => plugin.bindIsListening?.(isListening));
+  }
+
   async prewarm(): Promise<void> {
     await this.activePlugin().prewarm?.();
   }
@@ -167,7 +171,7 @@ export abstract class FailoverPool implements VoicePlugin {
     this.closed = false;
     this.attempted.clear();
     this.subscribe(bus);
-    const outcome = await this.activateNext(bus);
+    const outcome = await this.activateNext(bus, true);
     if (outcome instanceof Error) {
       await this.close();
       throw outcome;
@@ -290,9 +294,10 @@ export abstract class FailoverPool implements VoicePlugin {
     await this.replayThenGoLive(outcome);
   }
 
-  private async activateNext(bus: PipelineBus): Promise<Attempt | Error | null> {
+  private async activateNext(bus: PipelineBus, evenIfAllBlocked = false): Promise<Attempt | Error | null> {
     let failure = new Error(`every ${this.slot} provider is unavailable`);
-    for (let candidate = this.nextCandidate(); candidate; candidate = this.nextCandidate()) {
+    const next = (): FailoverCandidate | undefined => this.nextCandidate(evenIfAllBlocked);
+    for (let candidate = next(); candidate; candidate = next()) {
       if (this.closed) return null;
       const attempt = this.createAttempt(bus, candidate);
       this.current = attempt;
@@ -339,10 +344,9 @@ export abstract class FailoverPool implements VoicePlugin {
     return attempt;
   }
 
-  private nextCandidate(): FailoverCandidate | undefined {
-    return this.candidates.find(
-      (candidate) => !this.attempted.has(candidate.id) && this.breaker.isAvailable(candidate),
-    );
+  private nextCandidate(evenIfAllBlocked = false): FailoverCandidate | undefined {
+    const untried = this.candidates.filter(({ id }) => !this.attempted.has(id));
+    return untried.find((candidate) => this.breaker.isAvailable(candidate)) ?? (evenIfAllBlocked ? untried[0] : undefined);
   }
 
   private recordFailure(candidate: FailoverCandidate, category: ErrorCategory): void {

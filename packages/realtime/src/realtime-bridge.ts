@@ -110,6 +110,7 @@ export class RealtimeBridge implements VoicePlugin {
   private readonly uplinkResamplers = new Map<string, StreamingPcm16Resampler>();
   private readonly downlinkResamplers = new Map<string, StreamingPcm16Resampler>();
   private readonly disposers: Array<() => void> = [];
+  private isListening: () => boolean = () => true;
 
   constructor(
     private readonly adapter: RealtimeAdapter,
@@ -130,12 +131,17 @@ export class RealtimeBridge implements VoicePlugin {
     console.warn("RealtimeBridge: context injection requested but the adapter does not support it");
   }
 
+  bindIsListening(isListening: () => boolean): void {
+    this.isListening = isListening;
+  }
+
   async initialize(bus: PipelineBus, _cfg: PluginConfig): Promise<void> {
     this.bus = bus;
     this.sessionAbort = new AbortController();
 
     this.disposers.push(
       bus.on<UserAudioReceivedPacket>("user.audio_received", (pkt) => {
+        if (!this.isListening()) return;
         const targetHz = this.adapter.caps.inputSampleRateHz;
         this.adapter.sendAudio(
           targetHz === ENGINE_SAMPLE_RATE_HZ
@@ -255,7 +261,7 @@ export class RealtimeBridge implements VoicePlugin {
         break;
       }
       case "error":
-        this.onError(bus, ev.cause, ev.recoverable);
+        this.onError(bus, ev.cause, ev.recoverable, undefined, ev.recovered);
         break;
       default:
         break;
@@ -552,7 +558,7 @@ export class RealtimeBridge implements VoicePlugin {
   }
 
   private onSpeechStarted(bus: PipelineBus): void {
-    if (!this.adapter.caps.emitsServerSpeechStarted || !this.contextId) return;
+    if (!this.adapter.caps.emitsServerSpeechStarted || !this.contextId || !this.isListening()) return;
     const packet: InterruptionDetectedPacket = {
       kind: "interrupt.detected",
       contextId: this.contextId,
@@ -809,6 +815,7 @@ export class RealtimeBridge implements VoicePlugin {
     cause: Error,
     isRecoverable: boolean,
     category: ErrorCategory = categorizeLlmError(cause),
+    isRecovered?: boolean,
   ): void {
     const packet: LlmErrorPacket = {
       kind: "llm.error",
@@ -818,6 +825,7 @@ export class RealtimeBridge implements VoicePlugin {
       category,
       cause,
       isRecoverable,
+      isRecovered,
     };
     bus.push(Route.Critical, packet);
   }

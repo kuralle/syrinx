@@ -76,6 +76,17 @@ describe("WebSocketConnection", () => {
     expect(seen.unrecoverable[0]!.message).toContain("failed to reconnect");
   });
 
+  it("leaves nothing running when the first connection is refused", async () => {
+    const { url, server } = await createServer();
+    await stopServer(server);
+    const lost: Error[] = [];
+    const { conn, seen } = observedConnection(url, { onConnectionLost: (err) => lost.push(err) });
+    await expect(conn.connect()).rejects.toThrow();
+    await delay(100);
+    expect(seen.reconnecting).toBe(0);
+    expect(lost).toEqual([]);
+  });
+
   it("rejects connect when disposed before the socket opens", async () => {
     const conn = createConnection({ socketFactory: silentSocket });
     const connectPromise = conn.connect();

@@ -1,6 +1,6 @@
 import { Route, type AudioEncoding } from "@kuralle-syrinx/core";
 import { pcm16BytesToSamples, pcm16SamplesToBytes, resamplePcm16Streaming } from "@kuralle-syrinx/core/audio";
-import type { FetchLike, TelnyxRestCredentials, WarmTransferSummarizer } from "./carrier-commands.js";
+import type { FetchLike, RescueOptions, TelnyxRestCredentials, WarmTransferSummarizer } from "./carrier-commands.js";
 import type { SessionLink } from "./connection.js";
 import { optionalRecord, optionalString, optionalStringOrNumber } from "./json-message.js";
 import {
@@ -29,7 +29,10 @@ export interface TelnyxControlOptions {
   readonly callControlCredentials?: TelnyxRestCredentials;
   readonly callControlFetch?: FetchLike;
   readonly callControlWebhookUrl?: string;
+  readonly transferRingSeconds?: number;
+  readonly transferAudioUrl?: string;
   readonly warmTransferSummarizer?: WarmTransferSummarizer;
+  readonly rescue?: RescueOptions;
 }
 
 export interface TelnyxProtocolOptions extends TelephonyProtocolOptions<TelnyxStartPayload>, TelnyxControlOptions {
@@ -72,7 +75,11 @@ export class TelnyxProtocol extends TelephonyProtocol<TelnyxStartPayload> {
       credentials: this.options.callControlCredentials,
       fetchImpl: this.options.callControlFetch,
       webhookUrl: this.options.callControlWebhookUrl,
+      transferRingSeconds: this.options.transferRingSeconds,
+      transferAudioUrl: this.options.transferAudioUrl,
       warmSummarizer: this.options.warmTransferSummarizer,
+      rescue: this.options.rescue,
+      whenHeard: () => this.whenHeard(),
     });
   }
 

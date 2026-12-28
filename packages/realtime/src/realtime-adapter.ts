@@ -55,4 +55,4 @@ export type RealtimeEvent =
   | { type: "response_started" }
   | { type: "response_done"; usage?: RealtimeUsage }
   | { type: "resumption_handle"; handle: string }
-  | { type: "error"; cause: Error; recoverable: boolean };
+  | { type: "error"; cause: Error; recoverable: boolean; recovered?: boolean };

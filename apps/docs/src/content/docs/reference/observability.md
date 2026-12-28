@@ -36,7 +36,33 @@ export function logTurns(session: VoiceAgentSession): void {
 | `ttsTtfbMs` | Time to the first audio from TTS |
 | `queuedMs` | Time spent waiting for earlier audio |
 | `unattributedMs` | Time that no stage accounts for |
+| `parts` | The same time as a list, with the owner of each part |
 | `fillerUsed` | A filler phrase was spoken first |
+
+### See who took the time
+
+`parts` splits `ttfaMs` into steps that follow each other. Together they add up to `ttfaMs`:
+
+```ts
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function logDelay(session: VoiceAgentSession): void {
+  session.on('turn_latency', ({ ttfaMs, parts }) => {
+    console.log(ttfaMs, parts.map(({ name, ms, owner }) => `${name} ${ms} ms (${owner})`).join(', '));
+  });
+}
+```
+
+| `name` | Time spent | `owner` |
+|---|---|---|
+| `end_of_turn` | Deciding that the caller finished | The `endpointingOwner` |
+| `model` | Waiting for the first words of the reply, without tools | `llm` |
+| `tools` | Running tools before the first words | The names of the tools |
+| `first_sentence` | Collecting enough text to speak | `syrinx` |
+| `voice` | Waiting for the first sound | `tts` |
+| `unknown` | A step in between was not reported | `unknown` |
+
+Steps that took no time are left out. Browser clients receive `parts` in the `metrics` message.
 
 Compare turns only when they have the same `anchor`. With `eos`, the time spent on end-of-turn detection is missing from `ttfaMs`.
 

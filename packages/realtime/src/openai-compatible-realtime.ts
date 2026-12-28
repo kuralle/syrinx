@@ -128,6 +128,7 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
           "Realtime session reconnected: model config and tools restored, but prior conversation history was lost",
         ),
         recoverable: true,
+        recovered: true,
       });
     }
   }

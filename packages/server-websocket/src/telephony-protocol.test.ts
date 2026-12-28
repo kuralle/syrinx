@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { Route, SessionState, callTransfer, dtmfSend, type VoiceAgentSession } from "@kuralle-syrinx/core";
+import { Route, SessionState, callTransfer, dtmfSend, sessionDisconnect, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import {
   StreamingPcm16Resampler,
   createG722EncoderState,
@@ -415,6 +415,19 @@ describe.each(MARKING_CARRIERS)("$name playback marks", (carrier) => {
     expect(metrics).toContainEqual(
       expect.objectContaining({ contextId, name: `${label}.mark_received`, value: `${contextId}:1` }),
     );
+  });
+
+  it("hangs up on a goodbye only when the carrier has played all of it", async () => {
+    const { socket, session } = await openCall(carrier);
+    speak(session, "goodbye", 1600);
+    endSpeech(session, "goodbye");
+    session.bus.push(Route.Critical, sessionDisconnect("goodbye", Date.now(), "done"));
+    await waitForCondition(() => socket.json("mark").length > 0);
+    await sleep(300);
+    expect(socket.closed).toBeNull();
+
+    for (const mark of socket.json("mark")) socket.emit(mark);
+    await waitForCondition(() => socket.closed !== null);
   });
 
   it("records timestamp gaps and regressions but keeps the media", async () => {

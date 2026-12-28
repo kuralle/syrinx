@@ -10,6 +10,12 @@ import {
 import { TwilioProtocol, type TwilioControlOptions, type TwilioStartPayload } from "./twilio-protocol.js";
 
 export type { TwilioControlOptions } from "./twilio-protocol.js";
+export {
+  createTransferDesk,
+  type TransferDesk,
+  type TransferDeskLink,
+  type TransferDeskOptions,
+} from "./transfer-desk.js";
 
 export interface TwilioEdgeWebSocketOptions extends EdgeTelephonyOptions, TwilioControlOptions {}
 

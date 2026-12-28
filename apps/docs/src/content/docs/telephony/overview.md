@@ -38,7 +38,7 @@ Anyone who finds a media-stream address can open a session and spend your provid
 |---|---|
 | Twilio protocol on Workers | Tested against a deployed Worker with a simulated carrier |
 | Telnyx, A-law and G.722 | Unit-tested only |
-| DTMF sending and call transfer | Unit-tested only |
+| DTMF sending, transfer, hang-up and rescue | Tested against a pretend carrier only |
 
 None of these is certified on a live carrier. Call your own number before you send real traffic.
 

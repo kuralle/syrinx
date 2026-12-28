@@ -186,6 +186,7 @@ export class ElevenLabsTTSPlugin implements VoicePlugin {
     const audioFormat = elevenLabsAudioFormat(outputFormat);
     this.audioCapabilities = { supportedOutputFormats: [audioFormat] };
     const generationConfig = config["generation_config"] as Record<string, unknown> | undefined;
+    const speaksEachSentence = config["auto_mode"] ?? !generationConfig?.["chunk_length_schedule"];
 
     this.session = await startStreamingTtsSession(bus, {
       protocol: new ElevenLabsWireProtocol({ modelId, audioFormat, voiceSettings, generationConfig }),
@@ -197,6 +198,7 @@ export class ElevenLabsTTSPlugin implements VoicePlugin {
           model_id: modelId,
           output_format: outputFormat,
           sync_alignment: "true",
+          auto_mode: String(speaksEachSentence),
         });
         if (languageCode) params.set("language_code", languageCode);
         const separator = baseUrl.includes("?") ? "&" : "?";

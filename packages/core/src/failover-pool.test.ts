@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderCircuitBreaker, type CircuitState } from "./circuit-breaker.js";
 import type { FailoverCandidate } from "./failover-candidate.js";
 import {
@@ -326,6 +326,18 @@ describe("SttFailoverPool", () => {
     ).rejects.toThrow("nope");
   });
 
+  it("opens again after every candidate was blocked, as a session does when it starts the pool again", async () => {
+    let isDown = false;
+    const provider = () => new FakeProvider(["stt.audio"], isDown ? new Error("Unexpected server response: 503") : undefined);
+    const pool = new SttFailoverPool({ candidates: [candidate("a", provider), candidate("b", provider)] });
+    await open(pool);
+    await pool.close();
+    isDown = true;
+    for (let attempt = 0; attempt < 3; attempt += 1) await expect(open(pool)).rejects.toThrow("503");
+    isDown = false;
+    await expect(open(pool)).resolves.toBeDefined();
+  });
+
   it("converts companded audio for a backup that only takes PCM", async () => {
     const mulaw: AudioFormat = { encoding: "mulaw", sampleRateHz: 8_000, channels: 1 };
     const pcm: AudioFormat = { encoding: "pcm_s16le", sampleRateHz: 16_000, channels: 1 };
@@ -427,6 +439,33 @@ describe("TtsFailoverPool", () => {
     expect(call.of("tts.error")).toEqual([]);
   });
 
+  it("gives a reply that ended without any audio to the backup", async () => {
+    const { primary, backup, call } = await openTts();
+    call.say("t1", "Hello.");
+    call.done("t1");
+    await settle();
+    primary.end("t1");
+    await settle();
+    expect(spoken(backup)).toEqual(["Hello.", "tts.done"]);
+    expect(call.of("tts.end")).toEqual([]);
+    expect(call.of("tts.error")).toEqual([]);
+  });
+
+  it("does not wait for ever for a provider that takes the whole reply and says nothing", async () => {
+    const scheduler = new FakeScheduler();
+    const { backup, call } = await openTts({ scheduler });
+    call.say("t1", "Hello.");
+    await settle();
+    scheduler.advance(10_000);
+    await settle();
+    expect(call.switches("tts")).toEqual([]);
+    call.done("t1");
+    await settle();
+    scheduler.advance(3_000);
+    await settle();
+    expect(spoken(backup)).toEqual(["Hello.", "tts.done"]);
+  });
+
   it("does not time out a turn the caller interrupted", async () => {
     const scheduler = new FakeScheduler();
     const { call } = await openTts({ firstByteTimeoutMs: 400, scheduler });
@@ -451,6 +490,57 @@ describe("TtsFailoverPool", () => {
     expect(spoken(backup)).toEqual(["Next."]);
     expect(call.of("tts.error")).toMatchObject([{ contextId: "t1", isRecoverable: true }]);
     expect(contexts(call.of("tts.end"))).toEqual(["t1"]);
+  });
+
+  it("asks the caller to repeat after a switch in mid-sentence, without restarting the healthy backup", async () => {
+    const primary = new FakeProvider(["tts.text", "tts.done"]);
+    const created: FakeProvider[] = [];
+    const pool = new TtsFailoverPool({
+      candidates: [
+        candidate("a", primary),
+        candidate("b", () => {
+          const backup = new FakeProvider(["tts.text", "tts.done"], undefined, (packet, provider) => {
+            if (packet.kind === "tts.text") provider.audio(packet.contextId);
+            else provider.end(packet.contextId);
+          });
+          created.push(backup);
+          return backup;
+        }),
+      ],
+    });
+    const session = new VoiceAgentSession({ plugins: { tts: {} }, errorFallbackText: "Please say that again." });
+    session.registerPlugin("tts", pool);
+    await session.start();
+    running.push(() => session.close());
+    pushPacket(session.bus, "llm.delta", "t1", { text: "Your parcel arrives on Friday." });
+    await settle();
+    primary.audio("t1");
+    await settle();
+    await primary.fail("tts.error", "t1");
+    await vi.waitFor(() => expect(created.flatMap((backup) => texts(backup.received))).toContain("Please say that again."));
+    expect(created.filter((backup) => backup.received.length > 0)).toHaveLength(1);
+    expect(created.some((backup) => backup.closed)).toBe(false);
+  });
+
+  it("tries every candidate before the session gives the voice up", async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = () => new FakeProvider(["tts.text", "tts.done"]);
+      const last = silent();
+      const session = new VoiceAgentSession({ plugins: { tts: {} } });
+      session.registerPlugin(
+        "tts",
+        new TtsFailoverPool({ candidates: [candidate("a", silent), candidate("b", silent), candidate("c", last)] }),
+      );
+      await session.start();
+      pushPacket(session.bus, "llm.delta", "t1", { text: "It arrives on Friday." });
+      pushPacket(session.bus, "llm.done", "t1", { text: "" });
+      await vi.advanceTimersByTimeAsync(6_500);
+      expect(spoken(last)).toEqual(["It arrives on Friday.", "tts.done"]);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("surfaces the error when no candidate is left", async () => {

@@ -52,6 +52,7 @@ function watchdogsWith(clock: VirtualClock, finalized: Array<{ contextId: string
     inputCadenceTimeoutMs: 0,
     getSessionState: () => SessionState.Ready,
     isGenerationInterrupted: () => false,
+    isGenerating: () => false,
     onVaqiMissedResponseFired: () => {},
     scheduler: clock,
     now: clock.now,

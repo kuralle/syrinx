@@ -55,6 +55,7 @@ export class WebSocketConnection {
   private ready = false;
   private established = false;
   private closed = false;
+  private connecting = false;
   private reconnecting = false;
   private connResolver: (() => void) | null = null;
   private connRejecter: ((err: Error) => void) | null = null;
@@ -81,8 +82,16 @@ export class WebSocketConnection {
 
   async connect(): Promise<void> {
     this.closed = false;
-    await this.openSocket();
-    this.markEstablished();
+    this.connecting = true;
+    try {
+      await this.openSocket();
+      this.markEstablished();
+    } catch (err) {
+      await this.close();
+      throw err;
+    } finally {
+      this.connecting = false;
+    }
   }
 
   private markEstablished(): void {
@@ -267,7 +276,7 @@ export class WebSocketConnection {
               this.connRejecter?.(closeErr);
               this.connResolver = null;
               this.connRejecter = null;
-              if (!this.closed && !this.reconnecting) {
+              if (!this.closed && !this.connecting && !this.reconnecting) {
                 this.opts.onConnectionLost?.(closeErr);
                 void this.tryReconnect();
               }

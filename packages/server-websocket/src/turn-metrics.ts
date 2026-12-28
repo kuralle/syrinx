@@ -44,6 +44,7 @@ export interface BrowserMetricsMessage {
   readonly ttfaMs: number;
   readonly anchor: "speech_end" | "eos";
   readonly unattributedMs: number;
+  readonly parts: TurnLatencyEvent["parts"];
   readonly eouDelayMs?: number;
   readonly retrievalMs?: number;
   readonly llmTtftMs?: number;
@@ -137,6 +138,7 @@ export function buildBrowserMetricsMessage(
     ttfaMs: turnLatency.ttfaMs,
     anchor: turnLatency.anchor,
     unattributedMs: turnLatency.unattributedMs,
+    parts: turnLatency.parts,
     ...(turnLatency.eouDelayMs !== undefined ? { eouDelayMs: turnLatency.eouDelayMs } : {}),
     ...(state.retrievalMs !== undefined ? { retrievalMs: state.retrievalMs } : {}),
     ...(turnLatency.llmTtftMs !== undefined ? { llmTtftMs: turnLatency.llmTtftMs } : {}),

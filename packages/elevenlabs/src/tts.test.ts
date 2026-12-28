@@ -253,6 +253,7 @@ describe("ElevenLabsTTSPlugin", () => {
     expect(server.urls[0]).toContain("model_id=");
     expect(server.urls[0]).toContain("output_format=pcm_16000");
     expect(server.urls[0]).toContain("sync_alignment=true");
+    expect(server.urls[0]).toContain("auto_mode=true");
     expect(server.urls[0]).not.toContain("test-el-key");
     expect(server.apiKeys[0]).toBe("test-el-key");
     expect(server.received).toEqual([
@@ -273,6 +274,11 @@ describe("ElevenLabsTTSPlugin", () => {
         characters: text.length,
       }),
     ]);
+  });
+
+  it("leaves the pacing to a chunk schedule when one is set", async () => {
+    const { server } = await startTts(() => undefined, { generation_config: { chunk_length_schedule: [50, 120] } });
+    expect(server.urls[0]).toContain("auto_mode=false");
   });
 
   it("cancels active contexts without billing", async () => {

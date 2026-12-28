@@ -89,7 +89,7 @@ export {
   type CallTransferMode,
   type CallTransferPacket,
 } from "./packets.js";
-export { dtmfSend, callTransfer } from "./packet-factories.js";
+export { dtmfSend, callTransfer, sessionDisconnect } from "./packet-factories.js";
 
 export {
   type LlmDeltaPacket,
@@ -159,6 +159,7 @@ export {
   type StartIdleTimeoutPacket,
   type StopIdleTimeoutPacket,
   type InjectMessagePacket,
+  type SessionAnnouncementPacket,
   type DisconnectRequestedPacket,
 } from "./packets.js";
 
@@ -275,6 +276,9 @@ export {
 
 export { TimerScheduler, type Scheduler, type ScheduledCallback } from "./scheduler.js";
 
+export type { TurnLatencyPart } from "./turn-latency-parts.js";
+export type { WaitingInfo, WaitingLinesConfig } from "./waiting-lines.js";
+export type { CallControl, CarrierAnswer } from "./call-control.js";
 export { IdleTimeoutManager, type IdleTimeoutConfig, DEFAULT_IDLE_TIMEOUT_CONFIG } from "./idle-timeout.js";
 
 export { ModeSwitcher, type ModeSwitchHandlers } from "./mode-switcher.js";
@@ -380,7 +384,8 @@ export {
   type LatencyFillerFixture,
 } from "./latency-filler-fixtures.js";
 
-export { isCompleteVoiceText, normalizeForSpeech, stripLeakedToolCalls } from "./voice-text.js";
+export { normalizeForSpeech, stripLeakedToolCalls } from "./voice-text.js";
+export { isCompleteVoiceText } from "./speakable-text.js";
 
 export { boundPromptCacheKey } from "./prompt-cache-key.js";
 

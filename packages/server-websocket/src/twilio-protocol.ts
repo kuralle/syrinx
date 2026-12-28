@@ -1,6 +1,6 @@
 import type { AudioEncoding, AudioFormat } from "@kuralle-syrinx/core";
 import { streamingResampler } from "@kuralle-syrinx/core/audio";
-import type { FetchLike, TwilioRestCredentials, WarmTransferSummarizer } from "./carrier-commands.js";
+import type { FetchLike, RescueOptions, TwilioRestCredentials, WarmTransferSummarizer } from "./carrier-commands.js";
 import type { SessionLink } from "./connection.js";
 import { optionalRecord, optionalString, optionalStringOrNumber } from "./json-message.js";
 import {
@@ -16,6 +16,7 @@ import {
   samplesPerFrame,
   splitFrames,
 } from "./transport-helpers.js";
+import type { TransferDeskLink } from "./transfer-desk.js";
 import { wireCarrierControl } from "./wire-carrier-control.js";
 
 export interface TwilioStartPayload {
@@ -32,7 +33,9 @@ export interface TwilioControlOptions {
   readonly restCredentials?: TwilioRestCredentials;
   readonly restFetch?: FetchLike;
   readonly transferRedirectUrl?: string;
+  readonly transferDesk?: TransferDeskLink;
   readonly warmTransferSummarizer?: WarmTransferSummarizer;
+  readonly rescue?: RescueOptions;
 }
 
 export interface TwilioProtocolOptions extends TelephonyProtocolOptions<TwilioStartPayload>, TwilioControlOptions {
@@ -74,7 +77,10 @@ export class TwilioProtocol extends TelephonyProtocol<TwilioStartPayload> {
       credentials: this.options.restCredentials,
       fetchImpl: this.options.restFetch,
       redirectUrl: this.options.transferRedirectUrl,
+      transferDesk: this.options.transferDesk,
       warmSummarizer: this.options.warmTransferSummarizer,
+      rescue: this.options.rescue,
+      whenHeard: () => this.whenHeard(),
     });
   }
 
