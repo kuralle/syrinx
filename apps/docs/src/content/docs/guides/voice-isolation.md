@@ -65,4 +65,26 @@ The model's authors tuned it on recordings from the same collection, so expect s
 - Session recordings contain the cleaned audio.
 - It turns off [G.711 passthrough](/telephony/codecs-dtmf-transfer/) for the caller's audio.
 
+- It does not remove the agent's own voice. See below.
+
+## Callers without headphones
+
+The agent's voice can come out of the caller's speakers and back into the microphone. The agent then interrupts itself and answers its own words. Browsers remove most of this echo, but need a few seconds of speech to learn the room.
+
+`echoSuppression` compares what the microphone hears with the audio that the session sent, and removes the parts that match:
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export const session = new VoiceAgentSession({ plugins: {}, echoSuppression: true });
+```
+
+`withVoice` turns it on for browser calls. With `VoiceAgentSession`, turn it on for callers who may use speakers.
+
+- A caller who speaks over the agent is heard from their first sound, up to about 0.8 seconds later.
+- When the agent has spoken for two seconds and no echo came back, as with headphones, the caller's audio passes without this delay.
+- It needs the playback reports that the browser client sends.
+
+## When to leave voice isolation out
+
 Leave it out for callers in quiet places. There it cannot help, and it can cost a word now and then.

@@ -82,6 +82,7 @@ The fields that you set decide the pipeline:
 | `recorder` | None | Returns an `EdgeRecorder` |
 | `onSession` | None | Runs for each call before it starts. Gets `(session, ctx, agent)`. Use it to greet the caller or to end the call |
 | `inboundProcessors` | None | Processors for the caller's audio, created for each call. See [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/) |
+| `echoSuppression` | On for browsers, off for phone lines | Removes the agent's own voice when it comes back from the caller's speakers |
 | `backgroundAudio` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.asyncdot.com/guides/background-sound/) |
 | `resumeWindowMs` | Set by the transport | Time to resume after a drop |
 | `onTurn` | None | Runs after each turn. Realtime only |

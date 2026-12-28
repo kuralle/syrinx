@@ -214,6 +214,8 @@ export const withBackup = (primary: Reasoner, backup: Reasoner): Reasoner =>
 
 The first to produce output wins, and the other is cancelled. You pay for both calls when the backup starts.
 
+If the agent has tools that change something, such as a booking, do not hedge the reasoner, because both may run the tool. Hedge only the model: `hedgeModel` from [`@kuralle-syrinx/aisdk`](https://www.npmjs.com/package/@kuralle-syrinx/aisdk) repeats the model request and the tools run once.
+
 ## Test failover without providers
 
 `runMediaPlaneEvaluation` replays a scripted call on a virtual clock. It adds packet loss and jitter, breaks a provider mid-turn and interrupts the agent. It needs no keys and no network.

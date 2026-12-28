@@ -58,6 +58,7 @@ import {
   ErrorCategory,
 } from "./packets.js";
 import { LatencyFillerController } from "./latency-filler.js";
+import { EchoSuppressor } from "./echo-suppressor.js";
 import { PrimarySpeakerGate } from "./primary-speaker-gate.js";
 import { appendVoiceText, normalizeForSpeech } from "./voice-text.js";
 import { SpeakableText } from "./speakable-text.js";
@@ -116,6 +117,7 @@ export interface VoiceAgentSessionConfig {
   vaqiMissedResponseMs?: number;
   ttsStallMs?: number;
   outboundLoudness?: LoudnessConfig;
+  echoSuppression?: boolean;
   inboundProcessors?: readonly AudioProcessor[];
   outboundProcessors?: readonly AudioProcessor[];
   mediaPassthrough?: boolean;
@@ -342,6 +344,7 @@ export class VoiceAgentSession {
   private ttsTextBuffers = new Map<string, TtsTextBuffer>();
   private turnQueuedMs = new Map<string, number>();
   private currentLatencyContextId = "";
+  private readonly echo: EchoSuppressor | null;
   private readonly primarySpeakerGate: PrimarySpeakerGate;
   private readonly ruleBasedPolicy!: RuleBasedInteractionPolicy;
   private readonly injectedInteractionPolicy: InteractionPolicy | null;
@@ -408,6 +411,7 @@ export class VoiceAgentSession {
     this.config = config;
     this.scheduler = config.scheduler ?? new TimerScheduler();
     this.playout = new PlayoutLedger(this.scheduler);
+    this.echo = config.echoSuppression === true ? new EchoSuppressor() : null;
     this.delayCueAfterMs = config.delayCueAfterMs ?? 2000;
     this.primarySpeakerGate = new PrimarySpeakerGate({
       enabled: config.primarySpeakerBargeInEnabled !== false,
@@ -771,6 +775,7 @@ export class VoiceAgentSession {
 
   private clearVoice(contextId: string, timestampMs: number): void {
     this.bus.push(Route.Critical, make.interruptTts(contextId, timestampMs));
+    this.echo?.noteStopped(contextId, Date.now());
     this.lifeline.noteVoiceCleared(new Set(this.heldForVoice?.map((held) => held.contextId)));
   }
 
@@ -867,6 +872,7 @@ export class VoiceAgentSession {
   }
 
   private wireMediaPlane(): void {
+    if (this.echo) this.media.addInboundProcessor(this.echo);
     for (const proc of this.config.inboundProcessors ?? []) this.media.addInboundProcessor(proc);
     for (const proc of this.config.outboundProcessors ?? []) this.media.addOutboundProcessor(proc);
     if (this.config.outboundLoudness) {
@@ -2016,6 +2022,7 @@ export class VoiceAgentSession {
     const audioDurationMs = estimateAudioDurationMs(audio, sampleRateHz, frame.encoding);
     const now = Date.now();
     this.playout.noteAudio(frame.contextId, audioDurationMs, now);
+    this.echo?.noteAgentAudio(frame, now);
     this.lifeline.notePlayout();
     this.observeAssistantAudio(frame);
 
@@ -2096,6 +2103,7 @@ export class VoiceAgentSession {
     this.cancelInteractionPlayoutTick(pkt.contextId);
     if (!this.interruptedGenerationContextIds.has(pkt.contextId)) {
       this.playout.noteProgress(pkt.contextId, pkt.complete, pkt.playedOutMs);
+      this.echo?.notePlayed(pkt.contextId, pkt.playedOutMs, pkt.timestampMs);
     }
     if (pkt.complete) {
       this.segmentation.onPlayoutComplete(pkt.contextId);

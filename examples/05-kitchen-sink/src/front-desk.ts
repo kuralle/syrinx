@@ -1,5 +1,6 @@
 import { KuralleAgent } from "@kuralle-agents/cf-agent";
 import type { HarnessConfig } from "@kuralle-agents/core";
+import { hedgeModel } from "@kuralle-syrinx/aisdk";
 import { withVoice } from "@kuralle-syrinx/cf-agents";
 import { injectMessage, Route, sessionDisconnect, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import { workersAi } from "@kuralle-syrinx/deepgram/workers-ai";
@@ -58,10 +59,11 @@ class Desk extends KuralleAgent<Env> implements Diary {
   }
 
   protected override getAgents() {
-    const model = createWorkersAI({ binding: this.env.AI })(LANGUAGE_MODEL, {
+    const gemma = createWorkersAI({ binding: this.env.AI })(LANGUAGE_MODEL, {
       sessionAffinity: this.getDurableObjectId(),
       chat_template_kwargs: { enable_thinking: false },
     });
+    const model = hedgeModel(gemma, { afterMs: 1_000 });
     return [receptionist({ model, diary: this, hangUp: (callerSaid) => this.#hangUp(callerSaid) })];
   }
 

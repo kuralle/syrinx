@@ -311,7 +311,13 @@ export function withVoice<Env, TBase extends AgentLike>(
             : {}),
         };
         const reasoner = await options.reasoner?.(env, ctx, this as InstanceType<TBase>);
-        const session = buildVoiceSession(options, env, reasoner, ctx, wiring);
+        const session = buildVoiceSession(
+          { echoSuppression: !isCarrierTransport(options.transport), ...options },
+          env,
+          reasoner,
+          ctx,
+          wiring,
+        );
         if (usesRealtimeBridge) {
           const persist = (): void => {
             if (!durable) return;

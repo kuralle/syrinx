@@ -36,6 +36,7 @@ pnpm run deploy
 | Book a time | She reads it back. The tool is blocked until you agree | `procedures` in `src/receptionist.ts` |
 | Talk over her | She stops, and remembers only what you heard | Built in |
 | "Which painkiller should I take?" | A second model stops the answer | `GUARDS` in `src/front-desk.ts` |
+| Use your speakers, without headphones | She does not hear herself | `echoSuppression`, on by default for browser calls |
 | Turn on the TV | She hears you, not the TV | `inboundProcessors` in `src/front-desk.ts` |
 | Say goodbye | A second model checks that you are done. Then she hangs up | `#hangUp` in `src/front-desk.ts` |
 | Write to her after the call | She knows what you said on the phone | `KuralleAgent` |
@@ -48,9 +49,11 @@ pnpm run deploy
 | Thinks | Gemma 4 26B | 10 of 10 test bookings and cancellations were real. A smaller phone model booked only 4 of 10, and sometimes said "booked" without booking |
 | Speaks | Deepgram Aura-1 | Always faster than speech. Aura-2 was not |
 | Checks advice, attacks, agreement and goodbyes | Clef Flash | 50 to 250 ms for each check |
-| Finds facts | BGE small | Quick, and enough for 17 facts |
+| Finds facts | BGE small | Quick, and enough for 18 facts |
 
-In our test calls she started to speak 1.0 to 2.3 seconds after the caller's last sound. When she had to use a tool first, it took 1.6 to 3.4 seconds, because the model is asked twice.
+In our test calls she started to speak 1.1 to 3.2 seconds after the caller's last sound. When she had to use a tool first, it took 1.8 to 5.2 seconds, because the model is asked twice.
+
+One in 13 requests to Gemma took more than 1.2 seconds to begin, and the slowest 14 seconds. So `hedgeModel` asks again after one second. The second request usually began to answer in 0.3 to 0.6 seconds.
 
 ## Limits
 

@@ -42,6 +42,18 @@ export const reasoner = fromStreamText({
 });
 ```
 
+### Do not wait for a slow model
+
+A hosted model sometimes takes many seconds to begin. `hedgeModel` sends the same request again after `afterMs` (1,000 by default), uses the answer that begins first and stops the other:
+
+```ts
+import { hedgeModel } from '@kuralle-syrinx/aisdk';
+
+export const model = hedgeModel(gemma, { afterMs: 1_000 });
+```
+
+Tools run once, because only the model request is repeated. You pay for the second request when it is sent. It works with streaming calls.
+
 ## Exports
 
 | Export | Purpose |
@@ -50,6 +62,7 @@ export const reasoner = fromStreamText({
 | `fromStreamText(config)` | Wraps an AI SDK `streamText` configuration |
 | `fromAiSdkAgent(agent)` | Wraps an AI SDK agent |
 | `fromStreamFactory(factory)` | Wraps a function that returns an AI SDK stream |
+| `hedgeModel(model, { afterMs })` | Asks the model again when it is late, and uses the first answer |
 | `RunStore` | Interface that remembers suspended runs |
 
 ## Bridge options

@@ -3,6 +3,7 @@ import { earlyKnowledge } from "@kuralle-syrinx/kuralle";
 const EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
 
 const FACTS = [
+  "Treatments and services: check-ups, cleanings, fillings and teeth whitening. All of them can be booked by phone or chat. For braces, implants and surgery we refer patients to a specialist.",
   "Opening hours: Monday to Friday, 8 in the morning to 6 in the evening. Closed on weekends and public holidays.",
   "Address: 14 Garden Street, on the corner with Mill Lane. The entrance is next to the bakery.",
   "Parking: free for patients behind the building, entrance on Mill Lane. Two spaces are reserved for wheelchair users.",

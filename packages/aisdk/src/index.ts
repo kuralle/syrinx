@@ -43,6 +43,7 @@ export {
   type AiSdkAgentLike,
   type StreamTextConfig,
 } from "./from-ai-sdk.js";
+export { hedgeModel, type HedgeModelOptions } from "./hedge-model.js";
 
 export type AISDKBridgeTools = ToolSet;
 export type AISDKStreamFactory = (request: {

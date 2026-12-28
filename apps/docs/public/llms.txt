@@ -16,6 +16,8 @@ Facts to get right when you write code with Syrinx:
 - On Cloudflare Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to WebSocket provider plugins, and host the agent with `withVoice` from `@kuralle-syrinx/cf-agents`.
 - Session audio is mono PCM16. The browser wire format is `syrinx.audio.v2`.
 - `silero-vad` and `turn-detector` are pure WebAssembly with the model inside. Both run on Node.js and Workers. The turn model understands English.
+- `echoSuppression: true` removes the agent's own voice when it returns from the caller's speakers. `withVoice` turns it on for browser calls.
+- `hedgeModel(model, { afterMs })` from `@kuralle-syrinx/aisdk` asks a slow model again and uses the first answer. Use it, not `HedgedReasoner`, when the agent has tools that change something.
 - `VoiceIsolation` from `@kuralle-syrinx/voice-isolation` removes a TV and other people from the caller's audio. Pass a new one for each call: `inboundProcessors: [new VoiceIsolation()]`.
 - Voice servers accept any connection by default. Add authentication before you expose one.
 

@@ -9,6 +9,8 @@ All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 - **`guardrails`:** `workersAiDecisions({ ai: env.AI })` checks with Clef on Workers AI.
 - **`cf-agents`:** `withVoice` takes `onSession`, which runs before each call, and `ctx.request` is the request that opened the call.
 - **`core`:** exports `injectMessage`, to make the agent say a text.
+- **`core`:** `echoSuppression` removes the agent's own voice when it comes back from the caller's speakers. `withVoice` turns it on for browser calls. Before, an agent on loudspeakers could interrupt itself and answer its own words.
+- **`aisdk`:** `hedgeModel(model, { afterMs })` asks a slow model again and uses the first answer. Tools still run once.
 
 ### Fixed
 

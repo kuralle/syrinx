@@ -346,6 +346,9 @@ importers:
       '@kuralle-agents/core':
         specifier: ^0.31.0
         version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-syrinx/aisdk':
+        specifier: workspace:*
+        version: link:../../packages/aisdk
       '@kuralle-syrinx/browser-client':
         specifier: workspace:*
         version: link:../../packages/browser-client

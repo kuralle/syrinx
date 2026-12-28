@@ -26,7 +26,7 @@ export interface VoiceSessionWiring {
 }
 
 const CALL_OPTION_NAMES = [
-  "delayCueAfterMs", "idleTimeout", "waitingLines", "errorFallbackText", "repeatRequestText", "errorGoodbyeText", "transferFailedText",
+  "delayCueAfterMs", "idleTimeout", "waitingLines", "echoSuppression", "errorFallbackText", "repeatRequestText", "errorGoodbyeText", "transferFailedText",
 ] as const;
 
 export type VoiceCallOptions = Readonly<Pick<VoiceAgentSessionConfig, (typeof CALL_OPTION_NAMES)[number]>>;

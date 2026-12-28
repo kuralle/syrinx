@@ -14,6 +14,7 @@
   "dependencies": {
     "@kuralle-agents/cf-agent": "^0.31.0",
     "@kuralle-agents/core": "^0.31.0",
+    "@kuralle-syrinx/aisdk": "workspace:*",
     "@kuralle-syrinx/browser-client": "workspace:*",
     "@kuralle-syrinx/cf-agents": "workspace:*",
     "@kuralle-syrinx/core": "workspace:*",
