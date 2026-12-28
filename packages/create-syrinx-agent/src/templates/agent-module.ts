@@ -4,8 +4,6 @@ import { TTS_STAGE_PROVIDERS } from "../providers/tts.js";
 import { REASONER_PROVIDERS, SYSTEM_PROMPT_CONST } from "../providers/reasoner.js";
 import { REALTIME_PROVIDERS } from "../providers/realtime.js";
 import { VAD_SIDECAR_PROVIDERS, ENDPOINTING_SIDECAR_PROVIDERS } from "../providers/vad-endpointing.js";
-import { CliError, EXIT_CODES } from "../exit-codes.js";
-import type { StageProvider } from "../providers/types.js";
 
 const SYSTEM_PROMPT = "You are a helpful voice assistant. Keep your replies short.";
 
@@ -13,12 +11,11 @@ function nodeEnvRef(key: string): string {
   return `process.env["${key}"] ?? ""`;
 }
 
-function requireStage(provider: StageProvider | undefined, flag: string, value: string): StageProvider {
-  if (provider === undefined) {
-    throw new CliError(EXIT_CODES.USAGE, `--${flag} ${value} is not yet implemented by this generator`);
-  }
-  return provider;
-}
+const LOAD_ENV_IMPORT = `import { config as loadEnv } from "dotenv";`;
+
+const LOAD_ENV = `// This project ships a .env.example. Without this call nothing ever reads the
+// .env you make from it, and every provider fails on a missing api_key.
+loadEnv();`;
 
 function importLine(className: string, from: string): string {
   return `import { ${className} } from "${from}";`;
@@ -56,37 +53,22 @@ export function buildAgentModule(opts: ResolvedOptions): string {
 }
 
 function buildCascadeAgentModule(opts: Extract<ResolvedOptions, { mode: "cascade" }>): string {
-  const stt = requireStage(STT_STAGE_PROVIDERS[opts.stt], "stt", opts.stt);
-  const tts = requireStage(TTS_STAGE_PROVIDERS[opts.tts], "tts", opts.tts);
+  const stt = STT_STAGE_PROVIDERS[opts.stt];
+  const tts = TTS_STAGE_PROVIDERS[opts.tts];
   const reasoner = REASONER_PROVIDERS[opts.reasoner];
-  if (reasoner === undefined) {
-    throw new CliError(EXIT_CODES.USAGE, `--reasoner ${opts.reasoner} is not yet implemented by this generator`);
-  }
-  const vad = opts.vad !== undefined ? VAD_SIDECAR_PROVIDERS[opts.vad] : undefined;
-  if (opts.vad !== undefined && vad === undefined) {
-    throw new CliError(EXIT_CODES.USAGE, `--vad ${opts.vad} is not yet implemented by this generator`);
-  }
-  const eos = opts.endpointing !== undefined ? ENDPOINTING_SIDECAR_PROVIDERS[opts.endpointing] : undefined;
-  if (opts.endpointing !== undefined && eos === undefined) {
-    throw new CliError(EXIT_CODES.USAGE, `--endpointing ${opts.endpointing} is not yet implemented by this generator`);
-  }
-  const endpointingOwner = eos !== undefined ? "smart_turn" : stt.ownsEndpointing ? "provider_stt" : undefined;
-  if (endpointingOwner === undefined) {
-    throw new CliError(
-      EXIT_CODES.USAGE,
-      `--stt ${opts.stt} cannot own endpointing on its own — pass --endpointing turn-detector`,
-    );
-  }
+  const vad = opts.vad && VAD_SIDECAR_PROVIDERS[opts.vad];
+  const eos = opts.endpointing && ENDPOINTING_SIDECAR_PROVIDERS[opts.endpointing];
+  const endpointingOwner = eos ? "smart_turn" : "provider_stt";
 
   const imports = [
     `import { VoiceAgentSession, type VoicePlugin } from "@kuralle-syrinx/core";`,
-    `import { config as loadEnv } from "dotenv";`,
+    LOAD_ENV_IMPORT,
     `import { ReasoningBridge } from "@kuralle-syrinx/aisdk";`,
     importLine(stt.className, stt.importFrom ?? stt.packageName),
     importLine(tts.className, tts.importFrom ?? tts.packageName),
     ...(vad !== undefined ? [importLine(vad.className, vad.packageName)] : []),
     ...(eos !== undefined ? [importLine(eos.className, eos.packageName)] : []),
-    ...reasoner.importLines(nodeEnvRef),
+    ...reasoner.importLines,
   ];
 
   const pluginConfigLines: string[] = [
@@ -120,16 +102,12 @@ function buildCascadeAgentModule(opts: Extract<ResolvedOptions, { mode: "cascade
 
 ${mergeImports(imports).join("\n")}
 
-// This project ships a .env.example. Without this call nothing ever reads the
-// .env you make from it, and every provider fails on a missing api_key.
-loadEnv();
+${LOAD_ENV}
 
 const ${SYSTEM_PROMPT_CONST} = ${JSON.stringify(SYSTEM_PROMPT)};
-
+${(reasoner.moduleLines?.(nodeEnvRef) ?? []).map((l) => `${l}\n`).join("")}
 export function createAgent(): VoiceAgentSession {
-${reasoner.preludeLines(nodeEnvRef).map((l) => `  ${l}`).join("\n")}
-
-  const session = new VoiceAgentSession({
+${reasoner.preludeLines(nodeEnvRef).map((l) => `  ${l}\n`).join("")}  const session = new VoiceAgentSession({
     plugins: {
 ${pluginConfigLines.join("\n")}
     },
@@ -150,12 +128,10 @@ ${pluginInstanceLines.join("\n")}
 
 function buildRealtimeAgentModule(opts: Extract<ResolvedOptions, { mode: "realtime" }>): string {
   const realtime = REALTIME_PROVIDERS[opts.realtime];
-  if (realtime === undefined) {
-    throw new CliError(EXIT_CODES.USAGE, `--realtime ${opts.realtime} is not yet implemented by this generator`);
-  }
 
   const imports = [
     `import { VoiceAgentSession } from "@kuralle-syrinx/core";`,
+    LOAD_ENV_IMPORT,
     `import { RealtimeBridge } from "@kuralle-syrinx/realtime";`,
     `import { createNodeWsSocket } from "@kuralle-syrinx/ws/node";`,
     ...realtime.importLines,
@@ -169,6 +145,8 @@ function buildRealtimeAgentModule(opts: Extract<ResolvedOptions, { mode: "realti
 // (examples/02-hello-voice-headless/scripts/dev-server.ts).
 
 ${mergeImports(imports).join("\n")}
+
+${LOAD_ENV}
 
 export function createAgent(): VoiceAgentSession {
   const adapter = ${realtime.adapterExpr(nodeEnvRef, "createNodeWsSocket")};

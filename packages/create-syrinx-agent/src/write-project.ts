@@ -21,6 +21,7 @@ export function buildFileMap(opts: ResolvedOptions): readonly ProjectFile[] {
     { relPath: "package.json", content: buildPackageJson(opts) },
     { relPath: "tsconfig.json", content: buildTsconfig(opts.runtime) },
     { relPath: ".env.example", content: buildEnvExample(opts) },
+    { relPath: ".gitignore", content: "node_modules/\n.env\n.dev.vars\n.wrangler/\n" },
     { relPath: "AGENTS.md", content: buildAgentsMd(opts) },
     { relPath: "src/agent.ts", content: buildAgentModule(opts) },
     { relPath: "scripts/dev-server.ts", content: buildDevServer(opts.transport) },

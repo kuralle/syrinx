@@ -7,7 +7,7 @@ export const TTS_PROVIDERS = ["cartesia", "elevenlabs", "gemini", "openai-tts", 
 export const REALTIME_PROVIDERS = ["realtime", "grok"] as const;
 export const REASONER_PROVIDERS = ["aisdk", "kuralle", "mastra"] as const;
 export const VAD_PROVIDERS = ["silero-vad"] as const;
-export const ENDPOINTING_PROVIDERS = ["turn-detector", "vap"] as const;
+export const ENDPOINTING_PROVIDERS = ["turn-detector"] as const;
 export const TRANSPORTS = ["browser", "twilio", "telnyx", "smartpbx"] as const;
 export const RUNTIMES = ["node", "cloudflare"] as const;
 
@@ -88,20 +88,23 @@ export function resolveOptions(raw: RawFlags, positionals: readonly string[]): R
   }
   const preset = raw.preset !== undefined ? PRESETS[raw.preset] : undefined;
 
-  const sttRaw = raw.stt ?? preset?.stt;
-  const ttsRaw = raw.tts ?? preset?.tts;
-  const reasonerRaw = raw.reasoner ?? preset?.reasoner;
   const realtimeRaw = raw.realtime;
+  const cascadePreset = realtimeRaw === undefined ? preset : undefined;
+  const sttRaw = raw.stt ?? cascadePreset?.stt;
+  const ttsRaw = raw.tts ?? cascadePreset?.tts;
+  const reasonerRaw = raw.reasoner ?? cascadePreset?.reasoner;
 
-  if (realtimeRaw !== undefined && (sttRaw !== undefined || ttsRaw !== undefined)) {
+  const cascadeFlags = Object.entries({
+    "--stt": sttRaw,
+    "--tts": ttsRaw,
+    "--reasoner": reasonerRaw,
+    "--vad": raw.vad,
+    "--endpointing": raw.endpointing,
+  }).flatMap(([flag, value]) => (value !== undefined ? [flag] : []));
+  if (realtimeRaw !== undefined && cascadeFlags.length > 0) {
     throw new CliError(
       EXIT_CODES.USAGE,
-      `--realtime is a speech-to-speech pipeline with no separate STT/TTS stages — it cannot be combined with ${[
-        sttRaw !== undefined ? "--stt" : undefined,
-        ttsRaw !== undefined ? "--tts" : undefined,
-      ]
-        .filter((v): v is string => v !== undefined)
-        .join(" and ")}.`,
+      `--realtime uses one speech-to-speech model for the whole pipeline — it cannot be combined with ${cascadeFlags.join(" and ")}.`,
     );
   }
 
@@ -136,8 +139,9 @@ export function resolveOptions(raw: RawFlags, positionals: readonly string[]): R
   const stt = memberOf(STT_PROVIDERS, sttRaw as string, "stt");
   const tts = memberOf(TTS_PROVIDERS, ttsRaw as string, "tts");
   const reasoner = memberOf(REASONER_PROVIDERS, reasonerRaw as string, "reasoner");
-  const vad = raw.vad !== undefined ? memberOf(VAD_PROVIDERS, raw.vad, "vad") : undefined;
   const endpointing = raw.endpointing !== undefined ? memberOf(ENDPOINTING_PROVIDERS, raw.endpointing, "endpointing") : undefined;
+  const vadRaw = raw.vad ?? (endpointing !== undefined ? "silero-vad" : undefined);
+  const vad = vadRaw !== undefined ? memberOf(VAD_PROVIDERS, vadRaw, "vad") : undefined;
 
   return { mode: "cascade", stt, tts, reasoner, vad, endpointing, transport, runtime, name, targetDir: resolvedTarget, skipInstall, dryRun };
 }
@@ -146,8 +150,7 @@ export function warningsFor(opts: ResolvedOptions): readonly string[] {
   const warnings: string[] = [];
   if (opts.runtime === "cloudflare" && opts.transport === "telnyx") {
     warnings.push(
-      "runtime=cloudflare + transport=telnyx is generated but not yet bound on the Workers edge — deploy-unverified. " +
-        "See @kuralle-syrinx/server-workers for current Cloudflare transport coverage before deploying.",
+      "runtime=cloudflare + transport=telnyx has not been tested on live calls. Make a test call before you rely on it.",
     );
   }
   return warnings;

@@ -11,7 +11,6 @@ export interface StageProvider {
   readonly className: string;
   readonly envKeys: readonly EnvKeySpec[];
   readonly usesSocketFactory: boolean;
-  readonly ownsEndpointing: boolean;
   readonly configFields: (envRef: (key: string) => string) => readonly string[];
 }
 
@@ -20,8 +19,18 @@ export interface ReasonerProviderEmission {
   readonly packageVersion: string;
   readonly extraPackages: Readonly<Record<string, string>>;
   readonly envKeys: readonly EnvKeySpec[];
-  readonly importLines: (envRef: (key: string) => string) => readonly string[];
+  readonly importLines: readonly string[];
+  readonly moduleLines?: (envRef: (key: string) => string) => readonly string[];
   readonly preludeLines: (envRef: (key: string) => string) => readonly string[];
+  readonly reasonerExpr: string;
+  readonly workerHost?: WorkerHostEmission;
+}
+
+export interface WorkerHostEmission {
+  readonly extraPackages: Readonly<Record<string, string>>;
+  readonly importLines: readonly string[];
+  readonly classLines: readonly string[];
+  readonly className: string;
   readonly reasonerExpr: string;
 }
 
@@ -37,7 +46,4 @@ export interface SidecarPluginEmission {
   readonly packageName: string;
   readonly packageVersion: string;
   readonly className: string;
-  readonly slot: "vad" | "eos";
-  readonly envKeys: readonly EnvKeySpec[];
-  readonly configFields: (envRef: (key: string) => string) => readonly string[];
 }

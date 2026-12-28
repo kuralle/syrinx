@@ -13,18 +13,18 @@ PIPELINE (cascade mode — pick one provider per stage)
   --tts <cartesia|elevenlabs|gemini|openai-tts|grok>
   --reasoner <aisdk|kuralle|mastra>
   --vad <silero-vad>                        optional, provider STT/endpointing owns it by default
-  --endpointing <turn-detector|vap>     optional, provider STT owns it by default
+  --endpointing <turn-detector>             optional, provider STT owns it by default; adds silero-vad
 
-PIPELINE (speech-to-speech — exclusive with --stt/--tts)
+PIPELINE (speech-to-speech — one model, no cascade flags)
   --realtime <realtime|grok>
       A speech-to-speech pipeline has no separate STT/reasoner/TTS stages.
-      Passing --stt or --tts alongside --realtime is refused.
+      Passing any of the cascade flags alongside --realtime is refused.
 
 TRANSPORT
   --transport <browser|twilio|telnyx|smartpbx>   default: browser
   --runtime <node|cloudflare>                    default: node
-      --runtime cloudflare --transport telnyx is generated but warned as
-      deploy-unverified on the Workers edge.
+      --runtime cloudflare --transport telnyx prints a warning: it has not been
+      tested on live calls. --transport smartpbx runs on node only.
 
 PRESETS (flag bundles — an explicit flag always overrides the preset)
   --preset <phone>

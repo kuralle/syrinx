@@ -3,7 +3,6 @@ import { STT_STAGE_PROVIDERS } from "../providers/stt.js";
 import { TTS_STAGE_PROVIDERS } from "../providers/tts.js";
 import { REASONER_PROVIDERS } from "../providers/reasoner.js";
 import { REALTIME_PROVIDERS } from "../providers/realtime.js";
-import { VAD_SIDECAR_PROVIDERS, ENDPOINTING_SIDECAR_PROVIDERS } from "../providers/vad-endpointing.js";
 import type { EnvKeySpec } from "../providers/types.js";
 
 export function collectEnvKeys(opts: ResolvedOptions): readonly EnvKeySpec[] {
@@ -18,19 +17,11 @@ export function collectEnvKeys(opts: ResolvedOptions): readonly EnvKeySpec[] {
   };
 
   if (opts.mode === "cascade") {
-    const stt = STT_STAGE_PROVIDERS[opts.stt];
-    const tts = TTS_STAGE_PROVIDERS[opts.tts];
-    const reasoner = REASONER_PROVIDERS[opts.reasoner];
-    if (stt) add(stt.envKeys);
-    if (tts) add(tts.envKeys);
-    if (reasoner) add(reasoner.envKeys);
-    const vad = opts.vad !== undefined ? VAD_SIDECAR_PROVIDERS[opts.vad] : undefined;
-    if (vad) add(vad.envKeys);
-    const eos = opts.endpointing !== undefined ? ENDPOINTING_SIDECAR_PROVIDERS[opts.endpointing] : undefined;
-    if (eos) add(eos.envKeys);
+    add(STT_STAGE_PROVIDERS[opts.stt].envKeys);
+    add(TTS_STAGE_PROVIDERS[opts.tts].envKeys);
+    add(REASONER_PROVIDERS[opts.reasoner].envKeys);
   } else {
-    const realtime = REALTIME_PROVIDERS[opts.realtime];
-    if (realtime) add(realtime.envKeys);
+    add(REALTIME_PROVIDERS[opts.realtime].envKeys);
   }
 
   return keys;

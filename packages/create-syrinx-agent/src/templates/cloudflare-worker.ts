@@ -4,7 +4,8 @@ import { TTS_STAGE_PROVIDERS } from "../providers/tts.js";
 import { REASONER_PROVIDERS, SYSTEM_PROMPT_CONST } from "../providers/reasoner.js";
 import { REALTIME_PROVIDERS } from "../providers/realtime.js";
 import { CliError, EXIT_CODES } from "../exit-codes.js";
-import type { EnvKeySpec, StageProvider } from "../providers/types.js";
+import { VAD_SIDECAR_PROVIDERS, ENDPOINTING_SIDECAR_PROVIDERS } from "../providers/vad-endpointing.js";
+import type { EnvKeySpec } from "../providers/types.js";
 import { collectEnvKeys } from "./env-example.js";
 
 const SYSTEM_PROMPT = "You are a helpful voice assistant. Keep your replies short.";
@@ -15,13 +16,6 @@ function envRef(key: string): string {
 
 function importLine(className: string, from: string): string {
   return `import { ${className} } from "${from}";`;
-}
-
-function requireStage(provider: StageProvider | undefined, flag: string, value: string): StageProvider {
-  if (provider === undefined) {
-    throw new CliError(EXIT_CODES.USAGE, `--${flag} ${value} is not yet implemented by this generator`);
-  }
-  return provider;
 }
 
 function cfTransport(transport: Transport): "edge" | "twilio" | "telnyx" {
@@ -43,31 +37,43 @@ export function buildCloudflareWorkerSource(opts: ResolvedOptions): string {
   const envKeys = collectEnvKeys(opts);
 
   if (opts.mode === "cascade") {
-    if (opts.vad !== undefined || opts.endpointing !== undefined) {
-      throw new CliError(
-        EXIT_CODES.USAGE,
-        "--vad/--endpointing are not yet implemented for --runtime cloudflare by this generator",
-      );
-    }
-    const stt = requireStage(STT_STAGE_PROVIDERS[opts.stt], "stt", opts.stt);
-    const tts = requireStage(TTS_STAGE_PROVIDERS[opts.tts], "tts", opts.tts);
+    const stt = STT_STAGE_PROVIDERS[opts.stt];
+    const tts = TTS_STAGE_PROVIDERS[opts.tts];
     const reasoner = REASONER_PROVIDERS[opts.reasoner];
-    if (reasoner === undefined) {
-      throw new CliError(EXIT_CODES.USAGE, `--reasoner ${opts.reasoner} is not yet implemented by this generator`);
-    }
+    const host = reasoner.workerHost;
+    const vad = opts.vad && VAD_SIDECAR_PROVIDERS[opts.vad];
+    const eos = opts.endpointing && ENDPOINTING_SIDECAR_PROVIDERS[opts.endpointing];
 
     const sttNew = stt.usesSocketFactory ? `new ${stt.className}(createWorkersSocket)` : `new ${stt.className}()`;
     const ttsNew = tts.usesSocketFactory ? `new ${tts.className}(createWorkersSocket)` : `new ${tts.className}()`;
     const needsWorkersSocket = stt.usesSocketFactory || tts.usesSocketFactory;
 
     const imports = [
-      `import { Agent, routeAgentRequest } from "agents";`,
+      `import { ${host ? "" : "Agent, "}routeAgentRequest } from "agents";`,
       `import { withVoice } from "@kuralle-syrinx/cf-agents";`,
       importLine(stt.className, stt.importFrom ?? stt.packageName),
       importLine(tts.className, tts.importFrom ?? tts.packageName),
       ...(needsWorkersSocket ? [`import { createWorkersSocket } from "@kuralle-syrinx/ws/workers";`] : []),
-      ...reasoner.importLines(envRef),
+      ...(vad ? [importLine(vad.className, vad.packageName)] : []),
+      ...(eos ? [importLine(eos.className, eos.packageName)] : []),
+      ...(host?.importLines ?? reasoner.importLines),
     ];
+
+    const base = host ? [host.className, `typeof ${host.className}`] : ["Agent<Env>", "typeof Agent<Env>"];
+    const hostClass = host ? `\n${host.classLines.join("\n")}\n` : "";
+    const sharesWithChat = host !== undefined && opts.transport === "browser";
+    const turnTakingLines = [
+      ...(vad ? [`  vad: () => ({ plugin: new ${vad.className}() }),`] : []),
+      ...(eos ? [`  eos: () => ({ plugin: new ${eos.className}() }),`, `  endpointingOwner: "smart_turn",`] : []),
+    ];
+    const reasonerLines = host
+      ? [`  reasoner: (_env, _ctx, agent) =>`, `    ${host.reasonerExpr},`]
+      : [
+          `  reasoner: (env) => {`,
+          ...reasoner.preludeLines(envRef).map((l) => `    ${l}`),
+          `    return ${reasoner.reasonerExpr};`,
+          `  },`,
+        ];
 
     return `// SPDX-License-Identifier: MIT
 //
@@ -80,10 +86,10 @@ ${imports.join("\n")}
 ${envInterface(envKeys)}
 
 const ${SYSTEM_PROMPT_CONST} = ${JSON.stringify(SYSTEM_PROMPT)};
-
-export class VoiceAgent extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
+${hostClass}
+export class VoiceAgent extends withVoice<Env, ${base[1]}>(${base[0]}, {
   transport: "${transport}",
-  stt: (env) => ({
+${sharesWithChat ? `  isVoiceConnection: (request) => new URL(request.url).searchParams.has("voice"),\n` : ""}  stt: (env) => ({
     plugin: ${sttNew},
     config: {
 ${stt.configFields(envRef).map((f) => `      ${f},`).join("\n")}
@@ -95,10 +101,7 @@ ${stt.configFields(envRef).map((f) => `      ${f},`).join("\n")}
 ${tts.configFields(envRef).map((f) => `      ${f},`).join("\n")}
     },
   }),
-  reasoner: (env) => {
-${reasoner.preludeLines(envRef).map((l) => `    ${l}`).join("\n")}
-    return ${reasoner.reasonerExpr};
-  },
+${[...turnTakingLines, ...reasonerLines].join("\n")}
 }) {}
 
 export default {
@@ -110,9 +113,6 @@ export default {
   }
 
   const realtime = REALTIME_PROVIDERS[opts.realtime];
-  if (realtime === undefined) {
-    throw new CliError(EXIT_CODES.USAGE, `--realtime ${opts.realtime} is not yet implemented by this generator`);
-  }
   const imports = [
     `import { Agent, routeAgentRequest } from "agents";`,
     `import { withVoice } from "@kuralle-syrinx/cf-agents";`,

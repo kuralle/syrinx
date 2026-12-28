@@ -36,6 +36,18 @@ describe("resolveOptions", () => {
       { mode: "cascade", stt: "deepgram", tts: "elevenlabs", transport: "twilio" },
     ],
     [
+      "lets --realtime replace the cascade of a preset",
+      { preset: "phone", realtime: "realtime" },
+      ["x"],
+      { mode: "realtime", realtime: "realtime", transport: "twilio" },
+    ],
+    [
+      "adds the VAD that the turn detector needs",
+      { ...SLICE, endpointing: "turn-detector" },
+      ["x"],
+      { endpointing: "turn-detector", vad: "silero-vad" },
+    ],
+    [
       "maps --no-install / --dry-run to the resolved flags",
       { ...SLICE, "no-install": true, "dry-run": true },
       ["x"],
@@ -70,6 +82,7 @@ describe("resolveOptions", () => {
       ["x"],
       /--stt and --tts/,
     ],
+    ["refuses --realtime with a --reasoner it would ignore", { realtime: "realtime", reasoner: "kuralle" }, ["x"], /--reasoner/],
     ["lists every missing required cascade flag", {}, ["x"], /--stt, --tts, --reasoner/],
     ["requires a target directory or --name", SLICE, [], /target directory or --name/],
     [

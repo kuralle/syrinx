@@ -1,4 +1,4 @@
-import { GENERATOR_VERSION } from "../version.js";
+import { SYRINX_VERSION } from "../version.js";
 
 import type { ResolvedOptions } from "../options.js";
 import { STT_STAGE_PROVIDERS } from "../providers/stt.js";
@@ -7,15 +7,13 @@ import { REASONER_PROVIDERS } from "../providers/reasoner.js";
 import { REALTIME_PROVIDERS } from "../providers/realtime.js";
 import { VAD_SIDECAR_PROVIDERS, ENDPOINTING_SIDECAR_PROVIDERS } from "../providers/vad-endpointing.js";
 
-const CORE_VERSION = `^${GENERATOR_VERSION}`;
-
 function transportPackage(): Readonly<Record<string, string>> {
-  return { "@kuralle-syrinx/server-websocket": CORE_VERSION, ws: "^8.21.0" };
+  return { "@kuralle-syrinx/server-websocket": SYRINX_VERSION, ws: "^8.21.0" };
 }
 
 export function collectDependencies(opts: ResolvedOptions): Record<string, string> {
   const deps: Record<string, string> = {
-    "@kuralle-syrinx/core": CORE_VERSION,
+    "@kuralle-syrinx/core": SYRINX_VERSION,
     dotenv: "^16.6.1",
     ...transportPackage(),
   };
@@ -24,22 +22,21 @@ export function collectDependencies(opts: ResolvedOptions): Record<string, strin
     const stt = STT_STAGE_PROVIDERS[opts.stt];
     const tts = TTS_STAGE_PROVIDERS[opts.tts];
     const reasoner = REASONER_PROVIDERS[opts.reasoner];
-    if (stt) deps[stt.packageName] = stt.packageVersion;
-    if (tts) deps[tts.packageName] = tts.packageVersion;
-    deps["@kuralle-syrinx/aisdk"] = CORE_VERSION;
-    if (reasoner) {
-      deps[reasoner.packageName] = reasoner.packageVersion;
-      Object.assign(deps, reasoner.extraPackages);
-    }
-    const vad = opts.vad !== undefined ? VAD_SIDECAR_PROVIDERS[opts.vad] : undefined;
+    deps[stt.packageName] = stt.packageVersion;
+    deps[tts.packageName] = tts.packageVersion;
+    deps["@kuralle-syrinx/aisdk"] = SYRINX_VERSION;
+    deps[reasoner.packageName] = reasoner.packageVersion;
+    Object.assign(deps, reasoner.extraPackages);
+    if (opts.runtime === "cloudflare") Object.assign(deps, reasoner.workerHost?.extraPackages);
+    const vad = opts.vad && VAD_SIDECAR_PROVIDERS[opts.vad];
     if (vad) deps[vad.packageName] = vad.packageVersion;
-    const eos = opts.endpointing !== undefined ? ENDPOINTING_SIDECAR_PROVIDERS[opts.endpointing] : undefined;
+    const eos = opts.endpointing && ENDPOINTING_SIDECAR_PROVIDERS[opts.endpointing];
     if (eos) deps[eos.packageName] = eos.packageVersion;
   } else {
     const realtime = REALTIME_PROVIDERS[opts.realtime];
-    deps["@kuralle-syrinx/realtime"] = CORE_VERSION;
-    deps["@kuralle-syrinx/ws"] = CORE_VERSION;
-    if (realtime) deps[realtime.packageName] = realtime.packageVersion;
+    deps["@kuralle-syrinx/realtime"] = SYRINX_VERSION;
+    deps["@kuralle-syrinx/ws"] = SYRINX_VERSION;
+    deps[realtime.packageName] = realtime.packageVersion;
   }
 
   return deps;
@@ -63,11 +60,14 @@ export function buildPackageJson(opts: ResolvedOptions): string {
   };
 
   if (opts.runtime === "cloudflare") {
-    dependencies["@kuralle-syrinx/cf-agents"] = CORE_VERSION;
-    dependencies["agents"] = "0.19.0";
+    dependencies["@kuralle-syrinx/cf-agents"] = SYRINX_VERSION;
+    dependencies["agents"] = "^0.38.1";
     dependencies["ai"] = "^7.0.0";
-    devDependencies["@cloudflare/workers-types"] = "^4.20260625.1";
-    devDependencies["wrangler"] = "4.105.0";
+    devDependencies["@cloudflare/workers-types"] = "^5.20260729.1";
+    devDependencies["wrangler"] = "^4.177.0";
+    dependencies["@kuralle-syrinx/ws"] = SYRINX_VERSION;
+    scripts["dev:worker"] = "wrangler dev";
+    scripts["deploy"] = "wrangler deploy";
     scripts["check:wrangler-dry-run"] = "wrangler deploy --dry-run";
   }
 
@@ -78,7 +78,7 @@ export function buildPackageJson(opts: ResolvedOptions): string {
     type: "module",
     license: "MIT",
     scripts,
-    dependencies: sortKeys({ ...dependencies, "@kuralle-syrinx/cli": CORE_VERSION }),
+    dependencies: sortKeys({ ...dependencies, "@kuralle-syrinx/cli": SYRINX_VERSION }),
     devDependencies: sortKeys(devDependencies),
   };
 

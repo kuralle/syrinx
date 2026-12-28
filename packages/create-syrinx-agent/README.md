@@ -2,7 +2,7 @@
 
 Creates a [Syrinx](https://github.com/kuralle/syrinx) voice agent project. You choose the providers, and it writes a project with only those packages.
 
-Needs Node.js 22.
+Needs Node.js 22, or 22.19 for a Cloudflare project.
 
 ## Use
 
@@ -26,8 +26,8 @@ Then, in the new folder:
 | `--tts` | `cartesia`, `elevenlabs`, `gemini`, `openai-tts`, `grok` |
 | `--reasoner` | `aisdk`, `kuralle`, `mastra` |
 | `--vad` | `silero-vad` |
-| `--endpointing` | `turn-detector`, `vap` |
-| `--realtime` | `realtime`, `grok`. Cannot be combined with `--stt` or `--tts` |
+| `--endpointing` | `turn-detector`. Also adds `silero-vad`, which it needs |
+| `--realtime` | `realtime`, `grok`. Cannot be combined with the flags above |
 
 ## Choose where it runs
 
@@ -36,7 +36,7 @@ Then, in the new folder:
 | `--transport` | `browser`, `twilio`, `telnyx`, `smartpbx` | `browser` |
 | `--runtime` | `node`, `cloudflare` | `node` |
 
-SmartPBX does not run on Cloudflare, so that combination is refused. Telnyx on Cloudflare prints a warning, because it is not certified on live calls.
+SmartPBX does not run on Cloudflare, so that combination is refused. Telnyx on Cloudflare prints a warning, because it has not been tested on live calls.
 
 ## Other flags
 
@@ -56,15 +56,21 @@ SmartPBX does not run on Cloudflare, so that combination is refused. Telnyx on C
 | `scripts/dev-server.ts` | Local voice server for `npm run dev` |
 | `.env.example` | The keys that your providers need |
 | `AGENTS.md` | Instructions for AI coding assistants |
+| `src/index.ts`, `wrangler.jsonc` | The Worker, with `--runtime cloudflare` |
 
 | Script | Purpose |
 |---|---|
 | `npm run dev` | Start the local voice server |
+| `npm run dev:worker`, `npm run deploy` | Run or publish the Worker, with `--runtime cloudflare` |
 | `npm run check:typecheck` | Check types |
 | `npm run check:text` | Send a typed message |
 | `npm run check:turn` | Send a recording saved from Studio in `test/fixtures` |
 
 The last two call live providers and cost money.
+
+## One Kuralle agent for calls and chats
+
+With `--reasoner kuralle --runtime cloudflare`, the Worker answers text chats at `/agents/voice-agent/<person>` and calls at `/agents/voice-agent/<person>?voice`. The agent remembers both. See the [Kuralle guide](https://syrinx.asyncdot.com/guides/kuralle/).
 
 ## Documentation
 

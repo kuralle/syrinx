@@ -1,4 +1,5 @@
 import type { ResolvedOptions } from "../options.js";
+import { REASONER_PROVIDERS } from "../providers/reasoner.js";
 
 export function buildAgentsMd(opts: ResolvedOptions): string {
   const pipelineLine =
@@ -15,49 +16,54 @@ Transport: ${opts.transport} · Runtime: ${opts.runtime}
 
 ## What a coding agent CAN verify here
 
-- \`pnpm check:typecheck\` (\`tsc --noEmit\`) — the agent module and dev server compile.
-- \`pnpm check:turn\` — runs \`syrinx turn --in test/fixtures/smoke.wav --agent ./src/agent.ts#createAgent --json\`.
-  Given a fixture **with** a recorded expected transcript (a \`.json\` sidecar produced by the
-  Studio's "Save as fixture"), this asserts the replayed transcript matches and **exits non-zero
-  on drift** — a real regression check, not just a smoke test. The bundled \`test/fixtures/smoke.wav\`
-  ships with no sidecar, so as generated this only proves the pipeline runs end-to-end and produces
-  *some* transcript/reply/audio; record your own fixture with the Studio for an assertion that
-  actually catches regressions.
-- Exit codes and JSON output from \`syrinx turn\` / \`syrinx text\` — parseable, deterministic,
-  scriptable.
+| Command | Proves | Needs keys in \`.env\` |
+|---|---|---|
+| \`npm run check:typecheck\` | Everything compiles | No |
+| \`npm run check:text\` | The agent answers a typed message | Yes |
+| \`npm run check:turn\` | The agent hears a recording and answers it | Yes |
 
-Both checks need real provider credentials in \`.env\` (see \`.env.example\`) — without them
-\`check:turn\` fails at the provider call, not at a code defect.
+\`check:turn\` reads \`test/fixtures/your-recording.json\`. This project does not include a recording. Make one in
+Syrinx Studio with "Save as fixture", or change the script to \`--in\` a mono 16-bit WAV file. A fixture
+with an expected transcript makes the command fail when the transcript changes.
+
+Both commands print JSON and exit with a code other than 0 when a provider fails.
 
 ## What a coding agent CANNOT verify here
 
-A coding agent can assert transcripts, exit codes, and latency numbers. It **cannot** judge:
+Transcripts, exit codes and timings do not say how a call feels. A person must listen for:
 
-- Whether barge-in feels natural (the timing a human perceives as responsive vs. jarring).
-- Whether a pause reads as "thinking" or as a hang — same latency number, different human read.
-- Whether a synthesized voice sounds warm, robotic, or off — TTS quality is a perceptual judgment.
+- Whether barge-in feels natural.
+- Whether a pause sounds like thinking or like a dead line.
+- Whether the voice sounds warm, robotic or wrong.
 
-Those need a human in the Syrinx Studio, listening. Do not treat a green \`check:turn\` as proof the
-agent is pleasant to talk to — it only proves the transcript matched (or that the pipeline ran, for
-the unsigned bundled fixture).
+## Use \`tsx\`, not plain \`node\`
 
-## \`tsx\` vs plain \`node\`
-
-As of Syrinx 4.5.0 the Syrinx packages themselves ship compiled JS, so \`node_modules\` no longer
-contains TypeScript that Node refuses to load. A **single-file** \`.ts\` agent therefore runs under
-plain \`node\` — Node strips the types of the entry file itself.
-
-The moment you split the agent across files it stops working, because TypeScript's convention is
-to import \`./greeting.js\` for a file named \`greeting.ts\`, and Node does not do that remapping:
-it looks for a literal \`greeting.js\` and fails. That is why every script here invokes \`tsx\`, and
-why you should too. Compiled JS runs under plain \`node\` either way.
+The scripts run TypeScript with \`tsx\`. Plain \`node\` can run one \`.ts\` file, but it does not find
+\`greeting.ts\` when another file imports \`./greeting.js\`.
 
 ## Layout
 
-- \`src/agent.ts\` — \`createAgent()\`, the \`--agent\` seam's factory export.
-- \`scripts/dev-server.ts\` — local dev server (\`pnpm dev\`), wraps \`createAgent()\` in a
-  ${opts.transport} transport host.
-- \`test/fixtures/smoke.wav\` — bundled silence fixture for \`check:turn\`.
-- \`.env.example\` — exactly the provider keys this combination needs.
+- \`src/agent.ts\` — \`createAgent()\`, which builds a session. The \`npm run dev\` server and the checks use it.
+- \`scripts/dev-server.ts\` — local voice server for \`npm run dev\`, over ${opts.transport}.
+- \`.env.example\` — the provider keys that this project needs.
+${opts.runtime === "cloudflare" ? workerSection(opts) : ""}`;
+}
+
+function workerSection(opts: ResolvedOptions): string {
+  const sharesWithChat = opts.mode === "cascade" && REASONER_PROVIDERS[opts.reasoner].workerHost !== undefined && opts.transport === "browser";
+  const addressLines = sharesWithChat
+    ? `- Calls connect to \`/agents/voice-agent/<person>?voice\`.
+- Text chats connect to \`/agents/voice-agent/<person>\`. The agent remembers both.`
+    : `- Calls connect to \`/agents/voice-agent/<name>\`.`;
+
+  return `
+## The Cloudflare Worker
+
+\`src/index.ts\` is the Worker, and it does not use \`src/agent.ts\`. Change both when you change the agent.
+
+- \`npm run dev:worker\` runs it locally with the keys from \`.env\`.
+- \`npm run deploy\` publishes it. Set each key first with \`npx wrangler secret put <KEY>\`.
+${addressLines}
+- The Worker accepts any connection. Check who is calling before \`routeAgentRequest\`.
 `;
 }
