@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: The packages, layers, routes and media plane of the Syrinx 7.0.0 voice engine, and the rules that hold everywhere.
+description: The packages, layers, routes and media plane of the Syrinx voice engine, and the rules that hold everywhere.
 ---
 
 This page describes how Syrinx is put together. For the ideas behind it, read [How Syrinx works](/concepts/overview/).
@@ -25,7 +25,7 @@ Each layer talks only to the ones next to it. A provider plugin knows nothing ab
 
 ## Packages
 
-All packages are published at version `7.0.0`. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
+All packages share one version number. Install the same version of each. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
 
 | Group | Packages |
 |---|---|
@@ -37,6 +37,7 @@ All packages are published at version `7.0.0`. The scope is `@kuralle-syrinx`, e
 | Transports and hosts | `server-websocket`, `cf-agents`, `browser-client` |
 | Reference Workers | `server-workers`, `server-workers-mastra` |
 | Recording | `recorder` |
+| Checks | `guardrails` |
 | Tools | `cli`, `create-syrinx-agent`, `test` |
 
 ## The packet bus

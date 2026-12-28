@@ -1,9 +1,9 @@
 ---
 title: How Syrinx works
-description: The design behind Syrinx 7.0.0 — sessions, the media plane, the packet bus, turn detection, interruption and Node/Workers parity.
+description: The design behind Syrinx — sessions, the media plane, the packet bus, turn detection, interruption and Node/Workers parity.
 ---
 
-This page explains how Syrinx 7.0.0 is built and why. For step-by-step work, see [Build a voice agent](/guides/building-a-voice-agent/).
+This page explains how Syrinx is built and why. For step-by-step work, see [Build a voice agent](/guides/building-a-voice-agent/).
 
 ## One session per conversation
 
@@ -66,7 +66,7 @@ Synthesis runs faster than speech. When the caller interrupts, the agent may hav
 |---|---|
 | `exact` | Word timestamps cover everything that played |
 | `bounded` | Word timestamps exist but do not cover all played audio |
-| `estimated` | No timestamps. Estimated from speaking rate, cut at a word |
+| `estimated` | No timestamps. Worked out from the share of the reply that played, or from a normal speaking rate while the reply is still being made. Cut at a word |
 | `unavailable` | Not enough information |
 
 ElevenLabs and Cartesia send word timestamps, so they can give `exact` results.

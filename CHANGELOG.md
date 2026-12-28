@@ -2,6 +2,39 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## 8.0.1 — 2026-12-28
+
+A patch release. It fixes what we found when we generated projects, talked to them with live providers, and interrupted them on Cloudflare.
+
+### Calls
+
+- **OpenAI-compatible voices:** the end of a reply is reported once, after its last sentence. Before, it was reported after every sentence, so the session believed that the agent had finished while it was still speaking.
+- **OpenAI-compatible voices:** an interruption also drops the sentences that wait to be synthesized. Before, they were still made and paid for, and the next answer had to wait for them.
+- **What the caller heard:** voices without word timestamps, such as Deepgram and OpenAI, need an estimate after an interruption. It now uses the real length of the reply, and knows that a digit takes longer to say than to write. In 30 recordings, the average error fell from 2.5 to 1.0 words in plain sentences and from 4.7 to 0.8 words in replies with numbers. This needs the whole reply to be synthesized. Until then, the average error is about 2 words. A very slow voice that is still being synthesized can be off by more.
+- **Interruptions in other languages:** "Okay, 15." or "ok" followed by words in a script such as Sinhala is an answer. Before, only the Latin letters were read, so the agent took it for a mere "okay" and ignored it.
+- **Closing a session** while a reply ends no longer reports a false `tts.error`.
+
+### `create-syrinx-agent`
+
+- `--reasoner kuralle` works, on Node.js and on Cloudflare. On Cloudflare, one agent answers calls and text chats and remembers both.
+- `--endpointing turn-detector` also adds `silero-vad`, which it needs. Both now work with `--runtime cloudflare`.
+- `--endpointing vap` is gone. It never produced a project, because `vap` has no model weights.
+- `--realtime` refuses `--stt`, `--tts`, `--reasoner`, `--vad` and `--endpointing`. Before, it ignored some of them.
+- Speech-to-speech projects read `.env`.
+- Cloudflare projects use current versions of `agents`, `wrangler` and the Workers types, and have `dev:worker` and `deploy` scripts. They need Node.js 22.19.
+- New projects have a `.gitignore`, so `.env` is not committed.
+
+### `cli`
+
+- `syrinx turn` works with speech-to-speech agents. Before, it waited two minutes and failed, although the agent had answered.
+- `syrinx turn` and `syrinx text` stop as soon as a provider fails, and name the cause.
+- A recording that does not exist is an error. Before, the name `hello.wav` led to a folder on our own computer.
+- The transcript check of a saved recording works in every script. Before, any two sentences in Sinhala or Arabic counted as equal.
+
+### Reference Worker
+
+- The health check reports the deployed version. It still said `7.0.0`.
+
 ## 8.0.0 — 2026-12-28
 
 This release is about calls that go wrong: a provider that fails, a goodbye that is cut off, a tool that is slow, a transfer that nobody answers.

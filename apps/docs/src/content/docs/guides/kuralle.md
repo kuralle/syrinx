@@ -7,6 +7,8 @@ description: Let the same Kuralle agent answer text chats and phone or browser c
 
 You need Kuralle `0.31.0` or later.
 
+To start from a finished project, run `npx create-syrinx-agent my-agent --stt deepgram --reasoner kuralle --tts elevenlabs`. Add `--runtime cloudflare` for a Worker that answers calls and chats.
+
 ## On Node.js
 
 Create the runtime once, and a reasoner for each call:

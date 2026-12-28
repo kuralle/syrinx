@@ -1,13 +1,13 @@
 ---
 title: Introduction
-description: What Syrinx 7.0.0 is, the three pipeline shapes it supports, and which page to read next.
+description: What Syrinx is, the three pipeline shapes it supports, and which page to read next.
 ---
 
 Syrinx is an open-source TypeScript voice engine. You use it to build agents that people talk to from a browser or a phone.
 
 Syrinx handles the parts that are hard to get right: audio transport, telephony, provider sockets, turn detection and interruption. You bring the providers and the agent that decides what to say.
 
-The same agent code runs on a Node.js server and on Cloudflare Workers. All packages are on npm under `@kuralle-syrinx/*`, released together at version `7.0.0`.
+The same agent code runs on a Node.js server and on Cloudflare Workers. All packages are on npm under `@kuralle-syrinx/*`, released together with one version number.
 
 ## What Syrinx does
 
