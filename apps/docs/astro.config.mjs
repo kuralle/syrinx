@@ -57,6 +57,7 @@ export default defineConfig({
             { slug: 'guides/talking-thinking' },
             { slug: 'guides/background-observer' },
             { slug: 'guides/background-sound' },
+            { slug: 'guides/voice-isolation' },
             { slug: 'guides/failover-and-resilience' },
             { slug: 'guides/guardrails' },
             { slug: 'guides/webrtc-transport' },

@@ -2,6 +2,11 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## Unreleased
+
+- **New package `voice-isolation`:** keeps the caller's voice and removes a TV, other people and noise before the session hears the audio. On 24 recordings over a simulated phone line, wrong, missing or added words fell from 31.6% to 10.1%. It is WebAssembly with the model inside and runs on Node.js and Workers. See [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/).
+- **`cf-agents`:** `withVoice` takes `inboundProcessors`, a function that returns the audio processors for one call.
+
 ## 8.0.1 — 2026-12-28
 
 A patch release. It fixes what we found when we generated projects, talked to them with live providers, and interrupted them on Cloudflare.

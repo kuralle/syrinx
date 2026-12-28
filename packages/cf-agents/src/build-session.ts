@@ -1,5 +1,6 @@
 import {
   VoiceAgentSession,
+  type AudioProcessor,
   type VoiceAgentSessionConfig,
   type Reasoner,
   type ReasonerMessage,
@@ -48,6 +49,7 @@ export interface VoicePipelineFields<Env> extends VoiceCallOptions {
   readonly tts?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
   readonly vad?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
   readonly eos?: (env: Env, ctx: VoicePipelineContext) => CascadedStage | undefined;
+  readonly inboundProcessors?: (env: Env, ctx: VoicePipelineContext) => readonly AudioProcessor[];
   readonly delegateToolName?: string;
   readonly toolResultFormat?: "envelope" | "string";
   readonly renderDirective?: string;
@@ -102,6 +104,10 @@ export function buildVoiceSession<Env>(
   wiring: VoiceSessionWiring = {},
 ): VoiceAgentSession {
   const shape = resolveVoiceShape(fields);
+  const sessionOptions = () => ({
+    ...pickCallOptions(fields),
+    ...(fields.inboundProcessors ? { inboundProcessors: fields.inboundProcessors(env, ctx) } : {}),
+  });
 
   if (shape === "realtime") {
     const front = fields.realtime!(env, ctx);
@@ -113,7 +119,7 @@ export function buildVoiceSession<Env>(
     const session = new VoiceAgentSession({
       plugins: { realtime: {} },
       endpointingOwner: "timer",
-      ...pickCallOptions(fields),
+      ...sessionOptions(),
     });
     session.registerPlugin("realtime", bridge);
     return session;
@@ -131,7 +137,7 @@ export function buildVoiceSession<Env>(
     const session = new VoiceAgentSession({
       plugins: { realtime: {}, tts: tts.config ?? {} },
       endpointingOwner: "timer",
-      ...pickCallOptions(fields),
+      ...sessionOptions(),
     });
     session.registerPlugin("realtime", bridge);
     session.registerPlugin("tts", tts.plugin);
@@ -172,7 +178,7 @@ export function buildVoiceSession<Env>(
     ...(fields.sttForceFinalizeTimeoutMs !== undefined
       ? { sttForceFinalizeTimeoutMs: fields.sttForceFinalizeTimeoutMs }
       : {}),
-    ...pickCallOptions(fields),
+    ...sessionOptions(),
   });
   session.registerPlugin("stt", stt.plugin);
   session.registerPlugin(

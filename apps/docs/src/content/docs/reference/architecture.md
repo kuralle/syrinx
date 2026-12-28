@@ -33,6 +33,7 @@ All packages share one version number. Install the same version of each. The sco
 | Provider engines | `stt-core`, `tts-core`, `realtime` |
 | Providers | `deepgram`, `cartesia`, `elevenlabs`, `google`, `gemini`, `grok`, `openai-tts` |
 | Turn taking | `silero-vad`, `turn-detector`, `vap` |
+| Caller audio | `voice-isolation` |
 | Reasoners | `aisdk`, `kuralle`, `mastra` |
 | Transports and hosts | `server-websocket`, `cf-agents`, `browser-client` |
 | Reference Workers | `server-workers`, `server-workers-mastra` |
@@ -71,6 +72,8 @@ export const session = new VoiceAgentSession({ plugins: {}, inboundProcessors: [
 ```
 
 Return the frame to pass it on, or `null` to drop it. A processor must not keep a reference to `frame.bytes` after it returns, because the buffer is reused.
+
+[Voice isolation](/guides/voice-isolation/) is such a processor.
 
 ## The audio envelope
 

@@ -63,6 +63,8 @@ See [Reasoners](/reference/reasoner/).
 | Turn model (English) | `@kuralle-syrinx/turn-detector` | `TurnDetectorPlugin` | Yes |
 | Voice activity projection | `@kuralle-syrinx/vap` | `VapInteractionPolicy` | Yes, from `/workers` |
 
+To remove other voices before these plugins listen, see [Voice isolation](/guides/voice-isolation/).
+
 ### Silero VAD
 
 `SileroVADPlugin` runs the Silero v5 model as pure WebAssembly with SIMD. The model weights are compiled into the module. There is nothing to download and no native dependency.

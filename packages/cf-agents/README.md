@@ -80,6 +80,7 @@ The fields that you set decide the pipeline:
 | `delegateToolName` | `consult_knowledge` | Tool that a realtime model calls to reach the reasoner |
 | `durableHistory` | `true` | Keep the conversation in SQLite |
 | `recorder` | None | Returns an `EdgeRecorder` |
+| `inboundProcessors` | None | Processors for the caller's audio, created for each call. See [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/) |
 | `backgroundAudio` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.asyncdot.com/guides/background-sound/) |
 | `resumeWindowMs` | Set by the transport | Time to resume after a drop |
 | `onTurn` | None | Runs after each turn. Realtime only |

@@ -1,0 +1,68 @@
+---
+title: Voice isolation
+description: Keep the caller's voice and remove a TV, other people and noise before the agent hears them.
+---
+
+A TV or a colleague in the caller's room is speech too. Speech-to-text writes it down, voice detection takes it for the caller, and the turn does not end. In our live test with a TV in the room, most calls got no answer at all.
+
+`VoiceIsolation` removes these voices before anything else in the session hears the audio. It runs inside your process, on Node.js and on Cloudflare Workers.
+
+## Add it to a session
+
+```bash
+npm install @kuralle-syrinx/voice-isolation
+```
+
+Create one for each call:
+
+```ts
+import { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { VoiceIsolation } from '@kuralle-syrinx/voice-isolation';
+
+export const createSession = () =>
+  new VoiceAgentSession({
+    plugins: { stt: {}, vad: {}, eos: {}, bridge: {}, tts: {} },
+    inboundProcessors: [new VoiceIsolation()],
+  });
+```
+
+## Add it on Cloudflare Workers
+
+`withVoice` calls `inboundProcessors` once for each call:
+
+```ts
+import { withVoice, type WithVoiceOptions } from '@kuralle-syrinx/cf-agents';
+import { VoiceIsolation } from '@kuralle-syrinx/voice-isolation';
+import { Agent } from 'agents';
+
+export const createVoiceAgent = (options: WithVoiceOptions<Cloudflare.Env>) =>
+  withVoice(Agent, { ...options, inboundProcessors: () => [new VoiceIsolation()] });
+```
+
+## What it changes
+
+We tested 24 recordings of real speech over a simulated phone line, 28 minutes in total, with Deepgram Nova-3:
+
+| | Without | With |
+|---|---|---|
+| Wrong, missing or added words | 31.6% | 10.1% |
+| Background words written down, per minute | 90 | 0 |
+| Caller's words missing | 0.7% | 3.0% |
+| Wrong, missing or added words, no voices in the background | 2.9% | 3.5% |
+
+The model's authors tuned it on recordings from the same collection, so expect somewhat less on your calls.
+
+## What it costs
+
+- The caller's audio arrives 44 ms later.
+- With `TurnDetectorPlugin`, the end of a turn was found 50 ms later on average, in 100 recorded turns.
+- On Cloudflare Workers it uses about a fifth of a CPU core while someone speaks on a phone call, and almost nothing while the line is quiet.
+
+## Know the limits
+
+- It keeps the nearest voice so far. Until the caller has spoken, a TV in the room passes.
+- A second person who speaks into the same phone also passes.
+- Session recordings contain the cleaned audio.
+- It turns off [G.711 passthrough](/telephony/codecs-dtmf-transfer/) for the caller's audio.
+
+Leave it out for callers in quiet places. There it cannot help, and it can cost a word now and then.

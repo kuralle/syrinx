@@ -165,6 +165,25 @@ describe("buildVoiceSession", () => {
     await session.close();
   });
 
+  it.each<[string, Fields]>([
+    ["realtime", { realtime }],
+    ["half-cascade", { realtime, tts: stage }],
+    ["cascade", bareCascade],
+  ])("sends the caller's audio through the call's own processors in a %s", (_shape, fields) => {
+    const calls: string[] = [];
+    const session = buildVoiceSession(
+      {
+        ...fields,
+        inboundProcessors: (_env, { sessionId }) => [{ name: "spy", process: () => (calls.push(sessionId), null) }],
+      },
+      {},
+      stubReasoner(),
+      { sessionId: "call-7" },
+    );
+    session.media.pushInbound(new Uint8Array(640), 16_000, "turn");
+    expect(calls).toEqual(["call-7"]);
+  });
+
   it("propagates resolveVoiceShape's error for an invalid field combination", () => {
     expect(() => build({ stt: stage })).toThrow("withVoice: a cascade needs both `stt` and `tts`; got stt only");
   });

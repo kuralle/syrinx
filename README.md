@@ -97,6 +97,7 @@ All packages share one version number. Install the same version of each. The sco
 | Agent frameworks | [`aisdk`](./packages/aisdk) · [`kuralle`](./packages/kuralle) · [`mastra`](./packages/mastra) |
 | Safety | [`guardrails`](./packages/guardrails) |
 | Turn taking | [`silero-vad`](./packages/silero-vad) · [`turn-detector`](./packages/turn-detector) · [`vap`](./packages/vap) |
+| Caller audio | [`voice-isolation`](./packages/voice-isolation) |
 | Hosts and clients | [`server-websocket`](./packages/server-websocket) · [`cf-agents`](./packages/cf-agents) · [`browser-client`](./packages/browser-client) |
 | Reference Workers | [`server-workers`](./packages/server-workers) · [`server-workers-mastra`](./packages/server-workers-mastra) |
 | Recording and tools | [`recorder`](./packages/recorder) · [`cli`](./packages/cli) · [`create-syrinx-agent`](./packages/create-syrinx-agent) · [`test`](./packages/test) |

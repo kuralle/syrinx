@@ -16,6 +16,7 @@ Facts to get right when you write code with Syrinx:
 - On Cloudflare Workers, pass `createWorkersSocket` from `@kuralle-syrinx/ws/workers` to WebSocket provider plugins, and host the agent with `withVoice` from `@kuralle-syrinx/cf-agents`.
 - Session audio is mono PCM16. The browser wire format is `syrinx.audio.v2`.
 - `silero-vad` and `turn-detector` are pure WebAssembly with the model inside. Both run on Node.js and Workers. The turn model understands English.
+- `VoiceIsolation` from `@kuralle-syrinx/voice-isolation` removes a TV and other people from the caller's audio. Pass a new one for each call: `inboundProcessors: [new VoiceIsolation()]`.
 - Voice servers accept any connection by default. Add authentication before you expose one.
 
 ## Tutorials
@@ -35,6 +36,7 @@ Facts to get right when you write code with Syrinx:
 - [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/): A fast talker with a slower thinker, in realtime and cascade pipelines
 - [Background observer](https://syrinx.asyncdot.com/guides/background-observer/): Watch a conversation and step in
 - [Background sound](https://syrinx.asyncdot.com/guides/background-sound/): Room sound for the whole call, and typing while the agent thinks
+- [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/): Keep the caller's voice and remove a TV, other people and noise
 - [Failover and resilience](https://syrinx.asyncdot.com/guides/failover-and-resilience/): What happens when a provider fails, failover pools and the circuit breaker
 - [Guardrails](https://syrinx.asyncdot.com/guides/guardrails/): Yes/no checks on replies and tool calls with a small decision model
 - [WebRTC transport](https://syrinx.asyncdot.com/guides/webrtc-transport/): Carry a session over a peer connection

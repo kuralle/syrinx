@@ -9,7 +9,7 @@ A pnpm 11 monorepo on Node.js 22. TypeScript, ESM and vitest. The root has no np
 | Path | Contents |
 |---|---|
 | `packages/core` | Session, packet bus, media plane, playout ledger, failover, `Reasoner` |
-| `packages/media-wasm`, `packages/silero-vad` | Rust crates and the compiled `.wasm` files, which are committed |
+| `packages/media-wasm`, `packages/silero-vad`, `packages/voice-isolation` | Rust crates and the compiled `.wasm` files, which are committed |
 | `packages/ws`, `packages/stt-core`, `packages/tts-core`, `packages/realtime` | Shared connection and streaming engines |
 | `packages/{deepgram,cartesia,elevenlabs,google,gemini,grok,openai-tts}` | Provider plugins |
 | `packages/{aisdk,kuralle,mastra}` | Reasoner adapters |
@@ -61,7 +61,7 @@ pnpm --filter @kuralle-syrinx/silero-vad build:wasm
 - **Workers stay clean.** No Node-only module and no WebAssembly compiled at run time may reach the edge bundle. `verify:edge-bundle` checks this.
 - **One protocol, two hosts.** Carrier and browser logic lives in `*-protocol.ts` and is shared by Node.js and Workers.
 - **Unknown packets pass through.** Do not reject a packet kind that core does not know.
-- **Releases are lockstep.** All 29 packages share one version.
+- **Releases are lockstep.** All 30 packages share one version.
 
 ## Where to look
 

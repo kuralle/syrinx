@@ -1,0 +1,82 @@
+{
+  "name": "@kuralle-syrinx/voice-isolation",
+  "version": "8.0.1",
+  "private": false,
+  "description": "Voice isolation for Syrinx: keeps the caller's voice and removes a TV or other people, in WebAssembly for Node.js and Workers",
+  "keywords": [
+    "voice",
+    "voice-agent",
+    "speech",
+    "syrinx",
+    "voice-isolation",
+    "noise-suppression",
+    "webassembly"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/kuralle/syrinx#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kuralle/syrinx.git",
+    "directory": "packages/voice-isolation"
+  },
+  "bugs": {
+    "url": "https://github.com/kuralle/syrinx/issues"
+  },
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "workerd": "./src/workers.ts",
+      "node": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./workers": "./src/workers.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "prepublishOnly": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@kuralle-syrinx/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.6"
+  },
+  "publishConfig": {
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "workerd": {
+          "types": "./dist/workers.d.ts",
+          "default": "./dist/workers.js"
+        },
+        "node": {
+          "types": "./dist/index.d.ts",
+          "default": "./dist/index.js"
+        },
+        "default": {
+          "types": "./dist/index.d.ts",
+          "default": "./dist/index.js"
+        }
+      },
+      "./workers": {
+        "types": "./dist/workers.d.ts",
+        "default": "./dist/workers.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "wasm",
+    "wasm.d.ts",
+    "README.md"
+  ]
+}

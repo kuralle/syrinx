@@ -178,7 +178,7 @@ The compiled `.wasm` files are committed, so you need this only after you change
 
 ## Release to npm
 
-Maintainers only. All 29 packages share one version and are published together. CI does not publish.
+Maintainers only. All 30 packages share one version and are published together. CI does not publish.
 
 ### Before you start
 

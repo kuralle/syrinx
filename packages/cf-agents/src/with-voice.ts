@@ -10,6 +10,7 @@ import { InMemorySessionStore } from "@kuralle-syrinx/server-websocket/session-s
 import type {
   AssistantResponseCompletedPacket,
   AssistantResponseInterruptedPacket,
+  AudioProcessor,
   PipelineBus,
   Reasoner,
   ReasonerMessage,
@@ -86,6 +87,7 @@ export interface WithVoiceOptions<Env, TAgent = unknown> extends VoiceCallOption
   readonly tts?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
   readonly vad?: (env: Env, ctx: VoicePipelineContext) => CascadedStage;
   readonly eos?: (env: Env, ctx: VoicePipelineContext) => CascadedStage | undefined;
+  readonly inboundProcessors?: (env: Env, ctx: VoicePipelineContext) => readonly AudioProcessor[];
   readonly delegateToolName?: string;
   readonly toolResultFormat?: "envelope" | "string";
   readonly renderDirective?: string;
