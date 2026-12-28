@@ -2,7 +2,9 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
-## Unreleased
+## 8.2.0 — 2026-12-29
+
+The agent no longer hears itself on loudspeakers, and a voice agent can run entirely on Cloudflare Workers AI.
 
 - **Example `05-kitchen-sink`:** one Kuralle receptionist that answers calls and chats, with speech, language and safety models on Cloudflare Workers AI. It needs no provider keys.
 - **`deepgram`:** `workersAi(env.AI)` from `@kuralle-syrinx/deepgram/workers-ai` runs Nova, Flux and Aura on Workers AI.
@@ -18,6 +20,7 @@ All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 - **`browser-client`:** does not call again when the agent has ended the call.
 - **Waiting lines with `endpointingOwner: "provider_stt"` and no `vad`:** they are spoken. Before, the session believed that the caller was still speaking.
 - **Deepgram Flux:** sends a moment of silence every 2 seconds while there is no audio, so the connection stays open.
+- **`create-syrinx-agent`:** new Kuralle projects start on 0.31.1. With 0.31.0, a caller heard nothing when the model called a tool that does not exist.
 - **Keep-alive messages** are sent only when nothing else was sent for that long.
 
 ## 8.1.0 — 2026-12-28

@@ -301,11 +301,11 @@ importers:
         specifier: ^4.0.0
         version: 4.0.144(zod@4.6.7)
       '@kuralle-agents/cf-agent':
-        specifier: ^0.31.0
-        version: 0.31.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)
+        specifier: ^0.31.1
+        version: 0.31.1(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)
       '@kuralle-agents/core':
-        specifier: ^0.31.0
-        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+        specifier: ^0.31.1
+        version: 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/cf-agents':
         specifier: workspace:*
         version: link:../../packages/cf-agents
@@ -341,11 +341,11 @@ importers:
   examples/05-kitchen-sink:
     dependencies:
       '@kuralle-agents/cf-agent':
-        specifier: ^0.31.0
-        version: 0.31.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)
+        specifier: ^0.31.1
+        version: 0.31.1(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)
       '@kuralle-agents/core':
-        specifier: ^0.31.0
-        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+        specifier: ^0.31.1
+        version: 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/aisdk':
         specifier: workspace:*
         version: link:../../packages/aisdk
@@ -714,8 +714,8 @@ importers:
         version: link:../core
     devDependencies:
       '@kuralle-agents/core':
-        specifier: ^0.31.0
-        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+        specifier: ^0.31.1
+        version: 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/aisdk':
         specifier: workspace:*
         version: link:../aisdk
@@ -742,8 +742,8 @@ importers:
         version: link:../core
     devDependencies:
       '@kuralle-agents/core':
-        specifier: ^0.31.0
-        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+        specifier: ^0.31.1
+        version: 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/aisdk':
         specifier: workspace:*
         version: link:../aisdk
@@ -885,8 +885,8 @@ importers:
         specifier: ^4.0.0
         version: 4.0.144(zod@4.6.7)
       '@kuralle-agents/core':
-        specifier: ^0.31.0
-        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+        specifier: ^0.31.1
+        version: 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/cf-agents':
         specifier: workspace:*
         version: link:../cf-agents
@@ -2030,8 +2030,8 @@ packages:
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
 
-  '@kuralle-agents/cf-agent@0.31.0':
-    resolution: {integrity: sha512-MwDH5kcRacai2uu86aGWJJ4afZY9IAQwhrVlq20P/Z3XCmC6Usdo1RqQpHlgmuHWFOSYOQ3otUQKwKEipyY0Qw==}
+  '@kuralle-agents/cf-agent@0.31.1':
+    resolution: {integrity: sha512-XiA/Es1bZYyKXYhyc3nTAaBbR9MrE39viOz4Gbz66nMCqv4KRs8JBStWAmaPDgl3koIY8hJaGIuykr1hVKIQxA==}
     engines: {node: '>=22'}
     peerDependencies:
       agents: '>=0.37.0 <1.0.0'
@@ -2043,25 +2043,25 @@ packages:
       ai: ^7.0.0
       zod: ^4.1.8
 
-  '@kuralle-agents/core@0.31.0':
-    resolution: {integrity: sha512-XEzVa9tWbFdOOc8EE0/YMaYhnUn6eGesGlGBoyOgEmS8X9Py2RTXBFp94NdInGeWVDSjfRCxltsYBkI/Qz+DPw==}
+  '@kuralle-agents/core@0.31.1':
+    resolution: {integrity: sha512-iZRpNq2xqgkfDHhDlfvX5O8xybtvWNLPYFH2UCeCOQXBApWsQjlmD3EKiboAOJ9Ywt0yqkXh85yrdpAAwrHjqw==}
     peerDependencies:
       ai: ^7.0.0
       zod: ^4.1.8
 
-  '@kuralle-agents/deployment@0.31.0':
-    resolution: {integrity: sha512-j4mO9LZ7d8rugHXQ1GfQhQOaxiibkrzbO5ttR2HHXjPD0g68jKYarXPGnJXlFmNnzgaN/RDGifQz85cavw5s8w==}
+  '@kuralle-agents/deployment@0.31.1':
+    resolution: {integrity: sha512-ageaYfISWfirWei8Cv/WFztnUoD6mUsSBShzyD7czr2YfSg41BHa48n6+6X9EYTb7qAgoe3HYJhNy5ouHNS5KQ==}
     peerDependencies:
       ai: ^7.0.0
       zod: ^4.1.8
 
-  '@kuralle-agents/fs@0.31.0':
-    resolution: {integrity: sha512-hSociH/+qL5J7QyNi2nhAgNOCl8LvP/dFbcTCDgdvxIgZA+N/Tu7q8PpWrRzBFqTHJQ+dK9SZBrzJxsF5sTNwQ==}
+  '@kuralle-agents/fs@0.31.1':
+    resolution: {integrity: sha512-RfsY1Dc8jcHGQw9uzS9a+0tJmeU2cB3Saw8C14hM5WZgUlQKsrjtJMkjpfzmU/61YZzfbTelIwkpe7puiL08TA==}
     peerDependencies:
       zod: ^4.1.8
 
-  '@kuralle-agents/messaging@0.31.0':
-    resolution: {integrity: sha512-u87l4bsQtwCTPLVoEAsFaXsfG65lD+8e9C/2JQOptEGmJoRoM2CIDcmnnG3c7IlsEQtLZKLC+N9RhVKSl121dA==}
+  '@kuralle-agents/messaging@0.31.1':
+    resolution: {integrity: sha512-CPhqZKiMg1h1BHEdN23xEJjboRyuIh70Gvascgt3i63tNHI6YFfTUMUQk7HTNDc8soRLZ2vf6egtqXSY70/UkQ==}
 
   '@kuralle-agents/rag@0.28.0':
     resolution: {integrity: sha512-6YIOf5cjXqREQlxkoigiXEMc144IEQ1u+h96fMjjc7deSOSN/MU0IbjyT0IFwc5Hf7SH2vjjKxuAVe+eHA2utA==}
@@ -6826,13 +6826,13 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kuralle-agents/cf-agent@0.31.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)':
+  '@kuralle-agents/cf-agent@0.31.1(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)':
     dependencies:
       '@cloudflare/ai-chat': 0.13.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(ai@7.1.20(zod@4.6.7))(react@19.2.7)
-      '@kuralle-agents/core': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-agents/deployment': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-agents/fs': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-agents/messaging': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/core': 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/deployment': 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/fs': 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/messaging': 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       agents: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
       ai: 7.1.20(zod@4.6.7)
       zod: 4.6.7
@@ -6849,7 +6849,7 @@ snapshots:
       yaml: 2.9.0
       zod: 4.6.7
 
-  '@kuralle-agents/core@0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
+  '@kuralle-agents/core@0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
       '@ai-sdk/otel': 1.0.211(ai@7.1.20(zod@4.6.7))
       '@opentelemetry/api': 1.9.1
@@ -6857,24 +6857,24 @@ snapshots:
       yaml: 2.9.1
       zod: 4.6.7
 
-  '@kuralle-agents/deployment@0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
+  '@kuralle-agents/deployment@0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@kuralle-agents/core': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-agents/fs': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/core': 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/fs': 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       ai: 7.1.20(zod@4.6.7)
       semver: 7.8.1
       zod: 4.6.7
 
-  '@kuralle-agents/fs@0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
+  '@kuralle-agents/fs@0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@kuralle-agents/core': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/core': 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - ai
 
-  '@kuralle-agents/messaging@0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
+  '@kuralle-agents/messaging@0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)':
     dependencies:
-      '@kuralle-agents/core': 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-agents/core': 0.31.1(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       hono: 4.12.29
     transitivePeerDependencies:
       - ai

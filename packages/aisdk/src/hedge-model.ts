@@ -55,18 +55,15 @@ async function streamFromFirstToAnswer({ model, params }: StreamCall, afterMs: n
   return { ...winner.result, stream: resumed(winner) };
 }
 
-async function isLate(answer: Promise<unknown>, afterMs: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<true>((resolve) => {
-    timer = setTimeout(() => resolve(true), afterMs);
+function isLate(answer: Promise<unknown>, afterMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(true), afterMs);
+    const inTime = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    answer.then(inTime, inTime);
   });
-  const settled = answer.then(
-    () => false,
-    () => false,
-  );
-  const result = await Promise.race([settled, late]);
-  clearTimeout(timer);
-  return result;
 }
 
 function resumed({ opening, rest, request }: Answer): ReadableStream<StreamPart> {

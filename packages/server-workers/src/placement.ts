@@ -1,6 +1,6 @@
 export const LOCATION_HINT = "enam" satisfies DurableObjectLocationHint;
 
-const SYRINX_VERSION = "8.1.0";
+const SYRINX_VERSION = "8.2.0";
 
 export function healthResponse(request: Request): Response {
   return new Response("ok", {
