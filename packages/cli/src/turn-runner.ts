@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import {
   Route,
@@ -10,16 +10,18 @@ import {
   type RecordUserAudioPacket,
   type TextToSpeechAudioPacket,
   type TextToSpeechEndPacket,
+  type TurnChangePacket,
   type VoiceAgentSessionEvents,
 } from "@kuralle-syrinx/core";
 import { resamplePcm16 } from "@kuralle-syrinx/core/audio";
+
+import { CliError, EXIT_CODES } from "./exit-codes.js";
+import { untilDoneOrFailed } from "./turn-failure.js";
 
 const require = createRequire(import.meta.url);
 const { WaveFile } = require("wavefile") as typeof import("wavefile");
 
 const SAMPLES_PER_FRAME = 320;
-const DEFAULT_FIXTURE_PATH =
-  "/Users/mithushancj/Documents/asyncdot/openscoped/voice-media-transport/research/agents/tests/test_realtime/hello_world.wav";
 const DEFAULT_TTS_END_TIMEOUT_MS = 120_000;
 
 export type SessionFactory = () => VoiceAgentSession | Promise<VoiceAgentSession>;
@@ -88,8 +90,7 @@ export function resolveInputWavPath(path: string): string {
     readFileSync(resolved);
     return resolved;
   } catch {
-    if (basename(path) === "hello.wav") return DEFAULT_FIXTURE_PATH;
-    throw new Error(`input WAV not found: ${resolved}`);
+    throw new CliError(EXIT_CODES.USAGE, `input WAV not found: ${resolved}`);
   }
 }
 
@@ -170,21 +171,15 @@ export async function driveTurn(opts: DriveTurnOptions): Promise<TurnResult> {
     outputChunks.push(pkt.audio);
   });
 
-  const ttsEnd = new Promise<void>((resolveEnd, reject) => {
-    const timeout = setTimeout(() => {
-      offTtsEnd();
-      reject(new Error("tts.end timeout"));
-    }, opts.ttsEndTimeoutMs ?? DEFAULT_TTS_END_TIMEOUT_MS);
-    const offTtsEnd = session.bus.on<TextToSpeechEndPacket>("tts.end", (pkt) => {
-      if (pkt.contextId !== contextId) return;
-      clearTimeout(timeout);
-      offTtsEnd();
+  let currentTurn: string = contextId;
+  session.bus.on<TurnChangePacket>("turn.change", (pkt) => { currentTurn = pkt.contextId; });
+  const ttsEnd = new Promise<void>((resolveEnd) => {
+    session.bus.on<TextToSpeechEndPacket>("tts.end", (pkt) => {
+      if (pkt.contextId !== currentTurn) return;
       timeline.ttsEndMs = pkt.timestampMs;
       resolveEnd();
     });
   });
-
-  void ttsEnd.catch(() => {});
 
   const on = <K extends keyof VoiceAgentSessionEvents>(event: K, handler: VoiceAgentSessionEvents[K]): void => {
     session.on(event, handler);
@@ -212,47 +207,53 @@ export async function driveTurn(opts: DriveTurnOptions): Promise<TurnResult> {
     eventLines.push(eventLine("error", { stage: event.stage, category: event.category, message: event.message }));
   });
 
-  await session.start();
+  try {
+    await untilDoneOrFailed(session, opts.ttsEndTimeoutMs ?? DEFAULT_TTS_END_TIMEOUT_MS, async () => {
+      await session.start();
 
-  session.bus.push(Route.Main, {
-    kind: "turn.change",
-    contextId,
-    previousContextId: "",
-    reason: "headless_turn_start",
-    timestampMs: Date.now(),
-  });
+      session.bus.push(Route.Main, {
+        kind: "turn.change",
+        contextId,
+        previousContextId: "",
+        reason: "headless_turn_start",
+        timestampMs: Date.now(),
+      });
 
-  let offset = 0;
-  while (offset < pcm.length) {
-    const frame = sliceFramePcm(pcm, offset);
-    const audio = pcmToBytes(frame);
-    if (timeline.feedStartMs === 0) timeline.feedStartMs = Date.now();
-    session.bus.push(Route.Media, {
-      kind: "user.audio_received",
-      contextId,
-      timestampMs: Date.now(),
-      audio,
+      let offset = 0;
+      while (offset < pcm.length) {
+        const frame = sliceFramePcm(pcm, offset);
+        const audio = pcmToBytes(frame);
+        if (timeline.feedStartMs === 0) timeline.feedStartMs = Date.now();
+        session.bus.push(Route.Media, {
+          kind: "user.audio_received",
+          contextId,
+          timestampMs: Date.now(),
+          audio,
+        });
+        opts.onAudioFrame?.(contextId);
+        offset += SAMPLES_PER_FRAME;
+        if (opts.realtimePacing === true) await sleep(20);
+      }
+      timeline.speechEndMs = Date.now();
+
+      for (let pad = 0; pad < 40; pad += 1) {
+        const frame = new Int16Array(SAMPLES_PER_FRAME);
+        session.bus.push(Route.Media, {
+          kind: "user.audio_received",
+          contextId,
+          timestampMs: Date.now(),
+          audio: pcmToBytes(frame),
+        });
+        opts.onAudioFrame?.(contextId);
+        if (opts.realtimePacing === true) await sleep(20);
+      }
+
+      await opts.onAudioFed?.(contextId);
+      await ttsEnd;
     });
-    opts.onAudioFrame?.(contextId);
-    offset += SAMPLES_PER_FRAME;
-    if (opts.realtimePacing === true) await sleep(20);
+  } finally {
+    await session.close().catch(() => {});
   }
-  timeline.speechEndMs = Date.now();
-
-  for (let pad = 0; pad < 40; pad += 1) {
-    const frame = new Int16Array(SAMPLES_PER_FRAME);
-    session.bus.push(Route.Media, {
-      kind: "user.audio_received",
-      contextId,
-      timestampMs: Date.now(),
-      audio: pcmToBytes(frame),
-    });
-    opts.onAudioFrame?.(contextId);
-    if (opts.realtimePacing === true) await sleep(20);
-  }
-
-  await opts.onAudioFed?.(contextId);
-  await ttsEnd;
 
   offRecordUser();
   offTtsAudio();
@@ -320,8 +321,6 @@ export async function driveTurn(opts: DriveTurnOptions): Promise<TurnResult> {
     "utf8",
   );
   await writeFile(metricsJsonPath, `${JSON.stringify({ ...metrics, turnCount: 1, qualityGate }, null, 2)}\n`, "utf8");
-
-  await session.close();
 
   return {
     sessionDir,

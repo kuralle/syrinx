@@ -53,4 +53,13 @@ describe("loadFixture", () => {
     if (contents !== undefined) await writeFile(temp("turn.json"), contents);
     await expectCliError(() => loadFixture(temp("turn.json")), EXIT_CODES.USAGE);
   });
+
+  it.each([
+    ["Sinhala", "මගේ ඇණවුම කොහෙද", "ඔබගේ නම කුමක්ද"],
+    ["Arabic", "أين طلبي", "ما اسمك"],
+    ["Spanish", "¿Cuánto es?", "¿Cuento es?"],
+  ])("tells two different %s sentences apart", (_language, expected, heard) => {
+    expect(assertTranscript(expected, heard).match).toBe(false);
+    expect(assertTranscript(expected, `${expected}.`).match).toBe(true);
+  });
 });

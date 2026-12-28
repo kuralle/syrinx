@@ -60,7 +60,7 @@ export function loadFixture(sidecarPath: string): LoadedFixture {
 }
 
 export function normalizeTranscript(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  return text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 }
 
 export interface TranscriptAssertion {

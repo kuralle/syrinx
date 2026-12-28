@@ -16,7 +16,7 @@ npm install -g @kuralle-syrinx/cli
 
 ## Commands
 
-Send a WAV file. It must be mono, 16 kHz and 16-bit:
+Send a WAV file. It must be mono and 16-bit:
 
 ```bash
 syrinx turn --in ./question.wav --agent ./agent.ts#createAgent --json
