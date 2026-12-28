@@ -2,7 +2,9 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
-## Unreleased
+## 8.1.0 — 2026-12-28
+
+Calls keep working when a TV or other people can be heard in the caller's room.
 
 - **New package `voice-isolation`:** keeps the caller's voice and removes a TV, other people and noise before the session hears the audio. On 24 recordings over a simulated phone line, wrong, missing or added words fell from 31.6% to 10.1%. It is WebAssembly with the model inside and runs on Node.js and Workers. See [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/).
 - **`cf-agents`:** `withVoice` takes `inboundProcessors`, a function that returns the audio processors for one call.

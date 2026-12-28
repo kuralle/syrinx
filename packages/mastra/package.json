@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/mastra",
-  "version": "8.0.1",
+  "version": "8.1.0",
   "private": false,
   "description": "Mastra agent bridge for Syrinx \u2014 run a Mastra Agent as the voice pipeline's reasoner",
   "keywords": [

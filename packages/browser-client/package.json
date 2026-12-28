@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/browser-client",
-  "version": "8.0.1",
+  "version": "8.1.0",
   "private": false,
   "description": "Browser client for the Syrinx WebSocket audio protocol \u2014 mic capture, opus, jitter buffer, playout progress reporting, reconnect",
   "keywords": [
