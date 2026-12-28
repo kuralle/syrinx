@@ -15,7 +15,7 @@ import {
   type SttReconfigurePartial,
   type VoicePlugin,
 } from "@kuralle-syrinx/core";
-import { deepgramAudioFormat } from "./audio-format.js";
+import { deepgramAudioFormat, silentFrame } from "./audio-format.js";
 import {
   defaultNodeSocketFactory,
   startStreamingSttSession,
@@ -41,6 +41,8 @@ function meanWordConfidence(words: TurnInfoMessage["words"]): number {
 }
 
 type MetricSink = (name: string, value: string) => void;
+
+const SILENCE_INTERVAL_MS = 2_000;
 
 class DeepgramFluxSttWireProtocol implements SttWireProtocol {
   constructor(
@@ -204,6 +206,7 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
 
     const audioFormat = deepgramAudioFormat(this.encoding, this.sampleRate);
     this.audioCapabilities = { supportedInputFormats: [audioFormat] };
+    const silence = silentFrame(audioFormat);
 
     this.session = await startStreamingSttSession(bus, {
       protocol: new DeepgramFluxSttWireProtocol(this.speechStartedEvents, (name, value) => {
@@ -240,6 +243,8 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
       socketFactory: this.socketFactory ?? (await defaultNodeSocketFactory()),
       retry: readProviderRetryConfig(config),
       replayBufferSize: (config["replay_buffer_size"] as number) ?? 64,
+      keepAliveIntervalMs: SILENCE_INTERVAL_MS,
+      keepAliveMessage: () => silence,
       metricPrefix: "stt.flux",
     });
   }

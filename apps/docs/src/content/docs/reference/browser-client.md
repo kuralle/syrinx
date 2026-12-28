@@ -88,6 +88,8 @@ The page needs HTTPS, or `localhost`, to use the microphone. Capture runs in an 
 
 Each event has a `type`: `open`, `close`, `error`, `message`, `audio`, `reconnecting`, `reconnected` or `resumed`.
 
+When the agent ends the call, the server closes with code `1000`. The client then emits `close` and does not reconnect.
+
 After a short drop the client reconnects and the server resumes the same session. `resumed` confirms it.
 
 ## Messages

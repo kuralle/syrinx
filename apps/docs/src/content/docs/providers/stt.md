@@ -79,6 +79,19 @@ If two components decide, callers are cut off or answered twice.
 
 Set `eager_eot_threshold` together with `speculative: true` on `ReasoningBridge`. The reply then starts before the turn is certain, and is discarded if the caller continues.
 
+## Deepgram on Cloudflare Workers AI
+
+On a Worker, `workersAi(env.AI)` runs Nova and Flux on Cloudflare. You need the `AI` binding, but no Deepgram account and no API key:
+
+```ts
+import { workersAi } from '@kuralle-syrinx/deepgram/workers-ai';
+
+stt: (env) => workersAi(env.AI).flux({ keyterm: 'Rosewood' }),
+endpointingOwner: 'provider_stt',
+```
+
+`nova` and `flux` take the keys above, without `api_key`. Workers AI accepts one `keyterm`.
+
 ## ElevenLabs Scribe
 
 `ElevenLabsSTTPlugin` from `@kuralle-syrinx/elevenlabs`.

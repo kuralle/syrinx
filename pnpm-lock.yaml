@@ -338,6 +338,64 @@ importers:
         specifier: 4.105.0
         version: 4.105.0(@cloudflare/workers-types@5.20261223.1)
 
+  examples/05-kitchen-sink:
+    dependencies:
+      '@kuralle-agents/cf-agent':
+        specifier: ^0.31.0
+        version: 0.31.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))(react@19.2.7)(zod@4.6.7)
+      '@kuralle-agents/core':
+        specifier: ^0.31.0
+        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-syrinx/browser-client':
+        specifier: workspace:*
+        version: link:../../packages/browser-client
+      '@kuralle-syrinx/cf-agents':
+        specifier: workspace:*
+        version: link:../../packages/cf-agents
+      '@kuralle-syrinx/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@kuralle-syrinx/deepgram':
+        specifier: workspace:*
+        version: link:../../packages/deepgram
+      '@kuralle-syrinx/guardrails':
+        specifier: workspace:*
+        version: link:../../packages/guardrails
+      '@kuralle-syrinx/kuralle':
+        specifier: workspace:*
+        version: link:../../packages/kuralle
+      '@kuralle-syrinx/silero-vad':
+        specifier: workspace:*
+        version: link:../../packages/silero-vad
+      '@kuralle-syrinx/voice-isolation':
+        specifier: workspace:*
+        version: link:../../packages/voice-isolation
+      agents:
+        specifier: ^0.38.1
+        version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
+      ai:
+        specifier: ^7.0.0
+        version: 7.1.20(zod@4.6.7)
+      workers-ai-provider:
+        specifier: ^4.0.1
+        version: 4.0.1(@ai-sdk/openai@4.0.144(zod@4.6.7))(@ai-sdk/provider@4.0.43)(ai@7.1.20(zod@4.6.7))
+      zod:
+        specifier: ^4.1.8
+        version: 4.6.7
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^5.20260729.1
+        version: 5.20261223.1
+      esbuild:
+        specifier: '>=0.28.1'
+        version: 0.28.1
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+      wrangler:
+        specifier: 4.105.0
+        version: 4.105.0(@cloudflare/workers-types@5.20261223.1)
+
   packages/aisdk:
     dependencies:
       '@kuralle-syrinx/core':
@@ -5730,6 +5788,25 @@ packages:
     engines: {node: '>=16'}
     hasBin: true
 
+  workers-ai-provider@4.0.1:
+    resolution: {integrity: sha512-PDznmd1A6g058FGWDjQ6Io1LlV51gGQ7pze7y/rnsdxLnNgjqQf8zRHoKjJv3RPoU5cU4QT4TX7lZ2kxX2x73g==}
+    deprecated: |-
+      Deprecated. Use createAI from agents/models/ai-sdk, or
+       ai-search-provider for AI Search: https://developers.cloudflare.com/agents/models/ai-sdk/
+    peerDependencies:
+      '@ai-sdk/anthropic': ^4.0.0
+      '@ai-sdk/google': ^4.0.0
+      '@ai-sdk/openai': ^4.0.0
+      '@ai-sdk/provider': ^4.0.0
+      ai: ^7.0.0
+    peerDependenciesMeta:
+      '@ai-sdk/anthropic':
+        optional: true
+      '@ai-sdk/google':
+        optional: true
+      '@ai-sdk/openai':
+        optional: true
+
   wrangler@4.105.0:
     resolution: {integrity: sha512-7dXFH6OLj1Fv0y6ZeRPUxFTkp+duWD7/xxVi/1c0vfOeEYwIFKWB7cdqnY05DvY1Ta3BnqAwRkXfLs8PDj538g==}
     engines: {node: '>=22.0.0'}
@@ -10937,6 +11014,13 @@ snapshots:
       '@cloudflare/workerd-linux-64': 1.20260625.1
       '@cloudflare/workerd-linux-arm64': 1.20260625.1
       '@cloudflare/workerd-windows-64': 1.20260625.1
+
+  workers-ai-provider@4.0.1(@ai-sdk/openai@4.0.144(zod@4.6.7))(@ai-sdk/provider@4.0.43)(ai@7.1.20(zod@4.6.7)):
+    dependencies:
+      '@ai-sdk/provider': 4.0.43
+      ai: 7.1.20(zod@4.6.7)
+    optionalDependencies:
+      '@ai-sdk/openai': 4.0.144(zod@4.6.7)
 
   wrangler@4.105.0(@cloudflare/workers-types@4.20260702.1):
     dependencies:

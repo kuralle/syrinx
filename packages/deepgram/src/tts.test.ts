@@ -293,6 +293,7 @@ describe("DeepgramTTSPlugin sentence streaming", () => {
     return {
       ...tts,
       sentTypes,
+      sent: (): readonly SocketData[] => socket.sent,
       finish: (contextId: string): void => pushPacket(tts.bus, "tts.done", contextId),
       interrupt: (contextId: string): void => pushPacket(tts.bus, "interrupt.tts", contextId),
       pcm: (...bytes: number[]): void => socket.receive(new Uint8Array(bytes), true),
@@ -360,6 +361,18 @@ describe("DeepgramTTSPlugin sentence streaming", () => {
     expect(t.ends).toEqual([]);
     t.flushed();
     await waitUntil(() => t.ends.length === 1);
+  });
+
+  it("sends silent text between replies for a provider that closes quiet sockets, without ending or billing a turn", async () => {
+    const t = await startSocketTts({ silent_speak_interval_ms: 10 });
+    await waitUntil(() => t.sentTypes().length >= 2);
+    expect(new Set(t.sent())).toEqual(new Set([JSON.stringify({ type: "Speak", text: "" })]));
+    t.speak("turn-1", "Only sentence.");
+    t.finish("turn-1");
+    await waitUntil(() => t.sentTypes().includes("Flush"));
+    t.flushed();
+    await waitUntil(() => t.ends.length === 1 && t.usage.length === 1);
+    expect(t.usage).toEqual([expect.objectContaining({ characters: "Only sentence.".length })]);
   });
 
   it("flushes only at the end of the reply when flush_on_sentence is false", async () => {

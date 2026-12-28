@@ -1,0 +1,36 @@
+{
+  "name": "@kuralle-syrinx-example/05-kitchen-sink",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "bundle": "esbuild web/app.ts --bundle --format=esm --minify --target=es2022 --outfile=public/app.js",
+    "dev": "wrangler dev",
+    "dry-run": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@kuralle-agents/cf-agent": "^0.31.0",
+    "@kuralle-agents/core": "^0.31.0",
+    "@kuralle-syrinx/browser-client": "workspace:*",
+    "@kuralle-syrinx/cf-agents": "workspace:*",
+    "@kuralle-syrinx/core": "workspace:*",
+    "@kuralle-syrinx/deepgram": "workspace:*",
+    "@kuralle-syrinx/guardrails": "workspace:*",
+    "@kuralle-syrinx/kuralle": "workspace:*",
+    "@kuralle-syrinx/silero-vad": "workspace:*",
+    "@kuralle-syrinx/voice-isolation": "workspace:*",
+    "agents": "^0.38.1",
+    "ai": "^7.0.0",
+    "workers-ai-provider": "^4.0.1",
+    "zod": "^4.1.8"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20260729.1",
+    "esbuild": "^0.28.1",
+    "typescript": "^5.7.0",
+    "wrangler": "4.105.0"
+  }
+}

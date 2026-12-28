@@ -12,7 +12,7 @@ function open(initialReadyState = 1) {
     send(data: string | ArrayBuffer | ArrayBufferView) {
       sent.push(data);
     },
-    close: vi.fn(() => {
+    close: vi.fn((_code?: number, _reason?: string) => {
       readyState = 3;
     }),
   };
@@ -73,6 +73,15 @@ describe("connectionManagedSocket", () => {
     controller.close(1000, "later");
     controller.close(1000, "again");
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the client why the connection was closed", () => {
+    const { socket, connection } = open();
+    const onClose = vi.fn();
+    socket.onClose(onClose);
+    socket.close?.(1000, "voice session ended");
+    expect(connection.close).toHaveBeenCalledExactlyOnceWith(1000, "voice session ended");
+    expect(onClose).toHaveBeenCalledExactlyOnceWith(1000, "voice session ended");
   });
 
   it("onOpen fires on the next microtask when already open", async () => {

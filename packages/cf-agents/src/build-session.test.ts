@@ -17,8 +17,10 @@ const cascade: Fields = {
 
 const bareCascade: Fields = { stt: stage, tts: stage };
 
+const callOf = (sessionId: string) => ({ sessionId, request: new Request("https://agent.example/call") });
+
 const build = (fields: Fields, env: { ai?: boolean } = {}, reasoner: core.Reasoner | undefined = stubReasoner()) =>
-  buildVoiceSession(fields, env, reasoner, { sessionId: "s1" });
+  buildVoiceSession(fields, env, reasoner, callOf("s1"));
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -82,11 +84,11 @@ describe("buildVoiceSession", () => {
   });
 
   it("allows a realtime session with no reasoner (front-only)", () => {
-    expect(buildVoiceSession({ realtime }, {}, undefined, { sessionId: "s1" })).toBeInstanceOf(core.VoiceAgentSession);
+    expect(buildVoiceSession({ realtime }, {}, undefined, callOf("s1"))).toBeInstanceOf(core.VoiceAgentSession);
   });
 
   it("throws a clear error when a cascaded pipeline has no reasoner", () => {
-    expect(() => buildVoiceSession(bareCascade, {}, undefined, { sessionId: "s1" })).toThrow(
+    expect(() => buildVoiceSession(bareCascade, {}, undefined, callOf("s1"))).toThrow(
       /cascaded pipeline needs a reasoner/,
     );
   });
@@ -178,7 +180,7 @@ describe("buildVoiceSession", () => {
       },
       {},
       stubReasoner(),
-      { sessionId: "call-7" },
+      callOf("call-7"),
     );
     session.media.pushInbound(new Uint8Array(640), 16_000, "turn");
     expect(calls).toEqual(["call-7"]);

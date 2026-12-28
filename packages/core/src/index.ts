@@ -89,7 +89,7 @@ export {
   type CallTransferMode,
   type CallTransferPacket,
 } from "./packets.js";
-export { dtmfSend, callTransfer, sessionDisconnect } from "./packet-factories.js";
+export { dtmfSend, callTransfer, injectMessage, sessionDisconnect } from "./packet-factories.js";
 
 export {
   type LlmDeltaPacket,

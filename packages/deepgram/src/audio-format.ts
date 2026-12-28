@@ -13,3 +13,10 @@ export function deepgramAudioFormat(encoding: string, sampleRateHz: number): Aud
   assertAudioFormat(format);
   return format;
 }
+
+export function silentFrame({ encoding, sampleRateHz }: AudioFormat): Uint8Array {
+  const samples = sampleRateHz / 50;
+  if (encoding === "mulaw") return new Uint8Array(samples).fill(0xff);
+  if (encoding === "alaw") return new Uint8Array(samples).fill(0xd5);
+  return new Uint8Array(samples * 2);
+}

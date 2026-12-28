@@ -51,9 +51,26 @@ With `encoding: 'mulaw'` or `'alaw'` and `sample_rate: 8000`, phone audio reache
 
 Both STT classes accept `stt.reconfigure` packets, so you can change key terms during a call.
 
+## Use Cloudflare Workers AI
+
+Workers AI hosts the same Deepgram models. On a Worker you need no Deepgram account and no API key, only the `AI` binding:
+
+```ts
+import { workersAi } from '@kuralle-syrinx/deepgram/workers-ai';
+
+stt: (env) => workersAi(env.AI).flux({ keyterm: 'Rosewood' }),
+endpointingOwner: 'provider_stt',
+tts: (env) => workersAi(env.AI).aura({ sample_rate: 24000 }),
+```
+
+`nova`, `flux` and `aura` take the options above, without `api_key`. They return what `withVoice` expects for `stt` and `tts`.
+
+- **Voices:** the default is `aura-luna-en`, an Aura-1 voice. In our tests on Workers AI, 5 of 12 connections to Aura-2 made speech slower than it plays, so the caller heard gaps. None of 14 connections to Aura-1 did.
+- **Key terms:** Workers AI accepts one `keyterm`.
+
 ## Subpaths
 
-`@kuralle-syrinx/deepgram/stt` and `@kuralle-syrinx/deepgram/tts` export each side separately.
+`@kuralle-syrinx/deepgram/stt` and `@kuralle-syrinx/deepgram/tts` export each side separately. `@kuralle-syrinx/deepgram/workers-ai` exports `workersAi`.
 
 ## Documentation
 

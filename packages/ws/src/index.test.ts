@@ -47,6 +47,20 @@ describe("WebSocketConnection", () => {
     await waitFor(() => serverReceived.filter((message) => message === keepAlive).length >= 2);
   });
 
+  it("sends no KeepAlive while it is sending other messages", async () => {
+    const received: string[] = [];
+    const { url } = await createServer((socket) => {
+      socket.on("message", (data) => received.push(data.toString()));
+    });
+    const { conn } = observedConnection(url, { keepAliveIntervalMs: 100, keepAliveMessage: () => "keep-alive" });
+    await conn.connect();
+    const talking = setInterval(() => conn.send("audio"), 10);
+    await waitFor(() => received.length >= 30);
+    clearInterval(talking);
+    expect(received).not.toContain("keep-alive");
+    await waitFor(() => received.includes("keep-alive"));
+  });
+
   it("reconnects with verification after the server drops the socket", async () => {
     let connections = 0;
     const { url } = await createServer((socket) => {

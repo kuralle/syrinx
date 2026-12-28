@@ -30,6 +30,7 @@ const MAX_FLUSHES_PER_WINDOW = 20;
 const FLUSHES_RESERVED_FOR_TURN_ENDS = 5;
 const MAX_SENTENCE_FLUSHES_PER_WINDOW = MAX_FLUSHES_PER_WINDOW - FLUSHES_RESERVED_FOR_TURN_ENDS;
 const FLUSH_FRAME = JSON.stringify({ type: "Flush" });
+const SILENT_SPEAK_FRAME = JSON.stringify({ type: "Speak", text: "" });
 
 interface PendingFlush {
   readonly key: AttributionKey;
@@ -212,6 +213,7 @@ export class DeepgramTTSPlugin implements VoicePlugin {
     const sampleRate = readPositiveInteger(config["sample_rate"], 24000);
     const encoding = optionalStringConfig(config, "encoding") ?? "linear16";
     const container = optionalStringConfig(config, "container") ?? "none";
+    const silentSpeakIntervalMs = readNonNegativeInteger(config["silent_speak_interval_ms"], 0);
     const format = deepgramAudioFormat(encoding, sampleRate);
     this.audioCapabilities = { supportedOutputFormats: [format] };
 
@@ -230,7 +232,9 @@ export class DeepgramTTSPlugin implements VoicePlugin {
       metricPrefix: "tts.deepgram",
       socketFactory: this.socketFactory ?? (await defaultNodeSocketFactory()),
       replayBufferSize: (config["replay_buffer_size"] as number) ?? 32,
-      keepAliveIntervalMs: KEEP_ALIVE_INTERVAL_MS,
+      ...(silentSpeakIntervalMs > 0
+        ? { keepAliveIntervalMs: silentSpeakIntervalMs, keepAliveMessage: () => SILENT_SPEAK_FRAME }
+        : { keepAliveIntervalMs: KEEP_ALIVE_INTERVAL_MS }),
     });
   }
 

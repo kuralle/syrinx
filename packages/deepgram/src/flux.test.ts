@@ -99,6 +99,18 @@ describe("DeepgramFluxSTTPlugin", () => {
     ]);
   });
 
+  it.each([
+    ["linear16", 0, 320],
+    ["mulaw", 0xff, 160],
+    ["alaw", 0xd5, 160],
+  ])("holds the connection open with %s silence, because Flux refuses KeepAlive messages", async (encoding, silentByte, bytes) => {
+    const { server, stop } = await startFlux({ encoding, sample_rate: 8000 });
+    await waitUntil(() => server.audio.length >= 2, 400);
+    await stop();
+    expect(server.audio[1]).toEqual(new Uint8Array(bytes).fill(silentByte));
+    expect(server.control.map((message) => JSON.stringify(message)).join()).not.toContain("KeepAlive");
+  });
+
   it("surfaces ConfigureSuccess / ConfigureFailure acks as metrics", async () => {
     const { bus, socket } = await startFlux();
     const metrics = collectPackets(bus, "metric.conversation");

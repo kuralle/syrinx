@@ -83,6 +83,8 @@ The plugin always requests `sync_alignment=true`. ElevenLabs then returns charac
 
 Deepgram allows 20 `Flush` messages in 60 seconds on one connection. Syrinx uses up to 15 for sentences and keeps the rest for the ends of replies. Past that limit, new sentences wait until the reply is complete.
 
+On a Worker, `workersAi(env.AI).aura()` from `@kuralle-syrinx/deepgram/workers-ai` runs Aura on Cloudflare, without an API key. Its default voice is `aura-luna-en`, an Aura-1 voice. In our tests there, 5 of 12 connections to Aura-2 made speech slower than it plays, so the caller heard gaps. None of 14 connections to Aura-1 did.
+
 ## Grok
 
 `GrokTTSPlugin` from `@kuralle-syrinx/grok`.

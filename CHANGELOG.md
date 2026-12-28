@@ -2,6 +2,22 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## Unreleased
+
+- **Example `05-kitchen-sink`:** one Kuralle receptionist that answers calls and chats, with speech, language and safety models on Cloudflare Workers AI. It needs no provider keys.
+- **`deepgram`:** `workersAi(env.AI)` from `@kuralle-syrinx/deepgram/workers-ai` runs Nova, Flux and Aura on Workers AI.
+- **`guardrails`:** `workersAiDecisions({ ai: env.AI })` checks with Clef on Workers AI.
+- **`cf-agents`:** `withVoice` takes `onSession`, which runs before each call, and `ctx.request` is the request that opened the call.
+- **`core`:** exports `injectMessage`, to make the agent say a text.
+
+### Fixed
+
+- **`cf-agents`:** the client receives the close code and reason. Before, both were lost on Cloudflare.
+- **`browser-client`:** does not call again when the agent has ended the call.
+- **Waiting lines with `endpointingOwner: "provider_stt"` and no `vad`:** they are spoken. Before, the session believed that the caller was still speaking.
+- **Deepgram Flux:** sends a moment of silence every 2 seconds while there is no audio, so the connection stays open.
+- **Keep-alive messages** are sent only when nothing else was sent for that long.
+
 ## 8.1.0 — 2026-12-28
 
 Calls keep working when a TV or other people can be heard in the caller's room.

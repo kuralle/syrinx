@@ -1480,6 +1480,7 @@ export class VoiceAgentSession {
 
   private handleTurnComplete(pkt: EndOfSpeechPacket): void {
     this.watchdogs.clearSttForceFinalizeIfContext(pkt.contextId);
+    if (this.endpointingOwner === "provider_stt") this.userSpeaking = false;
     if (this.lifeline.isEnding) {
       this.bus.push(Route.Background, make.metric(pkt.contextId, "turn.ignored_after_goodbye", "1"));
       return;

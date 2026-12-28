@@ -225,6 +225,10 @@ This does not log a timeout. When `guardReasoner` lets a reply through after any
 
 ## Use another decision model
 
+On Cloudflare Workers, `workersAiDecisions({ ai: env.AI })` asks Clef on Workers AI. It needs no API key, and the caller's words stay on Cloudflare. In our tests an answer took between 50 and 250 ms. The default model is `clef-flash`. `model: 'clef'` is stricter, but some answers took more than 2 seconds.
+
+For `decisionConfirmation` with `clef-flash`, set `threshold: 0.85`. In our 16 test replies, "Yes, this is Daniel." got 0.77, and no clear "yes" got less than 0.89.
+
 `openAiDecisions` accepts `model`, `baseUrl` and `fetch`. For any other model, write your own `Decide` function. It gets `input`, `questions` and an abort `signal`, and returns the probability of "yes" for each question name:
 
 ```ts

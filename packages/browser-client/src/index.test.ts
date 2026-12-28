@@ -307,6 +307,12 @@ describe("SyrinxBrowserClient — reconnect", () => {
     expect(sockets[1]!.readyState).toBe(FakeWebSocket.OPEN);
   });
 
+  it("does not call back when the agent ends the call", () => {
+    const { events, socket } = connectOpen();
+    socket.drop(1000);
+    expect(events.map((event) => event.type)).toEqual(["open", "close"]);
+  });
+
   it("clean app-initiated close does not reconnect and emits close", () => {
     const { client, socket, events, types } = connectOpen();
     client.close(1000, "done");

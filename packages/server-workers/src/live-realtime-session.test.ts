@@ -9,7 +9,7 @@ const VECTORIZE = {} as import("@cloudflare/workers-types").VectorizeIndex;
 const openai = { VECTORIZE };
 const gemini = { REALTIME_FRONT: "gemini", VECTORIZE };
 const buildFront = (env: Parameters<typeof resolveRealtimeFront>[0]) =>
-  realtimeVoicePipeline.realtime!(env, { sessionId: "s1" });
+  realtimeVoicePipeline.realtime!(env, { sessionId: "s1", request: new Request("https://voice.example/call") });
 
 describe("realtimeVoicePipeline", () => {
   it("is a realtime pipeline routed through the ask_university delegate tool", () => {

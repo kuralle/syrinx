@@ -593,6 +593,17 @@ describe("waiting for a slow tool", () => {
     expect(lines).toEqual([[3000, "find_courier 3000"]]);
   });
 
+  it("speaks when the speech-to-text provider ended the turn and no detector reported silence", async () => {
+    const { bus } = await call({}, waitingLines(() => "Still looking."));
+    const lines = heardAt(bus);
+    pushPacket(bus, "vad.speech_started", "turn-1", { confidence: 1 });
+    await pass(1000);
+    pushPacket(bus, "eos.turn_complete", "turn-1", { text: "Where is it?", transcripts: [] });
+    startTool(bus);
+    await pass(3500);
+    expect(lines).toEqual([[4000, "Still looking."]]);
+  });
+
   it("does not talk over the caller", async () => {
     const { bus } = await call({}, waitingLines(() => "Still looking."));
     const lines = heardAt(bus);

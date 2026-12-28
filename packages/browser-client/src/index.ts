@@ -197,6 +197,7 @@ const RECONNECT_MAX_DELAY_MS = 30_000;
 const RECONNECT_MIN_STABLE_MS = 5_000;
 const RECONNECT_MAX_QUICK_FAILURES = 3;
 const KEEPALIVE_INTERVAL_MS = 10_000;
+const CALL_ENDED_CODE = 1000;
 
 const ENDPOINTING_OWNERS = new Set<string>(["provider_stt", "smart_turn", "timer", "text"]);
 const ENDPOINTING_REASONS = new Set<string>(["end_of_speech", "force_finalized", "typed"]);
@@ -398,14 +399,9 @@ export class SyrinxBrowserClient {
   private handleTransportClose(code: number, reason: string): void {
     this.stopKeepalive();
     this.stopPlayoutProgressReporting();
-    if (!this.cleanClose) {
-      this.jitterBuffer?.clear();
-    }
-    if (this.cleanClose) {
-      this.giveUp(code, reason);
-      return;
-    }
-    this.scheduleReconnect(code, reason);
+    this.jitterBuffer?.clear();
+    if (this.cleanClose || code === CALL_ENDED_CODE) this.giveUp(code, reason);
+    else this.scheduleReconnect(code, reason);
   }
 
   private handleTransportMessage(data: unknown): void {

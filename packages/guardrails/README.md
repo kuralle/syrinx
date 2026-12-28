@@ -35,6 +35,7 @@ A "yes" blocks the reply, and the caller hears `message`.
 | `guardTools(tools, options)` | A tool call, before the tool runs | The tool does not run |
 | `decisionConfirmation(options)` | Whether the caller agreed to a Kuralle action | The agent asks again |
 | `openAiDecisions(options)` | Connects the three to the OpenAI Decisions API | |
+| `workersAiDecisions({ ai: env.AI })` | Connects the three to Clef on Cloudflare Workers AI. Needs no API key | |
 
 `guardReasoner` does not stop a tool that the model starts during the check. Use `guardTools` for actions.
 
@@ -42,7 +43,7 @@ A "yes" blocks the reply, and the caller hears `message`.
 
 | Option | Used by | Meaning |
 |---|---|---|
-| `decide` | all three | The decision model: `openAiDecisions(...)` or your own function |
+| `decide` | all three | The decision model: `openAiDecisions(...)`, `workersAiDecisions(...)` or your own function |
 | `guards` | `guardReasoner`, `guardTools` | Questions with a `name`, `instructions`, a `message` and an optional `threshold` (default `0.7`) |
 | `tools` | `guardTools` | Names of the tools to guard. Default: all tools with an `execute` function |
 | `threshold` | `decisionConfirmation` | The probability that counts as an agreement. Default: `0.7` |

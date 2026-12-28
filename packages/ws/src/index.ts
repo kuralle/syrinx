@@ -63,6 +63,7 @@ export class WebSocketConnection {
   private readonly scheduler: Scheduler;
   private readonly keepAliveKey: string;
   private keepAliveScheduled = false;
+  private lastSentAtMs = 0;
   private lastConnectAtMs = 0;
   private quickFailures = 0;
   private reconnectBurstStartedAtMs: number | null = null;
@@ -116,6 +117,7 @@ export class WebSocketConnection {
       }
       throw new Error("WebSocket is not open");
     }
+    this.lastSentAtMs = Date.now();
     this.socket.send(payload);
   }
 
@@ -391,22 +393,24 @@ export class WebSocketConnection {
     this.stopKeepAlive();
     const intervalMs = this.opts.keepAliveIntervalMs ?? 0;
     if (intervalMs <= 0) return;
+    const wakeIn = (delayMs: number): void => {
+      this.keepAliveScheduled = true;
+      this.scheduler.schedule(this.keepAliveKey, delayMs, tick);
+    };
     const tick = (): void => {
       this.keepAliveScheduled = false;
       const socket = this.socket;
       if (this.closed || !socket || !socket.isOpen) return;
+      const busyForMs = this.lastSentAtMs + intervalMs - Date.now();
+      if (busyForMs > 0) return wakeIn(busyForMs);
       if (this.opts.keepAliveMessage) {
         socket.send(this.opts.keepAliveMessage());
       } else {
         socket.keepAlivePing();
       }
-      if (!this.closed && socket.isOpen) {
-        this.keepAliveScheduled = true;
-        this.scheduler.schedule(this.keepAliveKey, intervalMs, tick);
-      }
+      if (!this.closed && socket.isOpen) wakeIn(intervalMs);
     };
-    this.keepAliveScheduled = true;
-    this.scheduler.schedule(this.keepAliveKey, intervalMs, tick);
+    wakeIn(intervalMs);
   }
 
   private stopKeepAlive(): void {

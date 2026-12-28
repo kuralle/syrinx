@@ -9,7 +9,7 @@ import {
 } from "./live-session.js";
 
 const VECTORIZE = {} as import("@cloudflare/workers-types").VectorizeIndex;
-const ctx = { sessionId: "s1" };
+const ctx = { sessionId: "s1", request: new Request("https://voice.example/call") };
 const env: LiveSessionEnv = { DEEPGRAM_API_KEY: "dg-key", OPENAI_API_KEY: "oa-key", VECTORIZE };
 
 describe("liveCascadedPipeline", () => {

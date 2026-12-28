@@ -28,7 +28,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./stt": "./src/stt.ts",
-    "./tts": "./src/tts.ts"
+    "./tts": "./src/tts.ts",
+    "./workers-ai": "./src/workers-ai.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -64,6 +65,10 @@
       "./tts": {
         "types": "./dist/tts.d.ts",
         "default": "./dist/tts.js"
+      },
+      "./workers-ai": {
+        "types": "./dist/workers-ai.d.ts",
+        "default": "./dist/workers-ai.js"
       }
     }
   },

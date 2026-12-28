@@ -30,6 +30,14 @@ export function connectionManagedSocket(connection: VoiceConnection): {
     for (const handler of [...closeHandlers]) handler(code, reason);
   };
 
+  const hangUp = (code: number, reason: string): void => {
+    fireClose(code, reason);
+    try {
+      connection.close(code, reason);
+    } catch {
+    }
+  };
+
   return {
     socket: {
       get isOpen(): boolean {
@@ -38,13 +46,8 @@ export function connectionManagedSocket(connection: VoiceConnection): {
       send: (data) => connection.send(data),
       keepAlivePing: () => undefined,
       verify: async () => !closed && connection.readyState === WEBSOCKET_OPEN,
-      dispose: () => {
-        fireClose(1006, "disposed");
-        try {
-          connection.close();
-        } catch {
-        }
-      },
+      close: hangUp,
+      dispose: () => hangUp(1001, "server going away"),
       onOpen: (handler) => {
         if (connection.readyState === WEBSOCKET_OPEN) queueMicrotask(handler);
       },

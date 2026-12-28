@@ -97,6 +97,7 @@ export interface WithVoiceOptions<Env, TAgent = unknown> extends VoiceCallOption
   readonly reasoner?: (env: Env, ctx: VoicePipelineContext, agent: TAgent) => Reasoner | Promise<Reasoner>;
   readonly recorder?: (env: Env, ctx: VoicePipelineContext) => EdgeRecorder | undefined;
   readonly backgroundAudio?: BackgroundAudioConfig;
+  readonly onSession?: (session: VoiceAgentSession, ctx: VoicePipelineContext, agent: TAgent) => void;
   readonly onToolCallStart?: (ctx: ToolCallStartContext) => void | Promise<void>;
   readonly onDelegateQuery?: (ctx: DelegateQueryContext<Env>) => void | Promise<void>;
   readonly onDelegateResult?: (ctx: DelegateResultContext<Env>) => void | Promise<void>;
@@ -287,6 +288,7 @@ export function withVoice<Env, TBase extends AgentLike>(
         const providerHandle = durable?.loadResumeHandle(sessionId);
         const ctx: VoicePipelineContext = {
           sessionId,
+          request,
           ...(durable
             ? {
                 resume: {
@@ -402,6 +404,7 @@ export function withVoice<Env, TBase extends AgentLike>(
             }
           });
         }
+        options.onSession?.(session, ctx, this as InstanceType<TBase>);
         return session;
       };
       const onRunnerSettled = () => undefined;
@@ -409,7 +412,7 @@ export function withVoice<Env, TBase extends AgentLike>(
       if (options.transport === "twilio") {
         let control: TwilioControlOptions | undefined;
         try {
-          control = options.twilio?.(env, { sessionId });
+          control = options.twilio?.(env, { sessionId, request });
         } catch {
           socket.dispose();
           return;
@@ -430,7 +433,7 @@ export function withVoice<Env, TBase extends AgentLike>(
       if (options.transport === "telnyx") {
         let control: TelnyxControlOptions | undefined;
         try {
-          control = options.telnyx?.(env, { sessionId });
+          control = options.telnyx?.(env, { sessionId, request });
         } catch {
           socket.dispose();
           return;
@@ -450,7 +453,7 @@ export function withVoice<Env, TBase extends AgentLike>(
 
       let recorder: EdgeRecorder | undefined;
       try {
-        recorder = options.recorder?.(env, { sessionId });
+        recorder = options.recorder?.(env, { sessionId, request });
       } catch {
         socket.dispose();
         return;

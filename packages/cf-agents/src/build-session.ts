@@ -13,6 +13,7 @@ import { ReasoningBridge } from "@kuralle-syrinx/aisdk";
 
 export interface VoicePipelineContext {
   readonly sessionId: string;
+  readonly request: Request;
   readonly resume?: {
     readonly history: () => readonly { readonly role: "user" | "assistant"; readonly content: string }[];
     readonly providerHandle?: string;

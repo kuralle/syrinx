@@ -9,6 +9,7 @@ import {
   assistantResponseInterrupted,
   callTransfer,
   dtmfSend,
+  sessionDisconnect,
   userTurnCommitted,
   type PipelineBus,
   type Reasoner,
@@ -295,6 +296,21 @@ describe("withVoice(Agent)", () => {
     await readyFrame(conn);
     agent.onMessage(conn, JSON.stringify({ type: "text", text: "Hi", contextId: "t1" }));
     await vi.waitFor(() => expect(frameOf(conn, "agent_chunk")).toMatchObject({ text: "Clinic, hello." }));
+  });
+
+  it("hands each call's session and request to onSession, so the agent can speak first and hang up", async () => {
+    const asked: string[] = [];
+    const { conn } = await openCall({
+      ...CASCADE_WITH_BRAIN,
+      onSession: (session, { request }) => {
+        asked.push(new URL(request.url).pathname);
+        session.on("session_start", () => {
+          session.bus.push(Route.Critical, sessionDisconnect("greeting", Date.now(), "done"));
+        });
+      },
+    });
+    await vi.waitFor(() => expect(conn.readyState).toBe(3));
+    expect(asked).toHaveLength(1);
   });
 
   it.each(["edge", "twilio"] as const)("leaves connections that are not calls to the agent (%s)", (transport) => {

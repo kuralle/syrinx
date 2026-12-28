@@ -19,6 +19,7 @@ A pnpm 11 monorepo on Node.js 22. TypeScript, ESM and vitest. The root has no np
 | `packages/browser-client`, `apps/studio` | Browser SDK and the test UI |
 | `apps/docs` | The documentation site |
 | `examples/02-hello-voice-headless` | The smallest full agent |
+| `examples/05-kitchen-sink` | A Kuralle agent on Workers AI that shows every feature |
 
 ## Commands
 
