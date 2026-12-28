@@ -26,3 +26,5 @@ export function collectPackets<K extends string>(bus: PipelineBus, kind: K): Pac
   });
   return packets;
 }
+
+export { ToneListener, ToneStt, ToneTts, speakTones } from "./tone-speech.js";

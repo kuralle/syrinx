@@ -3,11 +3,12 @@ title: Testing an agent
 description: Test a Syrinx voice agent with scripted plugins, the media evaluation harness, recorded turns and live providers.
 ---
 
-Test at four levels. Start with the cheapest that can catch the fault.
+Test at five levels. Start with the cheapest that can catch the fault.
 
 | Level | Needs keys | Catches |
 |---|---|---|
 | Packet tests | No | Faults in your own plugins and handlers |
+| Calls in tones | No | Words lost, cut or mixed up on the way, and a server that is too slow |
 | Media evaluation | No | Faults caused by packet loss, jitter and provider failure |
 | Recorded turns | Yes | Wrong transcripts, tool calls and replies |
 | Live calls | Yes | Echo, timing and how it feels |
@@ -70,6 +71,97 @@ await session.close();
 ```
 
 This prints `It is March 1.`
+
+## Run whole calls for free with tones
+
+`@kuralle-syrinx/core/testing` has a stand-in for speech recognition and speech synthesis that needs no provider. `ToneTts` turns text into tones, about as fast as a person speaks. `ToneStt` turns the tones back into text. The tones travel as real audio, through the same resampling, phone encoding and frames as a voice.
+
+Every word carries a checksum. A damaged word is not heard at all, and is not reported as a different word. So if the words come out right, the audio survived the trip.
+
+| Export | Use |
+|---|---|
+| `ToneStt` | Speech recognition plugin. It also ends the turn after 300 ms of silence. Change that with `endpointing` |
+| `ToneTts` | Speech synthesis plugin. It sends 16 kHz audio. Change that with `sample_rate` |
+| `speakTones(text, sampleRateHz)` | The audio of a caller who says `text` |
+| `ToneListener` | Hears tones. `push(pcm)` returns the words that this piece of audio completed |
+
+This example asks a question in tones and listens to the answer:
+
+```ts
+import { Route, VoiceAgentSession, type Reasoner } from '@kuralle-syrinx/core';
+import { pcm16BytesToSamples, pcm16SamplesToBytes } from '@kuralle-syrinx/core/audio';
+import { ToneListener, ToneStt, ToneTts, speakTones } from '@kuralle-syrinx/core/testing';
+import { ReasoningBridge } from '@kuralle-syrinx/aisdk';
+
+const agent: Reasoner = {
+  async *stream({ userText }) {
+    const text = `You asked: ${userText}`;
+    yield { type: 'text-delta', text };
+    yield { type: 'finish', reason: 'stop', text };
+  },
+};
+
+const session = new VoiceAgentSession({ plugins: {}, endpointingOwner: 'provider_stt' });
+session.registerPlugin('stt', new ToneStt());
+session.registerPlugin('bridge', new ReasoningBridge(agent));
+session.registerPlugin('tts', new ToneTts());
+
+const listener = new ToneListener(16_000);
+let heard = '';
+session.bus.on('tts.audio', ({ audio }) => {
+  heard += listener.push(pcm16BytesToSamples(audio));
+});
+const answered = new Promise<void>((resolve) => {
+  session.bus.on('tts.end', () => resolve());
+});
+
+await session.start();
+
+const question = speakTones('When is the deadline?', 16_000);
+const callerAudio = new Int16Array(question.length + 8_000);
+callerAudio.set(question);
+for (let start = 0; start < callerAudio.length; start += 320) {
+  session.bus.push(Route.Media, {
+    kind: 'user.audio_received',
+    contextId: 'turn-1',
+    timestampMs: Date.now(),
+    audio: pcm16SamplesToBytes(callerAudio.slice(start, start + 320)),
+  });
+}
+
+await answered;
+console.log(heard);
+await session.close();
+```
+
+This prints `You asked: When is the deadline?`
+
+Replace `agent` with your own reasoner to test your agent. To test a phone call, give the same session to `createTwilioMediaStreamServer` and send `speakTones(text, 8000)` as μ-law frames over a WebSocket.
+
+## Find out how many calls one server carries
+
+The load test is in the Syrinx repository. It starts the Twilio host in one process and the callers in another. Each caller asks its own questions in real time and checks that the answer has its own words.
+
+```bash
+pnpm dlx tsx scripts/load-test.ts
+pnpm dlx tsx scripts/load-test.ts --calls 1,10,25,50 --seconds 20
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--calls` | `1,10,25,50` | How many calls to run at once, one number after the other |
+| `--seconds` | `12` | How long callers keep asking for each number |
+| `--no-models` | Off | Leave out Silero VAD and the turn model |
+
+For each number it prints the correct answers, the reply delay, late audio, server CPU as a share of one core, memory and event loop delay. It stops at the first number that breaks a limit and says which limit broke. The limits are at the top of the script.
+
+## What tones do not test
+
+- **Recognition quality.** Tones say nothing about accents, names, noise in real speech or a provider's mistakes.
+- **Turn-taking.** Silero VAD does not take tones for speech, so `ToneStt` ends the turn after a fixed silence. The load test runs Silero VAD and the turn model only for their cost.
+- **Provider connections.** A real call also holds connections to speech and model providers. The load test leaves out that work.
+- **Compressed audio.** Tones survive G.711 phone audio. Opus and other speech codecs are not tested.
+- **Concealed packet loss.** One lost 20 ms frame loses the word it was in. A person would still understand it.
 
 ## Test the media path
 
