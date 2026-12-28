@@ -105,13 +105,16 @@ function harness(protocol: WireProtocol, opts: { sendThrows?: boolean } = {}) {
   const sent: SocketData[] = [];
   const pushed: Array<{ route: Route; packet: Record<string, unknown> }> = [];
   const timer = new FakeTimer();
+  let isOpen = !opts.sendThrows;
   const transport: Transport = {
     ensureReady: async () => {},
     send: (frame) => {
-      if (opts.sendThrows) throw new Error("WebSocket is not open");
+      if (!isOpen) throw new Error("WebSocket is not open");
       sent.push(frame);
     },
-    close: async () => {},
+    close: async () => {
+      isOpen = false;
+    },
   };
   const engine = createTtsEngine({
     protocol,
@@ -158,6 +161,15 @@ describe("TtsEngine — single-context (grok-shape)", () => {
     expect(h.ends()).toHaveLength(0);
     h.receive("done");
     expect(h.ends()).toHaveLength(1);
+  });
+
+  it("reports no failure when a reply ends after the call was closed", async () => {
+    const h = harness(new SingleProtocol());
+    await h.engine.onText("a", "ctx1");
+    await h.engine.close();
+    await h.engine.onText("b", "ctx1");
+    await h.engine.onDone("ctx1");
+    expect(h.errors()).toEqual([]);
   });
 
   it("emits tts.end immediately on a provider context_end, with no prior tts.done", async () => {

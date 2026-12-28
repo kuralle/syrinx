@@ -67,6 +67,7 @@ class TtsEngineImpl implements TtsEngine {
   private readonly carry = new Map<AttributionKey, Uint8Array>();
   private readonly pendingEnd = new Set<string>();
   private readonly finishTimers = new Map<string, TimerHandle>();
+  private closed = false;
   private readonly timer: TimerPort;
   private readonly now: () => number;
 
@@ -103,7 +104,7 @@ class TtsEngineImpl implements TtsEngine {
     for (const frame of this.deps.protocol.encodeFinish(contextId, activeKeys)) {
       if (await this.awaitReady(contextId)) this.trySendNow(frame, contextId);
     }
-    if (this.cancelledContexts.has(contextId)) return;
+    if (this.isAbandoned(contextId)) return;
     this.pendingEnd.add(contextId);
     for (const key of activeKeys) {
       for (const event of this.deps.protocol.finishRequested?.(key) ?? []) this.dispatch(event);
@@ -163,6 +164,7 @@ class TtsEngineImpl implements TtsEngine {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     this.pendingEnd.clear();
     this.cancelledContexts.clear();
     this.keyToContext.clear();
@@ -365,7 +367,7 @@ class TtsEngineImpl implements TtsEngine {
   }
 
   private isAbandoned(contextId: string, key?: AttributionKey): boolean {
-    return this.cancelledContexts.has(contextId) || (key !== undefined && !this.keyToContext.has(key));
+    return this.closed || this.cancelledContexts.has(contextId) || (key !== undefined && !this.keyToContext.has(key));
   }
 
   private async awaitReady(contextId: string, key?: AttributionKey): Promise<boolean> {

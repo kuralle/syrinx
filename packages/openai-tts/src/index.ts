@@ -41,7 +41,7 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
   private tempo = DEFAULT_TEMPO;
   private extraBody: Record<string, unknown> | undefined;
   private disposers: Array<() => void> = [];
-  private inflight = new Set<AbortController>();
+  private untilInterrupted = new AbortController();
   private synthQueue: Promise<void> = Promise.resolve();
 
   async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
@@ -65,25 +65,20 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
     this.extraBody = readPlainObject(config["extra_body"]);
 
     this.disposers.push(
-      bus.on(
-        "tts.text",
-        (pkt: unknown) => {
-          const textPkt = pkt as { text: string; contextId: string };
-          this.synthQueue = this.synthQueue.then(
-            () => this.synth(textPkt.text, textPkt.contextId),
-            () => this.synth(textPkt.text, textPkt.contextId),
-          );
-        },
-        { concurrent: true },
-      ),
+      bus.on("tts.text", ({ text, contextId }) => {
+        this.enqueue((signal) => this.synth(text, contextId, signal));
+      }),
+      bus.on("tts.done", ({ contextId }) => {
+        this.enqueue(() => this.emitEnd(contextId));
+      }),
       bus.on("interrupt.tts", () => {
-        this.abortInflight();
+        this.dropSpeech();
       }),
     );
   }
 
   async close(): Promise<void> {
-    this.abortInflight();
+    this.dropSpeech();
     for (const dispose of this.disposers.splice(0)) dispose();
     this.bus = null;
   }
@@ -107,18 +102,19 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
     }
   }
 
-  private abortInflight(): void {
-    for (const controller of this.inflight) {
-      controller.abort();
-    }
-    this.inflight.clear();
+  private enqueue(speak: (signal: AbortSignal) => Promise<void> | void): void {
+    const { signal } = this.untilInterrupted;
+    this.synthQueue = this.synthQueue.then(() => (signal.aborted ? undefined : speak(signal)));
   }
 
-  private async synth(text: string, contextId: string): Promise<void> {
+  private dropSpeech(): void {
+    this.untilInterrupted.abort();
+    this.untilInterrupted = new AbortController();
+  }
+
+  private async synth(text: string, contextId: string, signal: AbortSignal): Promise<void> {
     if (!text.trim()) return;
 
-    const controller = new AbortController();
-    this.inflight.add(controller);
     let resampler: StreamingPcm16Resampler | null = null;
 
     const speechUrl = `${this.baseUrl}/audio/speech`;
@@ -145,7 +141,7 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal,
       });
 
       if (!response.ok) {
@@ -179,7 +175,7 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
       let carry: Uint8Array = EMPTY;
 
       while (true) {
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         const { done, value } = await reader.read();
         if (done) break;
         if (!value || value.byteLength === 0) continue;
@@ -199,7 +195,7 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
         carry = evenLen < buf.byteLength ? buf.subarray(evenLen) : EMPTY;
       }
 
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       if (stretch) {
         const tail = stretch.flush();
         if (tail.length > 0) {
@@ -207,13 +203,11 @@ export class OpenAICompatibleTTSPlugin implements VoicePlugin {
         }
       }
       this.emitUsage(contextId, text.length);
-      this.emitEnd(contextId);
     } catch (err) {
-      if (isAbortError(err) || controller.signal.aborted) return;
+      if (isAbortError(err) || signal.aborted) return;
       this.emitError(contextId, toError(err));
     } finally {
       resampler?.close();
-      this.inflight.delete(controller);
     }
   }
 

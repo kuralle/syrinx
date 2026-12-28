@@ -63,6 +63,7 @@ async function synthesize(config: Record<string, unknown> = {}, chunks = [pcmSil
   const fetchMock = stubFetch(() => audioResponse(chunks));
   const packets = await startTts(config);
   pushPacket(packets.bus, "tts.text", "turn-1", { text });
+  pushPacket(packets.bus, "tts.done", "turn-1", { text });
   await waitUntil(() => packets.ends.length >= 1 && packets.usage.length >= 1);
   const [url, init] = fetchMock.mock.calls[0]!;
   return {
@@ -137,6 +138,43 @@ describe("OpenAICompatibleTTSPlugin", () => {
       expect(pkt.audio.byteLength).toBeGreaterThan(0);
     }
     expect(ends).toEqual([expect.objectContaining({ kind: "tts.end", contextId: "turn-1" })]);
+  });
+
+  it("reports the end of a reply once, after its last sentence", async () => {
+    stubFetch(() => audioResponse([pcmSilence(48)]));
+    const { bus, audio, ends, usage } = await startTts();
+    pushPacket(bus, "tts.text", "turn-1", { text: "One." });
+    await waitUntil(() => usage.length === 1);
+    expect(ends).toEqual([]);
+    pushPacket(bus, "tts.text", "turn-1", { text: "Two." });
+    pushPacket(bus, "tts.done", "turn-1", { text: "One. Two." });
+    await waitUntil(() => ends.length === 1);
+    expect(usage).toHaveLength(2);
+    expect(audio.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("does not synthesize the waiting sentences of an interrupted reply", async () => {
+    const spoken: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const { input } = JSON.parse(String(init.body)) as { input: string };
+      spoken.push(input);
+      if (input !== "One.") return audioResponse([pcmSilence(48)]);
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+    });
+    const { bus, ends, errors } = await startTts();
+    pushPacket(bus, "tts.text", "turn-1", { text: "One." });
+    pushPacket(bus, "tts.text", "turn-1", { text: "Two." });
+    pushPacket(bus, "tts.done", "turn-1", { text: "One. Two." });
+    await waitUntil(() => spoken.length === 1);
+    pushPacket(bus, "interrupt.tts", "turn-1");
+    pushPacket(bus, "tts.text", "turn-2", { text: "Three." });
+    pushPacket(bus, "tts.done", "turn-2", { text: "Three." });
+    await waitUntil(() => ends.length === 1);
+    expect(spoken).toEqual(["One.", "Three."]);
+    expect(ends[0]).toMatchObject({ contextId: "turn-2" });
+    expect(errors).toEqual([]);
   });
 
   it.each([
