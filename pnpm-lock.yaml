@@ -646,6 +646,34 @@ importers:
         specifier: '>=8.21.0'
         version: 8.21.0
 
+  packages/guardrails:
+    dependencies:
+      '@kuralle-syrinx/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@kuralle-agents/core':
+        specifier: ^0.31.0
+        version: 0.31.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
+      '@kuralle-syrinx/aisdk':
+        specifier: workspace:*
+        version: link:../aisdk
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.19.19
+      ai:
+        specifier: ^7.0.0
+        version: 7.1.20(zod@4.6.7)
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.6
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@22.19.19)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1)
+      zod:
+        specifier: ^4.1.8
+        version: 4.6.7
+
   packages/kuralle:
     dependencies:
       '@kuralle-syrinx/core':

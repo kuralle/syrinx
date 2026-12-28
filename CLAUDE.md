@@ -13,6 +13,7 @@ A pnpm 11 monorepo on Node.js 22. TypeScript, ESM and vitest. The root has no np
 | `packages/ws`, `packages/stt-core`, `packages/tts-core`, `packages/realtime` | Shared connection and streaming engines |
 | `packages/{deepgram,cartesia,elevenlabs,google,gemini,grok,openai-tts}` | Provider plugins |
 | `packages/{aisdk,kuralle,mastra}` | Reasoner adapters |
+| `packages/guardrails` | Yes/no checks with a small decision model |
 | `packages/server-websocket` | Browser, Twilio, Telnyx, SmartPBX and WebRTC hosts |
 | `packages/cf-agents`, `packages/server-workers` | `withVoice(Agent)` and the reference Worker |
 | `packages/browser-client`, `apps/studio` | Browser SDK and the test UI |
@@ -60,7 +61,7 @@ pnpm --filter @kuralle-syrinx/silero-vad build:wasm
 - **Workers stay clean.** No Node-only module and no WebAssembly compiled at run time may reach the edge bundle. `verify:edge-bundle` checks this.
 - **One protocol, two hosts.** Carrier and browser logic lives in `*-protocol.ts` and is shared by Node.js and Workers.
 - **Unknown packets pass through.** Do not reject a packet kind that core does not know.
-- **Releases are lockstep.** All 28 packages share one version.
+- **Releases are lockstep.** All 29 packages share one version.
 
 ## Where to look
 

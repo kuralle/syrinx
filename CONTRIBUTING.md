@@ -178,7 +178,7 @@ The compiled `.wasm` files are committed, so you need this only after you change
 
 ## Release to npm
 
-Maintainers only. All 28 packages share one version and are published together. CI does not publish.
+Maintainers only. All 29 packages share one version and are published together. CI does not publish.
 
 ### Before you start
 
@@ -228,14 +228,14 @@ Maintainers only. All 28 packages share one version and are published together. 
 11. Commit the version change, then tag it.
 
     ```bash
-    git tag v7.0.0
+    git tag v8.0.0
     ```
 
 12. Push the branch and the tag, then create a GitHub release from the changelog entry.
 
 ### Verification checks
 
-1. Check the version of a package. Repeat for all 28.
+1. Check the version of a package. Repeat for all 29.
 
    ```bash
    npm view @kuralle-syrinx/core version

@@ -1,1 +1,1 @@
-export const GENERATOR_VERSION = "7.0.0";
+export const GENERATOR_VERSION = "8.0.0";

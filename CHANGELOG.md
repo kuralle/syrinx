@@ -2,6 +2,65 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## 8.0.0 — 2026-12-28
+
+This release is about calls that go wrong: a provider that fails, a goodbye that is cut off, a tool that is slow, a transfer that nobody answers.
+
+### Breaking
+
+- **`session.disconnect`:** the call now ends after the agent has finished speaking, not at once. Use `session.close()` to end it at once.
+- **`call.transfer`:** the agent also finishes speaking first. A transfer that the carrier refuses goes back to the agent, which tells the caller.
+- **Temporary provider errors:** the session restarts the failed speech-to-text or text-to-speech plugin. If that does not help, it says `errorGoodbyeText` and ends the call. Before, the call stayed silent until the idle timeout.
+- **`closed` event:** has a new required field, `failed`.
+- **Model errors:** three in a row, with no complete reply in between, end the call.
+- **ElevenLabs:** `auto_mode` is on, unless you set a `chunk_length_schedule`.
+- **`turn_latency` event:** has a new required field, `parts`.
+- **`TtsFailoverPool`:** switches when a provider sends no audio in 3 seconds after the whole reply was sent. Set `firstByteTimeoutMs: 0` to turn this off.
+- **Metrics:** `tts.final_text_flushed` is gone. `tts.final_tail_flushed` remains. `interrupt.latency_ms` is no longer sent with a false `0` when the client asks for the interruption.
+- **`cf-agents`:** `VoiceSessionWiring` no longer has `delayCueAfterMs` and `idleTimeout`. Set them in the options of `withVoice`, as before.
+
+### The agent does not hold back finished sentences
+
+- A finished sentence is spoken at once. Before, an abbreviation or a number at its end could hold it back until the reply was complete. On 36 replies from `gpt-4.1-mini`, the typical wait between the first word and the first text to speak fell from 204 to 115 ms.
+- ElevenLabs speaks each sentence when it gets it. Before, it held a short sentence until the reply was complete. In a live test, "Still looking for it." was heard after 0.3 seconds. Before, it was not heard in 4 seconds.
+- What the agent said before a tool call is spoken before the tool runs, also without a full stop.
+
+### Calls survive a provider that fails
+
+- A dropped connection counts as temporary. Before, it counted as permanent and ended the call.
+- Syrinx notices a provider that is up but useless: a voice that sends no sound, and a recogniser that returns no words.
+- A reply that starts while the voice is restarting is kept and then spoken.
+- When a sound stops the agent and no words follow, the agent asks the caller to repeat.
+- New options for the sentences: `repeatRequestText`, `errorGoodbyeText`, `transferFailedText`. New option `ttsFirstAudioMs`.
+- `ws`: a first connection that is refused no longer leaves a reconnect loop running.
+
+### Goodbyes and transfers are heard to the end
+
+- `sessionDisconnect` and `callTransfer` take an announcement, which the agent says before it goes.
+- On Twilio and Telnyx, the call ends when the carrier confirms that it played the last word.
+- Telnyx calls are hung up with a command. Before, only the audio stream closed.
+- `transferDesk` and `createTransferDesk` for Twilio: the person who answers hears the summary in private and presses 1 to take the call.
+- `rescue` for Twilio and Telnyx: the carrier speaks to the caller, or connects them to a person, when the agent cannot.
+- `attachCallControl` connects your own phone system.
+
+Transfer, hang-up and rescue are tested against a pretend carrier, not on a live phone line.
+
+### New package: `@kuralle-syrinx/guardrails`
+
+- Yes/no checks answered by a small decision model.
+- `guardReasoner` checks what the caller said while the model prepares its reply, and speaks your message instead when a guard says yes.
+- `guardTools` checks a tool call before it runs. If the check fails, the tool does not run.
+- `decisionConfirmation` decides whether the caller agreed to a Kuralle action. If the check fails, the agent asks again.
+- `openAiDecisions` connects them to the OpenAI Decisions API. You can also pass your own function.
+
+### Also new
+
+- `waitingLines` says something while a tool is slow. Your function chooses the words.
+- `turn_latency.parts` shows how long each step took and who owns it, down to the name of the tool.
+- `withVoice` accepts `waitingLines` and all sentences.
+- `ToneTts` and `ToneStt` in `@kuralle-syrinx/core/testing` replace speech providers with tones, so a test can run a whole call for free. A word damaged on the way is not heard, so a test sees lost audio as missing words.
+- `scripts/load-test.ts` finds out how many phone calls one server process carries. An Apple M1 Pro carried 25 calls at once with Silero VAD and the turn model on, using 54% of one core. At 50 calls every answer was still correct, but 18% of the reply audio was late.
+
 ## 7.0.0 — 2026-12-28
 
 ### Breaking — `pipecat-smart-turn` is now `turn-detector`, with a streaming WebAssembly model

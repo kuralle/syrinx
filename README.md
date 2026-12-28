@@ -86,7 +86,7 @@ Telnyx, DTMF sending and call transfer are unit-tested but not yet certified on 
 
 ## Packages
 
-All packages are at version `7.0.0`. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
+All packages are at version `8.0.0`. The scope is `@kuralle-syrinx`, except for `create-syrinx-agent`.
 
 | Area | Packages |
 |---|---|
@@ -95,6 +95,7 @@ All packages are at version `7.0.0`. The scope is `@kuralle-syrinx`, except for 
 | Realtime models | [`realtime`](./packages/realtime) |
 | Provider engines | [`stt-core`](./packages/stt-core) · [`tts-core`](./packages/tts-core) |
 | Agent frameworks | [`aisdk`](./packages/aisdk) · [`kuralle`](./packages/kuralle) · [`mastra`](./packages/mastra) |
+| Safety | [`guardrails`](./packages/guardrails) |
 | Turn taking | [`silero-vad`](./packages/silero-vad) · [`turn-detector`](./packages/turn-detector) · [`vap`](./packages/vap) |
 | Hosts and clients | [`server-websocket`](./packages/server-websocket) · [`cf-agents`](./packages/cf-agents) · [`browser-client`](./packages/browser-client) |
 | Reference Workers | [`server-workers`](./packages/server-workers) · [`server-workers-mastra`](./packages/server-workers-mastra) |
