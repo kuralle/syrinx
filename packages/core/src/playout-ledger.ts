@@ -14,38 +14,48 @@ export interface HeardPrefixVerdict {
   readonly precision: HeardPrefixPrecision;
 }
 
+interface SpokenReply {
+  text: string;
+  words: readonly TtsWordTimestamp[];
+  audioMs: number;
+  isSynthesized: boolean;
+  playedOutMs: number;
+}
+
 export class PlayoutLedger {
   readonly clock: TtsPlayoutClock;
-  private readonly emittedTextByContext = new Map<string, string>();
-  private readonly playedOutMsByContext = new Map<string, number>();
-  private readonly wordTimestampsByContext = new Map<string, TtsWordTimestamp[]>();
+  private readonly replies = new Map<string, SpokenReply>();
 
   constructor(scheduler?: Scheduler) {
     this.clock = new TtsPlayoutClock(scheduler);
   }
 
   noteEmittedText(contextId: string, spokenText: string): void {
-    this.track(this.emittedTextByContext, contextId, appendVoiceText(this.emittedText(contextId), spokenText));
+    const reply = this.reply(contextId);
+    reply.text = appendVoiceText(reply.text, spokenText);
   }
 
   emittedText(contextId: string): string {
-    return this.emittedTextByContext.get(contextId) ?? "";
+    return this.replies.get(contextId)?.text ?? "";
   }
 
   noteAudio(contextId: string, durationMs: number, nowMs: number): void {
     this.clock.noteAudio(contextId, durationMs, nowMs);
+    this.reply(contextId).audioMs += durationMs;
+  }
+
+  noteSynthesisEnd(contextId: string): void {
+    this.reply(contextId).isSynthesized = true;
   }
 
   noteWordTimestamps(contextId: string, words: readonly TtsWordTimestamp[]): void {
-    this.track(this.wordTimestampsByContext, contextId, [
-      ...(this.wordTimestampsByContext.get(contextId) ?? []),
-      ...words,
-    ]);
+    const reply = this.reply(contextId);
+    reply.words = [...reply.words, ...words];
   }
 
   noteProgress(contextId: string, complete: boolean, playedOutMs: number): void {
     this.clock.noteProgress(contextId, complete);
-    this.track(this.playedOutMsByContext, contextId, playedOutMs);
+    this.reply(contextId).playedOutMs = playedOutMs;
   }
 
   scheduleRelease(contextId: string, nowMs: number): void {
@@ -53,11 +63,13 @@ export class PlayoutLedger {
   }
 
   commitBargeIn(contextId: string): HeardPrefixVerdict {
-    const playedOutMs = this.playedOutMsByContext.get(contextId) ?? 0;
+    const { text, words, audioMs, isSynthesized, playedOutMs } = this.replies.get(contextId) ?? unspoken();
     const prefix = computeHeardAssistantPrefix({
-      emittedText: this.emittedText(contextId),
+      emittedText: text,
       playedOutMs,
-      wordTimestamps: this.wordTimestampsByContext.get(contextId) ?? [],
+      wordTimestamps: words,
+      audioMs,
+      isSynthesized,
     });
     return { ...prefix, playedOutMs };
   }
@@ -69,23 +81,27 @@ export class PlayoutLedger {
 
   clear(contextId: string): void {
     this.clock.release(contextId);
-    this.emittedTextByContext.delete(contextId);
-    this.playedOutMsByContext.delete(contextId);
-    this.wordTimestampsByContext.delete(contextId);
+    this.replies.delete(contextId);
   }
 
   clearAll(): void {
     this.clock.clear();
-    this.emittedTextByContext.clear();
-    this.playedOutMsByContext.clear();
-    this.wordTimestampsByContext.clear();
+    this.replies.clear();
   }
 
-  private track<T>(records: Map<string, T>, contextId: string, value: T): void {
-    if (!records.has(contextId) && records.size >= MAX_TRACKED_CONTEXTS) {
-      const finished = [...records.keys()].find((id) => !this.clock.isActive(id));
-      if (finished !== undefined) records.delete(finished);
+  private reply(contextId: string): SpokenReply {
+    const known = this.replies.get(contextId);
+    if (known) return known;
+    if (this.replies.size >= MAX_TRACKED_CONTEXTS) {
+      const finished = [...this.replies.keys()].find((id) => !this.clock.isActive(id));
+      if (finished !== undefined) this.replies.delete(finished);
     }
-    records.set(contextId, value);
+    const reply = unspoken();
+    this.replies.set(contextId, reply);
+    return reply;
   }
+}
+
+function unspoken(): SpokenReply {
+  return { text: "", words: [], audioMs: 0, isSynthesized: false, playedOutMs: 0 };
 }

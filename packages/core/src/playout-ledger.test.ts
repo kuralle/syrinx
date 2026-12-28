@@ -47,6 +47,36 @@ describe("PlayoutLedger", () => {
     expect(speaking(60_000).commitBargeIn("c1").heard).toBe(REPLY);
   });
 
+  it.each([
+    ["slow", 4_000, "Alpha beta"],
+    ["fast", 1_000, "Alpha beta gamma delta"],
+  ])("measures a %s voice by the length of its finished reply", (_voice, replyMs, heard) => {
+    const ledger = new PlayoutLedger();
+    ledger.noteEmittedText("c1", REPLY);
+    ledger.noteAudio("c1", replyMs / 2, 0);
+    ledger.noteAudio("c1", replyMs / 2, 0);
+    ledger.noteSynthesisEnd("c1");
+    ledger.noteProgress("c1", false, replyMs === 4_000 ? 1_600 : 850);
+    expect(ledger.commitBargeIn("c1")).toMatchObject({ heard, precision: "estimated" });
+  });
+
+  it("does not claim more of a slow reply than the audio made so far allows", () => {
+    const ledger = new PlayoutLedger();
+    ledger.noteEmittedText("c1", REPLY);
+    ledger.noteAudio("c1", 6_000, 0);
+    ledger.noteProgress("c1", false, 1_500);
+    expect(ledger.commitBargeIn("c1").heard).toBe("Alpha");
+  });
+
+  it("knows that a number takes longer to say than to write", () => {
+    const ledger = new PlayoutLedger();
+    ledger.noteEmittedText("c1", "Your code is 4 7 1 9 0 3 and it works today.");
+    ledger.noteAudio("c1", 5_000, 0);
+    ledger.noteSynthesisEnd("c1");
+    ledger.noteProgress("c1", false, 2_500);
+    expect(ledger.commitBargeIn("c1").heard).toBe("Your code is 4 7 1");
+  });
+
   it("is unavailable when nothing played or nothing was spoken", () => {
     const unavailable = { heard: "", precision: "unavailable" };
     expect(speaking(0).commitBargeIn("c1")).toMatchObject(unavailable);

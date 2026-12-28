@@ -2055,6 +2055,7 @@ export class VoiceAgentSession {
   private handleTtsEnd(pkt: TextToSpeechEndPacket): void {
     this.generatingContextIds.delete(pkt.contextId);
     this.flushPendingTurnLatency(pkt.contextId);
+    this.playout.noteSynthesisEnd(pkt.contextId);
     this.letPlayoutFinish(pkt.contextId);
     this.emitDebug("tts", "end", {});
     this.scheduleTurnLocalization(pkt.contextId);

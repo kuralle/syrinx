@@ -49,30 +49,12 @@ const BACKCHANNELS = new Set([
 ]);
 
 export function isBackchannel(text: string): boolean {
-  const norm = text
+  const words = text
     .toLowerCase()
-    .replace(/[^a-z\s'-]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s'-]/gu, "")
     .trim()
     .replace(/\s+/g, " ");
-  if (!norm) return false;
-  return BACKCHANNELS.has(norm);
-}
-
-export function isAcknowledgement(text: string, phrases: readonly string[]): boolean {
-  const norm = text
-    .toLowerCase()
-    .replace(/[^a-z\s'-]/g, "")
-    .trim()
-    .replace(/\s+/g, " ");
-  if (!norm) return false;
-  return phrases.some((p) => {
-    const pNorm = p
-      .toLowerCase()
-      .replace(/[^a-z\s'-]/g, "")
-      .trim()
-      .replace(/\s+/g, " ");
-    return pNorm === norm;
-  });
+  return BACKCHANNELS.has(words);
 }
 
 export interface TurnArbiterDeps {

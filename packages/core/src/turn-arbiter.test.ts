@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { PipelineBusImpl } from "./pipeline-bus.js";
-import { TurnArbiter, isAcknowledgement } from "./turn-arbiter.js";
+import { TurnArbiter } from "./turn-arbiter.js";
 import { PrimarySpeakerGate } from "./primary-speaker-gate.js";
 import { TtsPlayoutClock } from "./tts-playout-clock.js";
 import { VoiceAgentSession } from "./voice-agent-session.js";
@@ -211,20 +211,6 @@ describe("TurnArbiter pause-then-resolve barge-in (pauseThenResolveBargeIn)", ()
     await settle();
 
     expect(ducked()).toHaveLength(1);
-  });
-});
-
-describe("isAcknowledgement", () => {
-  it.each([
-    ["Okay", ["okay", "sure"], true],
-    ["  OK!  ", ["ok"], true],
-    ["uh-huh", ["uh-huh", "uh huh"], true],
-    ["uh huh", ["uh-huh", "uh huh"], true],
-    ["nope", ["okay", "sure"], false],
-    ["", ["ok"], false],
-    ["   ", ["ok"], false],
-  ])("matches %j against %j exactly after normalization: %s", (text, phrases, expected) => {
-    expect(isAcknowledgement(text, phrases)).toBe(expected);
   });
 });
 

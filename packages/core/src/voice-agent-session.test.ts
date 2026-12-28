@@ -2358,6 +2358,18 @@ describe("VoiceAgentSession supersede + thinking-phase barge-in", () => {
     expect(interruptTts.map((pkt) => pkt.contextId)).not.toContain("turn-1");
     expect(userInputs.map((pkt) => pkt.contextId)).not.toContain("turn-2");
   });
+
+  it.each(["Okay, 15.", "ok මගේ ඇණවුම කොහෙද", "Okay, ¿mañana?"])(
+    "answers a caller who says more than an acknowledgement over the agent: %s",
+    async (text) => {
+      const { session, userInputs } = await startWithTurnStillPlaying("here is the answer");
+
+      completeTurn(session, "turn-2", text);
+      await sleep(10);
+
+      expect(userInputs.map((pkt) => pkt.contextId)).toContain("turn-2");
+    },
+  );
 });
 
 describe("VoiceAgentSession observability seams", () => {
