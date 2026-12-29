@@ -98,8 +98,8 @@ On Workers, use `createWorkersSocket` from `@kuralle-syrinx/ws/workers` in place
 
 ## Documentation
 
-- [Providers](https://syrinx.asyncdot.com/providers/overview/)
-- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
+- [Providers](https://syrinx.kuralle.com/providers/overview/)
+- [Text-to-speech](https://syrinx.kuralle.com/providers/tts/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/tts-core)
 
 ## License

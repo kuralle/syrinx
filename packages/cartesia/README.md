@@ -43,8 +43,8 @@ For phone calls, set `output_encoding: 'pcm_mulaw'` and `sample_rate: 8000` to a
 
 ## Documentation
 
-- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
-- [Codecs, DTMF and transfer](https://syrinx.asyncdot.com/telephony/codecs-dtmf-transfer/)
+- [Text-to-speech](https://syrinx.kuralle.com/providers/tts/)
+- [Codecs, DTMF and transfer](https://syrinx.kuralle.com/telephony/codecs-dtmf-transfer/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/cartesia)
 
 ## License

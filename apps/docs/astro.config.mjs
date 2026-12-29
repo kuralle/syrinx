@@ -3,7 +3,7 @@ import starlight from '@astrojs/starlight';
 import starlightLlmsTxt from 'starlight-llms-txt';
 
 export default defineConfig({
-  site: 'https://syrinx.asyncdot.com',
+  site: 'https://syrinx.kuralle.com',
   integrations: [
     starlight({
       title: 'Syrinx',

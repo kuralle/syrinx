@@ -93,11 +93,11 @@ Run it with `ReasoningBridge` from `@kuralle-syrinx/aisdk`.
 
 ## Documentation
 
-- [How Syrinx works](https://syrinx.asyncdot.com/concepts/overview/)
-- [Architecture](https://syrinx.asyncdot.com/reference/architecture/)
-- [Packets](https://syrinx.asyncdot.com/reference/packets/)
-- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
-- [The talking–thinking model](https://syrinx.asyncdot.com/guides/talking-thinking/)
+- [How Syrinx works](https://syrinx.kuralle.com/concepts/overview/)
+- [Architecture](https://syrinx.kuralle.com/reference/architecture/)
+- [Packets](https://syrinx.kuralle.com/reference/packets/)
+- [Reasoners](https://syrinx.kuralle.com/reference/reasoner/)
+- [The talking–thinking model](https://syrinx.kuralle.com/guides/talking-thinking/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/core)
 
 ## License

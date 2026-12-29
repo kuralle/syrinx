@@ -8,7 +8,7 @@ An interruption no longer makes an agent pay twice, calls can be traced and limi
 
 ### Breaking
 
-- **A tool that has started finishes when the caller interrupts.** The next turn waits for its result and sees it. Before, the tool was cancelled and forgotten, so the model called it again. In a live test, a caller interrupted a 3-second refund and asked again. With 8.2.0, 20 of 20 callers were refunded twice. Now none are. Tools that only read can still stop at once: name them in `interruptibleTools`. This works for the AI SDK, Mastra and realtime models. See [When the caller interrupts a tool](https://syrinx.asyncdot.com/guides/building-a-voice-agent/#when-the-caller-interrupts-a-tool).
+- **A tool that has started finishes when the caller interrupts.** The next turn waits for its result and sees it. Before, the tool was cancelled and forgotten, so the model called it again. In a live test, a caller interrupted a 3-second refund and asked again. With 8.2.0, 20 of 20 callers were refunded twice. Now none are. Tools that only read can still stop at once: name them in `interruptibleTools`. This works for the AI SDK, Mastra and realtime models. See [When the caller interrupts a tool](https://syrinx.kuralle.com/guides/building-a-voice-agent/#when-the-caller-interrupts-a-tool).
 - **`kuralle` and `guardrails`:** need Kuralle 0.32 or later, which does the same for Kuralle tools.
 - **`recorder`:** `events.jsonl` hides the keys that the caller and the agent press. Set `recordKeypadDigits: true` to record them.
 - **`guardrails`:** `workersAiDecisions` calls `ai.run` with `returnRawResponse: true` and expects a `Response`. This matters only if you pass your own `ai` object.
@@ -18,9 +18,9 @@ An interruption no longer makes an agent pay twice, calls can be traced and limi
 
 ### Added
 
-- **Template `06-order-taking`:** a Kuralle agent that takes orders by phone and chat, with 50 products, rules in code, and 60 test callers. See the [tutorial](https://syrinx.asyncdot.com/getting-started/take-orders/).
-- **`core`:** `traceCall` sends each call to any OpenTelemetry tool: turns, the steps before the first sound, and tools. It sends no words of the call unless you ask for them. `withVoice` takes the same options as `tracing`. See [Trace each call](https://syrinx.asyncdot.com/reference/observability/#trace-each-call).
-- **`cf-agents`:** `callLimit` and the Durable Object `CallCounter` limit the number of calls at the same time. See [Limit the number of calls](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/#limit-the-number-of-calls).
+- **Template `06-order-taking`:** a Kuralle agent that takes orders by phone and chat, with 50 products, rules in code, and 60 test callers. See the [tutorial](https://syrinx.kuralle.com/getting-started/take-orders/).
+- **`core`:** `traceCall` sends each call to any OpenTelemetry tool: turns, the steps before the first sound, and tools. It sends no words of the call unless you ask for them. `withVoice` takes the same options as `tracing`. See [Trace each call](https://syrinx.kuralle.com/reference/observability/#trace-each-call).
+- **`cf-agents`:** `callLimit` and the Durable Object `CallCounter` limit the number of calls at the same time. See [Limit the number of calls](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/#limit-the-number-of-calls).
 - **`recorder`:** `redact` changes or drops packets before they are written.
 - **`core`:** `finishStartedTools` lets your own reasoner finish its tools.
 - **`server-websocket`:** `validateTwilioSignature` is also exported from `edge-twilio`, for Workers.
@@ -57,7 +57,7 @@ The agent no longer hears itself on loudspeakers, and a voice agent can run enti
 
 Calls keep working when a TV or other people can be heard in the caller's room.
 
-- **New package `voice-isolation`:** keeps the caller's voice and removes a TV, other people and noise before the session hears the audio. On 24 recordings over a simulated phone line, wrong, missing or added words fell from 31.6% to 10.1%. It is WebAssembly with the model inside and runs on Node.js and Workers. See [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/).
+- **New package `voice-isolation`:** keeps the caller's voice and removes a TV, other people and noise before the session hears the audio. On 24 recordings over a simulated phone line, wrong, missing or added words fell from 31.6% to 10.1%. It is WebAssembly with the model inside and runs on Node.js and Workers. See [Voice isolation](https://syrinx.kuralle.com/guides/voice-isolation/).
 - **`cf-agents`:** `withVoice` takes `inboundProcessors`, a function that returns the audio processors for one call.
 
 ## 8.0.1 — 2026-12-28
@@ -182,7 +182,7 @@ longer dependencies.
 ### Breaking — `kuralle` needs Kuralle 0.31 and keeps the saved conversation true
 
 One Kuralle agent can now answer chats and calls with one memory. See
-[the guide](https://syrinx.asyncdot.com/guides/kuralle/).
+[the guide](https://syrinx.kuralle.com/guides/kuralle/).
 
 - **Peer dependency:** `@kuralle-agents/core` 0.31.0 or later. Flows are gone from Kuralle, so use procedures.
 - **`KuralleRuntimeLike`:** removed. Use `Runtime` from `@kuralle-agents/core`. `fromKuralleRuntime` also takes a

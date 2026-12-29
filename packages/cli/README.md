@@ -59,8 +59,8 @@ With `--json`, the command prints one JSON object. On success it has `ok: true`.
 
 ## Documentation
 
-- [Testing an agent](https://syrinx.asyncdot.com/reference/testing/)
-- [Run it locally](https://syrinx.asyncdot.com/getting-started/run-it-locally/)
+- [Testing an agent](https://syrinx.kuralle.com/reference/testing/)
+- [Run it locally](https://syrinx.kuralle.com/getting-started/run-it-locally/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/cli)
 
 ## License

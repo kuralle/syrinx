@@ -81,11 +81,11 @@ The fields that you set decide the pipeline:
 | `durableHistory` | `true` | Keep the conversation in SQLite |
 | `recorder` | None | Returns an `EdgeRecorder` |
 | `onSession` | None | Runs for each call before it starts. Gets `(session, ctx, agent)`. Use it to greet the caller or to end the call |
-| `callLimit` | None | The most calls at the same time. See [Limit the number of calls](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/#limit-the-number-of-calls) |
-| `tracing` | None | Sends each call to an OpenTelemetry tool. See [Trace each call](https://syrinx.asyncdot.com/reference/observability/#trace-each-call) |
-| `inboundProcessors` | None | Processors for the caller's audio, created for each call. See [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/) |
+| `callLimit` | None | The most calls at the same time. See [Limit the number of calls](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/#limit-the-number-of-calls) |
+| `tracing` | None | Sends each call to an OpenTelemetry tool. See [Trace each call](https://syrinx.kuralle.com/reference/observability/#trace-each-call) |
+| `inboundProcessors` | None | Processors for the caller's audio, created for each call. See [Voice isolation](https://syrinx.kuralle.com/guides/voice-isolation/) |
 | `echoSuppression` | On for browsers, off for phone lines | Removes the agent's own voice when it comes back from the caller's speakers |
-| `backgroundAudio` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.asyncdot.com/guides/background-sound/) |
+| `backgroundAudio` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.kuralle.com/guides/background-sound/) |
 | `resumeWindowMs` | Set by the transport | Time to resume after a drop |
 | `onTurn` | None | Runs after each turn. Realtime only |
 | `onToolCallStart`, `onDelegateQuery`, `onDelegateResult` | None | Run around each delegated question |
@@ -108,7 +108,7 @@ export class ClinicDesk extends withVoice<Env, typeof TextDesk>(TextDesk, {
 }) {}
 ```
 
-[One Kuralle agent for text and voice](https://syrinx.asyncdot.com/guides/kuralle/) has the full code.
+[One Kuralle agent for text and voice](https://syrinx.kuralle.com/guides/kuralle/) has the full code.
 
 ## Send DTMF and transfer calls
 
@@ -135,9 +135,9 @@ Carrier sockets receive only carrier messages. The Agents SDK sends its own `cf_
 
 ## Documentation
 
-- [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/)
-- [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/)
-- [Recording a call](https://syrinx.asyncdot.com/reference/recording/)
+- [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/)
+- [Talk and think at the same time](https://syrinx.kuralle.com/guides/talking-thinking/)
+- [Recording a call](https://syrinx.kuralle.com/reference/recording/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/cf-agents)
 
 ## License

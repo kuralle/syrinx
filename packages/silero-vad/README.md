@@ -63,8 +63,8 @@ pnpm --filter @kuralle-syrinx/silero-vad build:wasm
 
 ## Documentation
 
-- [Providers](https://syrinx.asyncdot.com/providers/overview/)
-- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
+- [Providers](https://syrinx.kuralle.com/providers/overview/)
+- [Build a voice agent](https://syrinx.kuralle.com/guides/building-a-voice-agent/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/silero-vad)
 
 ## License

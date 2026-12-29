@@ -4,8 +4,8 @@ Mia takes orders for a small grocery shop: 50 products with kinds, sizes and wei
 
 The menu is in the prompt. The rules, the prices and the order are in code.
 
-- [Set it up step by step](https://syrinx.asyncdot.com/getting-started/take-orders/)
-- [Why it is built this way, with measurements](https://syrinx.asyncdot.com/blog/menu-in-the-prompt-rules-in-code/)
+- [Set it up step by step](https://syrinx.kuralle.com/getting-started/take-orders/)
+- [Why it is built this way, with measurements](https://syrinx.kuralle.com/blog/menu-in-the-prompt-rules-in-code/)
 
 ## Start your own
 

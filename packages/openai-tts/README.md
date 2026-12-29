@@ -49,7 +49,7 @@ If your server returns another sample rate, set `source_sample_rate_hz`. A wrong
 
 ## Documentation
 
-- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
+- [Text-to-speech](https://syrinx.kuralle.com/providers/tts/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/openai-tts)
 
 ## License

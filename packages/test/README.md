@@ -60,7 +60,7 @@ To test one plugin alone, use `pushPacket` and `collectPackets` from `@kuralle-s
 
 ## Documentation
 
-- [Testing an agent](https://syrinx.asyncdot.com/reference/testing/)
+- [Testing an agent](https://syrinx.kuralle.com/reference/testing/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/test)
 
 ## License

@@ -76,8 +76,8 @@ pnpm --filter @kuralle-syrinx/media-wasm build:opus
 
 ## Documentation
 
-- [Architecture](https://syrinx.asyncdot.com/reference/architecture/)
-- [Codecs, DTMF and transfer](https://syrinx.asyncdot.com/telephony/codecs-dtmf-transfer/)
+- [Architecture](https://syrinx.kuralle.com/reference/architecture/)
+- [Codecs, DTMF and transfer](https://syrinx.kuralle.com/telephony/codecs-dtmf-transfer/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/media-wasm)
 
 ## License

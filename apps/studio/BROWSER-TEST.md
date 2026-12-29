@@ -134,4 +134,4 @@ To test your own Worker, replace the `wss://` address in step 3 and the health a
 | `/health` works but no session starts | A provider key is missing | Set the secret with `wrangler secret put` |
 | A failed Playwright run | See the trace | Open the trace that Playwright names in its output |
 
-To roll back a broken Worker, follow [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/#troubleshooting-and-recovery).
+To roll back a broken Worker, follow [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/#troubleshooting-and-recovery).

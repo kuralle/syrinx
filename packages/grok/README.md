@@ -75,9 +75,9 @@ Both plugins use PCM16. They do not support μ-law or A-law passthrough. The def
 
 ## Documentation
 
-- [Realtime models](https://syrinx.asyncdot.com/providers/realtime/)
-- [Speech-to-text](https://syrinx.asyncdot.com/providers/stt/)
-- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
+- [Realtime models](https://syrinx.kuralle.com/providers/realtime/)
+- [Speech-to-text](https://syrinx.kuralle.com/providers/stt/)
+- [Text-to-speech](https://syrinx.kuralle.com/providers/tts/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/grok)
 
 ## License

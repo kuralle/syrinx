@@ -66,8 +66,8 @@ pnpm --filter @kuralle-syrinx/server-workers-mastra test:edge
 
 ## Documentation
 
-- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
-- [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/)
+- [Reasoners](https://syrinx.kuralle.com/reference/reasoner/)
+- [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/server-workers-mastra)
 
 ## License

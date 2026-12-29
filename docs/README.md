@@ -1,16 +1,16 @@
 # Syrinx documentation
 
-The full documentation is at [syrinx.asyncdot.com](https://syrinx.asyncdot.com/introduction/). Its source is in [`apps/docs/src/content/docs`](../apps/docs/src/content/docs).
+The full documentation is at [syrinx.kuralle.com](https://syrinx.kuralle.com/introduction/). Its source is in [`apps/docs/src/content/docs`](../apps/docs/src/content/docs).
 
 ## Start here
 
 | You want to | Read |
 |---|---|
-| Build your first agent | [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/) |
-| Understand the design | [How Syrinx works](https://syrinx.asyncdot.com/concepts/overview/) |
+| Build your first agent | [Quickstart](https://syrinx.kuralle.com/getting-started/quickstart/) |
+| Understand the design | [How Syrinx works](https://syrinx.kuralle.com/concepts/overview/) |
 | Follow a recipe | [Build a voice agent](./guides/building-a-voice-agent.md) |
 | Go to production | [Deploy on Cloudflare Workers](./guides/deploy-on-cloudflare.md) |
-| Look up a packet or option | [Packets](https://syrinx.asyncdot.com/reference/packets/) and [Providers](https://syrinx.asyncdot.com/providers/overview/) |
+| Look up a packet or option | [Packets](https://syrinx.kuralle.com/reference/packets/) and [Providers](https://syrinx.kuralle.com/providers/overview/) |
 
 ## Work on Syrinx
 

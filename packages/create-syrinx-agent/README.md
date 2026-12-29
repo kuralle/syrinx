@@ -70,12 +70,12 @@ The last two call live providers and cost money.
 
 ## One Kuralle agent for calls and chats
 
-With `--reasoner kuralle --runtime cloudflare`, the Worker answers text chats at `/agents/voice-agent/<person>` and calls at `/agents/voice-agent/<person>?voice`. The agent remembers both. See the [Kuralle guide](https://syrinx.asyncdot.com/guides/kuralle/).
+With `--reasoner kuralle --runtime cloudflare`, the Worker answers text chats at `/agents/voice-agent/<person>` and calls at `/agents/voice-agent/<person>?voice`. The agent remembers both. See the [Kuralle guide](https://syrinx.kuralle.com/guides/kuralle/).
 
 ## Documentation
 
-- [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/)
-- [Providers](https://syrinx.asyncdot.com/providers/overview/)
+- [Quickstart](https://syrinx.kuralle.com/getting-started/quickstart/)
+- [Providers](https://syrinx.kuralle.com/providers/overview/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/create-syrinx-agent)
 
 ## License

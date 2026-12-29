@@ -48,7 +48,7 @@ Add `bridge` and `tts` plugins to complete the agent. On Workers, use `new Googl
 
 ## Documentation
 
-- [Speech-to-text](https://syrinx.asyncdot.com/providers/stt/)
+- [Speech-to-text](https://syrinx.kuralle.com/providers/stt/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/google)
 
 ## License

@@ -53,8 +53,8 @@ A "yes" blocks the reply, and the caller hears `message`.
 
 ## Documentation
 
-- [Guardrails](https://syrinx.asyncdot.com/guides/guardrails/)
-- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
+- [Guardrails](https://syrinx.kuralle.com/guides/guardrails/)
+- [Reasoners](https://syrinx.kuralle.com/reference/reasoner/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/guardrails)
 
 ## License

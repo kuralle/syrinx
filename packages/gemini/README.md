@@ -42,8 +42,8 @@ The plugin makes one request for each piece of text. It starts more slowly than 
 
 ## Documentation
 
-- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
-- [Realtime models](https://syrinx.asyncdot.com/providers/realtime/)
+- [Text-to-speech](https://syrinx.kuralle.com/providers/tts/)
+- [Realtime models](https://syrinx.kuralle.com/providers/realtime/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/gemini)
 
 ## License

@@ -2,7 +2,7 @@
 
 Syrinx is an open-source TypeScript engine for real-time voice agents. It connects a caller to your LLM or agent framework over a browser, a phone line or WebRTC. It runs on Node.js and Cloudflare Workers.
 
-[Documentation](https://syrinx.asyncdot.com/introduction/) · [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/) · [Live demo](https://syrinx-studio.mithushancj.workers.dev) · [Changelog](./CHANGELOG.md)
+[Documentation](https://syrinx.kuralle.com/introduction/) · [Quickstart](https://syrinx.kuralle.com/getting-started/quickstart/) · [Live demo](https://syrinx-studio.mithushancj.workers.dev) · [Changelog](./CHANGELOG.md)
 
 ## Start a new project
 
@@ -104,9 +104,9 @@ All packages share one version number. Install the same version of each. The sco
 
 ## Learn more
 
-- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
-- [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/)
-- [Connect a phone number](https://syrinx.asyncdot.com/telephony/overview/)
+- [Build a voice agent](https://syrinx.kuralle.com/guides/building-a-voice-agent/)
+- [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/)
+- [Connect a phone number](https://syrinx.kuralle.com/telephony/overview/)
 - [Test providers](./PROVIDER-TESTING.md)
 - [Contribute](./CONTRIBUTING.md)
 

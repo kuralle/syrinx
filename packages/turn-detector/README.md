@@ -78,8 +78,8 @@ The model is [turn-1-mini](https://huggingface.co/p99lab/turn-1-mini) by p99lab,
 
 ## Documentation
 
-- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
-- [Providers](https://syrinx.asyncdot.com/providers/overview/)
+- [Build a voice agent](https://syrinx.kuralle.com/guides/building-a-voice-agent/)
+- [Providers](https://syrinx.kuralle.com/providers/overview/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/turn-detector)
 
 ## License

@@ -2,7 +2,7 @@
 
 ## Purpose and scope
 
-This guide has four procedures: set up the repository, change code, rebuild WebAssembly and release to npm. For using Syrinx in your own project, read the [documentation](https://syrinx.asyncdot.com/introduction/).
+This guide has four procedures: set up the repository, change code, rebuild WebAssembly and release to npm. For using Syrinx in your own project, read the [documentation](https://syrinx.kuralle.com/introduction/).
 
 Everyone who takes part follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
 
@@ -60,7 +60,7 @@ Everyone who takes part follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
 | `apps/studio` | Browser test UI |
 | `examples` | Runnable agents |
 
-Read the [architecture reference](https://syrinx.asyncdot.com/reference/architecture/) for the layers and rules.
+Read the [architecture reference](https://syrinx.kuralle.com/reference/architecture/) for the layers and rules.
 
 ## Change code
 

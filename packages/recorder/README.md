@@ -61,7 +61,7 @@ The agent channel follows playback. If the caller interrupted, the recording sto
 
 ## Documentation
 
-- [Recording a call](https://syrinx.asyncdot.com/reference/recording/)
+- [Recording a call](https://syrinx.kuralle.com/reference/recording/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/recorder)
 
 ## License

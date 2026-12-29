@@ -45,7 +45,7 @@ The model is [Nearfield](https://github.com/ground-state-foundry/nearfield) v2.3
 
 ## Documentation
 
-- [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/)
+- [Voice isolation](https://syrinx.kuralle.com/guides/voice-isolation/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/voice-isolation)
 
 ## License

@@ -60,7 +60,7 @@ To send touch-tones or transfer calls, set `restCredentials` for Twilio or `call
 | `maxSessionDurationMs` | 30 minutes | Longest call |
 | `resumeWindowMs` | `15000` | Time to resume after a drop. Browser only |
 | `heartbeatIntervalMs` | `30000` | Ping interval |
-| `backgroundAudio` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.asyncdot.com/guides/background-sound/) |
+| `backgroundAudio` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.kuralle.com/guides/background-sound/) |
 | `onTransportMetric` | None | Receives transport metrics |
 
 ## Other exports
@@ -80,9 +80,9 @@ On Workers, use `withVoice` from `@kuralle-syrinx/cf-agents`. It calls these for
 
 ## Documentation
 
-- [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/)
-- [Telephony](https://syrinx.asyncdot.com/telephony/overview/)
-- [WebRTC transport](https://syrinx.asyncdot.com/guides/webrtc-transport/)
+- [Quickstart](https://syrinx.kuralle.com/getting-started/quickstart/)
+- [Telephony](https://syrinx.kuralle.com/telephony/overview/)
+- [WebRTC transport](https://syrinx.kuralle.com/guides/webrtc-transport/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/server-websocket)
 
 ## License

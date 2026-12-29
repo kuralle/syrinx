@@ -87,8 +87,8 @@ Implement `RealtimeAdapter` and pass it to `RealtimeBridge`. It has methods to o
 
 ## Documentation
 
-- [Realtime models](https://syrinx.asyncdot.com/providers/realtime/)
-- [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/)
+- [Realtime models](https://syrinx.kuralle.com/providers/realtime/)
+- [Talk and think at the same time](https://syrinx.kuralle.com/guides/talking-thinking/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/realtime)
 
 ## License

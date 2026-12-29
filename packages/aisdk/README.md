@@ -95,8 +95,8 @@ If you use tools, set `stopWhen` in `fromStreamText` so that the model can speak
 
 ## Documentation
 
-- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
-- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
+- [Reasoners](https://syrinx.kuralle.com/reference/reasoner/)
+- [Build a voice agent](https://syrinx.kuralle.com/guides/building-a-voice-agent/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/aisdk)
 
 ## License

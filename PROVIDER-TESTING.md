@@ -139,7 +139,7 @@ The run uses a virtual clock and scripted providers. `simulatedV2vMs` is not rea
 
 ### Stage 7: test a deployed Worker
 
-1. Deploy by following [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/).
+1. Deploy by following [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/).
 2. Send a recorded question to the hosted demo Worker.
 
    ```bash
@@ -150,7 +150,7 @@ The run uses a virtual clock and scripted providers. `simulatedV2vMs` is not rea
 
 ### Stage 8: make a real phone call
 
-1. Connect a number by following the [Twilio](https://syrinx.asyncdot.com/telephony/twilio/) or [Telnyx](https://syrinx.asyncdot.com/telephony/telnyx/) guide.
+1. Connect a number by following the [Twilio](https://syrinx.kuralle.com/telephony/twilio/) or [Telnyx](https://syrinx.kuralle.com/telephony/telnyx/) guide.
 2. Call it. Ask a question, interrupt the reply, then hang up.
 3. Listen to the recording and read the metrics.
 
@@ -177,7 +177,7 @@ The run uses a virtual clock and scripted providers. `simulatedV2vMs` is not rea
 | A transcript but no reply | The model call failed | Subscribe to the session's `error` event |
 | A reply but no audio | Wrong voice ID or audio format | Check the voice and `sample_rate` |
 | The turn never ends | Too little silence after the speech | Add at least one second of silence to the recording |
-| Noise instead of speech | The encoding does not match the audio | Check [audio passthrough](https://syrinx.asyncdot.com/telephony/codecs-dtmf-transfer/#audio-passthrough) |
+| Noise instead of speech | The encoding does not match the audio | Check [audio passthrough](https://syrinx.kuralle.com/telephony/codecs-dtmf-transfer/#audio-passthrough) |
 | `verify:edge-bundle` fails | A Node.js module reached the Worker | Find the import that the message names |
 
 ## Provider contracts
@@ -196,5 +196,5 @@ Each plugin depends on this behaviour. Check it first when a provider releases a
 
 ## Related pages
 
-- [Provider options](https://syrinx.asyncdot.com/providers/overview/)
-- [Testing an agent](https://syrinx.asyncdot.com/reference/testing/)
+- [Provider options](https://syrinx.kuralle.com/providers/overview/)
+- [Testing an agent](https://syrinx.kuralle.com/reference/testing/)

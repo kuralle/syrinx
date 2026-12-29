@@ -45,4 +45,4 @@ Every pipeline runs inside a `VoiceAgentSession` from `@kuralle-syrinx/core`.
 - **Do:** [build a voice agent](/guides/building-a-voice-agent/) or [deploy on Cloudflare](/guides/deploy-on-cloudflare/).
 - **Look up:** see [Providers](/providers/overview/) and the [packet reference](/reference/packets/).
 
-Coding agents can start from [`llms.txt`](https://syrinx.asyncdot.com/llms.txt), an index of every page and package.
+Coding agents can start from [`llms.txt`](https://syrinx.kuralle.com/llms.txt), an index of every page and package.

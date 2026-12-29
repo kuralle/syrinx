@@ -63,7 +63,7 @@ export const createReasoner = (sessionId: string) =>
 
 ## Keep one conversation across text and voice
 
-Kuralle stores the conversation under `sessionId`. Use the same ID for text chat and calls, and the agent remembers both. The [text and voice guide](https://syrinx.asyncdot.com/guides/kuralle/) has a full Cloudflare example.
+Kuralle stores the conversation under `sessionId`. Use the same ID for text chat and calls, and the agent remembers both. The [text and voice guide](https://syrinx.kuralle.com/guides/kuralle/) has a full Cloudflare example.
 
 The adapter corrects what Kuralle stored, before each turn and when the call ends:
 
@@ -86,9 +86,9 @@ This covers the turn right after the cut. If the agent then says something else 
 
 ## Documentation
 
-- [One Kuralle agent for text and voice](https://syrinx.asyncdot.com/guides/kuralle/)
-- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/)
-- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
+- [One Kuralle agent for text and voice](https://syrinx.kuralle.com/guides/kuralle/)
+- [Reasoners](https://syrinx.kuralle.com/reference/reasoner/)
+- [Build a voice agent](https://syrinx.kuralle.com/guides/building-a-voice-agent/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/kuralle)
 
 ## License

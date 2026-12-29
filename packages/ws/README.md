@@ -63,8 +63,8 @@ export const connection = new WebSocketConnection({
 
 ## Documentation
 
-- [Providers](https://syrinx.asyncdot.com/providers/overview/)
-- [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/)
+- [Providers](https://syrinx.kuralle.com/providers/overview/)
+- [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/ws)
 
 ## License

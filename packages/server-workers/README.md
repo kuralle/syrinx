@@ -12,7 +12,7 @@ You need a Cloudflare account, `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`, an R2 bucke
 pnpm --filter @kuralle-syrinx/server-workers exec wrangler deploy
 ```
 
-Follow [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/) for the full procedure, including secrets, checks and rollback.
+Follow [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/) for the full procedure, including secrets, checks and rollback.
 
 ## Routes
 
@@ -62,8 +62,8 @@ Sessions are created with the `enam` location hint, which asks for eastern North
 
 ## Documentation
 
-- [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/)
-- [Twilio](https://syrinx.asyncdot.com/telephony/twilio/)
+- [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/)
+- [Twilio](https://syrinx.kuralle.com/telephony/twilio/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/server-workers)
 
 ## License

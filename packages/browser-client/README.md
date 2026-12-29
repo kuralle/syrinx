@@ -62,7 +62,7 @@ The page needs HTTPS, or `localhost`, to use the microphone.
 | `transport` | WebSocket | A `WebRtcClientTransport` for WebRTC |
 | `reconnect` | On | Retry settings, or `false` |
 | `jitterBuffer` | On | `{ targetBufferMs }` |
-| `background` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.asyncdot.com/guides/background-sound/) |
+| `background` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.kuralle.com/guides/background-sound/) |
 | `bargeIn` | On | Local interruption settings, or `false` |
 
 ## Subpaths
@@ -81,9 +81,9 @@ Ignore message types that you do not recognise. Later versions can add more.
 
 ## Documentation
 
-- [Browser client](https://syrinx.asyncdot.com/reference/browser-client/)
-- [WebRTC transport](https://syrinx.asyncdot.com/guides/webrtc-transport/)
-- [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/)
+- [Browser client](https://syrinx.kuralle.com/reference/browser-client/)
+- [WebRTC transport](https://syrinx.kuralle.com/guides/webrtc-transport/)
+- [Quickstart](https://syrinx.kuralle.com/getting-started/quickstart/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/browser-client)
 
 ## License

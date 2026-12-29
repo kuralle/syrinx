@@ -64,8 +64,8 @@ With `manual`, register a VAD plugin so that Syrinx knows when to commit. With `
 
 ## Documentation
 
-- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
-- [Speech-to-text](https://syrinx.asyncdot.com/providers/stt/)
+- [Text-to-speech](https://syrinx.kuralle.com/providers/tts/)
+- [Speech-to-text](https://syrinx.kuralle.com/providers/stt/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/elevenlabs)
 
 ## License

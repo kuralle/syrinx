@@ -24,4 +24,4 @@ pnpm --filter @kuralle-syrinx-example/04-kuralle-text-and-voice dev
 
 Calls use your OpenAI and Deepgram accounts. The endpoint accepts any connection, so add authentication before you deploy it.
 
-The [guide](https://syrinx.asyncdot.com/guides/kuralle/) explains the code.
+The [guide](https://syrinx.kuralle.com/guides/kuralle/) explains the code.

@@ -23,58 +23,58 @@ Facts to get right when you write code with Syrinx:
 
 ## Tutorials
 
-- [Introduction](https://syrinx.asyncdot.com/introduction/): What Syrinx does and which pipeline to choose
-- [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/): Build and talk to an agent from npm packages
-- [Run it locally](https://syrinx.asyncdot.com/getting-started/run-it-locally/): Run the example agent from the repository
-- [Take orders by phone and chat](https://syrinx.asyncdot.com/getting-started/take-orders/): Set up the order-taking template with your own menu, rules, webhook and phone number
+- [Introduction](https://syrinx.kuralle.com/introduction/): What Syrinx does and which pipeline to choose
+- [Quickstart](https://syrinx.kuralle.com/getting-started/quickstart/): Build and talk to an agent from npm packages
+- [Run it locally](https://syrinx.kuralle.com/getting-started/run-it-locally/): Run the example agent from the repository
+- [Take orders by phone and chat](https://syrinx.kuralle.com/getting-started/take-orders/): Set up the order-taking template with your own menu, rules, webhook and phone number
 
 ## Concepts
 
-- [How Syrinx works](https://syrinx.asyncdot.com/concepts/overview/): Pipelines, turns, interruptions, heard text and passthrough
+- [How Syrinx works](https://syrinx.kuralle.com/concepts/overview/): Pipelines, turns, interruptions, heard text and passthrough
 
 ## How-to guides
 
-- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/): Recipes for cascade, realtime and half-cascade pipelines, tools and turn detection
-- [One Kuralle agent for text and voice](https://syrinx.asyncdot.com/guides/kuralle/): One memory for chats and calls, confirmations and approvals
-- [Talk and think at the same time](https://syrinx.asyncdot.com/guides/talking-thinking/): A fast talker with a slower thinker, in realtime and cascade pipelines
-- [Background observer](https://syrinx.asyncdot.com/guides/background-observer/): Watch a conversation and step in
-- [Background sound](https://syrinx.asyncdot.com/guides/background-sound/): Room sound for the whole call, and typing while the agent thinks
-- [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/): Keep the caller's voice and remove a TV, other people and noise
-- [Failover and resilience](https://syrinx.asyncdot.com/guides/failover-and-resilience/): What happens when a provider fails, failover pools and the circuit breaker
-- [Guardrails](https://syrinx.asyncdot.com/guides/guardrails/): Yes/no checks on replies and tool calls with a small decision model
-- [WebRTC transport](https://syrinx.asyncdot.com/guides/webrtc-transport/): Carry a session over a peer connection
-- [Deploy on Cloudflare Workers](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/): Deploy, place in US-East, verify and roll back
+- [Build a voice agent](https://syrinx.kuralle.com/guides/building-a-voice-agent/): Recipes for cascade, realtime and half-cascade pipelines, tools and turn detection
+- [One Kuralle agent for text and voice](https://syrinx.kuralle.com/guides/kuralle/): One memory for chats and calls, confirmations and approvals
+- [Talk and think at the same time](https://syrinx.kuralle.com/guides/talking-thinking/): A fast talker with a slower thinker, in realtime and cascade pipelines
+- [Background observer](https://syrinx.kuralle.com/guides/background-observer/): Watch a conversation and step in
+- [Background sound](https://syrinx.kuralle.com/guides/background-sound/): Room sound for the whole call, and typing while the agent thinks
+- [Voice isolation](https://syrinx.kuralle.com/guides/voice-isolation/): Keep the caller's voice and remove a TV, other people and noise
+- [Failover and resilience](https://syrinx.kuralle.com/guides/failover-and-resilience/): What happens when a provider fails, failover pools and the circuit breaker
+- [Guardrails](https://syrinx.kuralle.com/guides/guardrails/): Yes/no checks on replies and tool calls with a small decision model
+- [WebRTC transport](https://syrinx.kuralle.com/guides/webrtc-transport/): Carry a session over a peer connection
+- [Deploy on Cloudflare Workers](https://syrinx.kuralle.com/guides/deploy-on-cloudflare/): Deploy, place in US-East, verify and roll back
 
 ## Providers
 
-- [Providers](https://syrinx.asyncdot.com/providers/overview/): Every plugin, its package, class and runtime support
-- [Speech-to-text](https://syrinx.asyncdot.com/providers/stt/): Deepgram, ElevenLabs, Google and Grok options
-- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/): Cartesia, ElevenLabs, Deepgram, Grok, Gemini and OpenAI options
-- [Realtime models](https://syrinx.asyncdot.com/providers/realtime/): OpenAI Realtime, Gemini Live and Grok Voice
+- [Providers](https://syrinx.kuralle.com/providers/overview/): Every plugin, its package, class and runtime support
+- [Speech-to-text](https://syrinx.kuralle.com/providers/stt/): Deepgram, ElevenLabs, Google and Grok options
+- [Text-to-speech](https://syrinx.kuralle.com/providers/tts/): Cartesia, ElevenLabs, Deepgram, Grok, Gemini and OpenAI options
+- [Realtime models](https://syrinx.kuralle.com/providers/realtime/): OpenAI Realtime, Gemini Live and Grok Voice
 
 ## Telephony
 
-- [Telephony](https://syrinx.asyncdot.com/telephony/overview/): Compare carriers and see what is tested
-- [Twilio](https://syrinx.asyncdot.com/telephony/twilio/): Media Streams setup and webhook signatures
-- [Telnyx](https://syrinx.asyncdot.com/telephony/telnyx/): Media Streaming setup and codecs
-- [Codecs, DTMF and transfer](https://syrinx.asyncdot.com/telephony/codecs-dtmf-transfer/): Passthrough rules, touch-tones, transfers with a private briefing, hang-up and rescue
+- [Telephony](https://syrinx.kuralle.com/telephony/overview/): Compare carriers and see what is tested
+- [Twilio](https://syrinx.kuralle.com/telephony/twilio/): Media Streams setup and webhook signatures
+- [Telnyx](https://syrinx.kuralle.com/telephony/telnyx/): Media Streaming setup and codecs
+- [Codecs, DTMF and transfer](https://syrinx.kuralle.com/telephony/codecs-dtmf-transfer/): Passthrough rules, touch-tones, transfers with a private briefing, hang-up and rescue
 
 ## Reference
 
-- [Architecture](https://syrinx.asyncdot.com/reference/architecture/): Layers, packages, bus routes and rules
-- [Reasoners](https://syrinx.asyncdot.com/reference/reasoner/): The `Reasoner` interface and bridge options
-- [Packets](https://syrinx.asyncdot.com/reference/packets/): Every packet kind and its fields
-- [Reconfigure STT](https://syrinx.asyncdot.com/reference/stt-reconfigure/): Change recognition settings during a call
-- [Observability](https://syrinx.asyncdot.com/reference/observability/): Events, metrics and latency fields
-- [Recording a call](https://syrinx.asyncdot.com/reference/recording/): Record to disk or R2
-- [Testing an agent](https://syrinx.asyncdot.com/reference/testing/): Packet tests, media evaluation, load tests and the CLI
-- [Browser client](https://syrinx.asyncdot.com/reference/browser-client/): Microphone, playback, messages and session views
-- [Usage and pricing](https://syrinx.asyncdot.com/reference/usage-and-pricing/): Usage counts, cost estimates and spend limits
+- [Architecture](https://syrinx.kuralle.com/reference/architecture/): Layers, packages, bus routes and rules
+- [Reasoners](https://syrinx.kuralle.com/reference/reasoner/): The `Reasoner` interface and bridge options
+- [Packets](https://syrinx.kuralle.com/reference/packets/): Every packet kind and its fields
+- [Reconfigure STT](https://syrinx.kuralle.com/reference/stt-reconfigure/): Change recognition settings during a call
+- [Observability](https://syrinx.kuralle.com/reference/observability/): Events, metrics and latency fields
+- [Recording a call](https://syrinx.kuralle.com/reference/recording/): Record to disk or R2
+- [Testing an agent](https://syrinx.kuralle.com/reference/testing/): Packet tests, media evaluation, load tests and the CLI
+- [Browser client](https://syrinx.kuralle.com/reference/browser-client/): Microphone, playback, messages and session views
+- [Usage and pricing](https://syrinx.kuralle.com/reference/usage-and-pricing/): Usage counts, cost estimates and spend limits
 
 ## Engineering blog
 
-- [Keep the menu in the prompt and the rules in code](https://syrinx.asyncdot.com/blog/menu-in-the-prompt-rules-in-code/): An order-taking agent measured against a prompt-only version, with the design, mistakes and timing
-- [Sub-second cascaded voice on Cloudflare Workers](https://syrinx.asyncdot.com/blog/sub-second-cascaded-voice-on-cloudflare-workers/): Measured latency breakdown, the reasoning effort trap, Talker and Thinker code, and an SOP to get under 1 second
+- [Keep the menu in the prompt and the rules in code](https://syrinx.kuralle.com/blog/menu-in-the-prompt-rules-in-code/): An order-taking agent measured against a prompt-only version, with the design, mistakes and timing
+- [Sub-second cascaded voice on Cloudflare Workers](https://syrinx.kuralle.com/blog/sub-second-cascaded-voice-on-cloudflare-workers/): Measured latency breakdown, the reasoning effort trap, Talker and Thinker code, and an SOP to get under 1 second
 
 ## Repository
 
@@ -85,5 +85,5 @@ Facts to get right when you write code with Syrinx:
 
 ## Optional
 
-- [Full documentation in one file](https://syrinx.asyncdot.com/llms-full.txt): Every page as plain text
-- [Shorter version](https://syrinx.asyncdot.com/llms-small.txt): The same pages, compressed
+- [Full documentation in one file](https://syrinx.kuralle.com/llms-full.txt): Every page as plain text
+- [Shorter version](https://syrinx.kuralle.com/llms-small.txt): The same pages, compressed

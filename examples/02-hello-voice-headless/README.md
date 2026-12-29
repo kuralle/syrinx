@@ -72,5 +72,5 @@ The tests use scripted providers and need no keys. Set `RUN_LIVE=1` to add one l
 
 ## Next steps
 
-- [Build a voice agent](https://syrinx.asyncdot.com/guides/building-a-voice-agent/)
+- [Build a voice agent](https://syrinx.kuralle.com/guides/building-a-voice-agent/)
 - [Test providers](../../PROVIDER-TESTING.md)

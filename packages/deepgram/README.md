@@ -74,9 +74,9 @@ tts: (env) => workersAi(env.AI).aura({ sample_rate: 24000 }),
 
 ## Documentation
 
-- [Speech-to-text](https://syrinx.asyncdot.com/providers/stt/)
-- [Text-to-speech](https://syrinx.asyncdot.com/providers/tts/)
-- [Reconfigure STT](https://syrinx.asyncdot.com/reference/stt-reconfigure/)
+- [Speech-to-text](https://syrinx.kuralle.com/providers/stt/)
+- [Text-to-speech](https://syrinx.kuralle.com/providers/tts/)
+- [Reconfigure STT](https://syrinx.kuralle.com/reference/stt-reconfigure/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/deepgram)
 
 ## License

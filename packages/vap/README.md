@@ -56,8 +56,8 @@ The policy reads audio, so it turns off μ-law and A-law passthrough.
 
 ## Documentation
 
-- [How Syrinx works](https://syrinx.asyncdot.com/concepts/overview/)
-- [Providers](https://syrinx.asyncdot.com/providers/overview/)
+- [How Syrinx works](https://syrinx.kuralle.com/concepts/overview/)
+- [Providers](https://syrinx.kuralle.com/providers/overview/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/vap)
 
 ## License

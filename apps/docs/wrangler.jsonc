@@ -1,0 +1,10 @@
+{
+  "$schema": "https://developers.cloudflare.com/schemas/wrangler/config.json",
+  "name": "syrinx-docs",
+  "compatibility_date": "2026-12-29",
+  "routes": [{ "pattern": "syrinx.kuralle.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  }
+}

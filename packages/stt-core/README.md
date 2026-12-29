@@ -88,8 +88,8 @@ Subscribe to `stt.audio`, not `user.audio_received`. The engine already does thi
 
 ## Documentation
 
-- [Providers](https://syrinx.asyncdot.com/providers/overview/)
-- [Packets](https://syrinx.asyncdot.com/reference/packets/)
+- [Providers](https://syrinx.kuralle.com/providers/overview/)
+- [Packets](https://syrinx.kuralle.com/reference/packets/)
 - [Source code](https://github.com/kuralle/syrinx/tree/main/packages/stt-core)
 
 ## License
