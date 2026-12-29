@@ -62,7 +62,7 @@ export function orderTaker({ model, book }: { model: LanguageModel; book: OrderB
               product: z.string().describe("The product's id from the menu"),
               options: z.array(z.string()).catch([]).describe("Every option the caller has said for this product, copied from the menu. Nothing they did not say"),
               quantity: z.number().describe("How many or how much there should be in the end. 0 removes it"),
-              unit: z.enum(UNITS).nullish(),
+              unit: z.enum(UNITS).nullish().catch(null),
               otherSizes: z.enum(["keep", "remove"]).describe("What happens to other kinds and sizes of this product that are in the order"),
             }),
           ).default([]),

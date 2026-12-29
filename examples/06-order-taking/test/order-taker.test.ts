@@ -87,6 +87,20 @@ describe("taking an order", () => {
     expect(lines()).toEqual([FETA]);
   });
 
+  it.each(["null", "5 kilo bag"])("takes a boxed product when the model calls its unit %j", async (unit) => {
+    const change = { product: "basmati-rice", options: ["5 kilo bag"], quantity: 1, unit, otherSizes: "keep" };
+    const { say, lines } = shop({ lines: [], steps: [{ tool: "change_order", input: { changes: [change] } }] });
+    expect(await say("A five kilo bag of basmati rice")).toBe("Okay. Basmati rice, 5 kilo bag. Anything else?");
+    expect(lines()).toEqual([{ product: "basmati-rice", choice: "5 kilo bag", quantity: 1 }]);
+  });
+
+  it("asks for the weight when the model names no known unit", async () => {
+    const change = { product: "chicken-breast", options: [], quantity: 2, unit: "packs", otherSizes: "keep" };
+    const { say, lines } = shop({ lines: [], steps: [{ tool: "change_order", input: { changes: [change] } }] });
+    expect(await say("Two packs of chicken breast")).toContain("How many kilos would you like?");
+    expect(lines()).toEqual([]);
+  });
+
   it("does not ask for more when the caller finishes in the same breath", async () => {
     const { say } = shop({ lines: [COFFEE], steps: [[{ tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 1, otherSizes: "keep" }] } }, checkOut]] });
     expect(await say("And some feta. That's all, I'm Ann.")).toBe(`Okay. Feta cheese, 200 grams. ${READ_BACK}`);

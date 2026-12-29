@@ -111,7 +111,9 @@ Not yet for the 1.2 seconds we were asked for. We made nine full calls with a co
 | Browser | 34 | 1.96 s | 2.90 s |
 | Simulated phone line | 17 | 2.07 s | 2.54 s |
 
-We made these calls before the last changes. After them, we made 11 more calls with 33 turns. The median was 1.89 s. One turn took 8.7 s, because the model needed 6.8 s to start. That happens now and then on Workers AI. Nine of these calls were in the browser: eight orders were placed exactly right, and one was still open when the test ended. We could not repeat that one in six more tries.
+We made these calls before the last changes. After them, we made 11 more calls with 33 turns. The median was 1.89 s. One turn took 8.7 s, because the model needed 6.8 s to start. That happens now and then on Workers AI. Nine of these calls were in the browser: eight orders were placed exactly right, and one was still open when the test ended.
+
+Then we put the shop on Cloudflare and made 30 more calls. Five orders were not placed, all for the same reason. The model sometimes filled in a unit that is not on our list, like `"5 kilo bag"` for a bag of rice, and the tool refused the whole order. The second try took two to three seconds, and our test caller talked on in the silence. Now an unknown unit counts as no unit: the rules ignore it for a bag, and ask for the weight of loose goods. In the next 10 calls all orders were placed, with a median of 1.47 s and 2.27 s at most.
 
 The agent ran on a laptop with `wrangler dev` and called the models over the internet. We have not measured it deployed.
 
