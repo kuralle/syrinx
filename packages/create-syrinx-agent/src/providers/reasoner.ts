@@ -5,7 +5,7 @@ import type { ReasonerProviderEmission } from "./types.js";
 const OPENAI_SDK_VERSION = "^4.0.0";
 const AI_SDK_VERSION = "^7.0.0";
 const MASTRA_CORE_VERSION = "^1.47.0";
-const KURALLE_VERSION = "^0.31.1";
+const KURALLE_VERSION = "^0.32.0";
 const ZOD_VERSION = "^4.1.8";
 
 export const SYSTEM_PROMPT_CONST = "SYSTEM_PROMPT";

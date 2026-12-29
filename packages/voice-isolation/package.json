@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/voice-isolation",
-  "version": "8.2.0",
+  "version": "9.0.0",
   "private": false,
   "description": "Voice isolation for Syrinx: keeps the caller's voice and removes a TV or other people, in WebAssembly for Node.js and Workers",
   "keywords": [

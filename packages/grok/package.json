@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/grok",
-  "version": "8.2.0",
+  "version": "9.0.0",
   "private": false,
   "description": "xAI Grok adapters for Syrinx \u2014 STT, TTS, and realtime",
   "keywords": [

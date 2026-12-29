@@ -2,9 +2,32 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
-## Unreleased
+## 9.0.0 — 2026-12-29
+
+An interruption no longer makes an agent pay twice, calls can be traced and limited, and there is a template for taking orders.
+
+### Breaking
+
+- **A tool that has started finishes when the caller interrupts.** The next turn waits for its result and sees it. Before, the tool was cancelled and forgotten, so the model called it again. In a live test, a caller interrupted a 3-second refund and asked again. With 8.2.0, 20 of 20 callers were refunded twice. Now none are. Tools that only read can still stop at once: name them in `interruptibleTools`. This works for the AI SDK, Mastra and realtime models. See [When the caller interrupts a tool](https://syrinx.asyncdot.com/guides/building-a-voice-agent/#when-the-caller-interrupts-a-tool).
+- **`kuralle` and `guardrails`:** need Kuralle 0.32 or later, which does the same for Kuralle tools.
+- **`recorder`:** `events.jsonl` hides the keys that the caller and the agent press. Set `recordKeypadDigits: true` to record them.
+- **Keypad digits are gone from metrics:** `<carrier>.dtmf.before_start` and `dtmf.unparsed` have the value `1`, and `carrier.dtmf_send.built` holds `digitCount`.
+- **`core`:** `MetricsExporter` has no `startSpan`. Syrinx never called it. Use `traceCall`.
+- **Reference Worker:** the Twilio address is `/twilio/<id>`. Twilio removes the query, so with `/twilio?sessionId=<id>` the session ID was lost.
+
+### Added
 
 - **Template `06-order-taking`:** a Kuralle agent that takes orders by phone and chat, with 50 products, rules in code, and 60 test callers. See the [tutorial](https://syrinx.asyncdot.com/getting-started/take-orders/).
+- **`core`:** `traceCall` sends each call to any OpenTelemetry tool: turns, the steps before the first sound, and tools. It sends no words of the call unless you ask for them. `withVoice` takes the same options as `tracing`. See [Trace each call](https://syrinx.asyncdot.com/reference/observability/#trace-each-call).
+- **`cf-agents`:** `callLimit` and the Durable Object `CallCounter` limit the number of calls at the same time. See [Limit the number of calls](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/#limit-the-number-of-calls).
+- **`recorder`:** `redact` changes or drops packets before they are written.
+- **`core`:** `finishStartedTools` lets your own reasoner finish its tools.
+- **`server-websocket`:** `validateTwilioSignature` is also exported from `edge-twilio`, for Workers.
+- **Tool calls in history:** a `ReasonerMessage` can hold a tool call, with `toolName` and `toolArgs`. The AI SDK and Mastra adapters pass it to the model as a tool call.
+
+### Fixed
+
+- **`turn_latency` on phone calls:** when a turn ended before the detector noticed silence, the next turn was measured from the end of the previous one. It could be reported up to 5 seconds too long.
 
 ## 8.2.0 — 2026-12-29
 

@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/guardrails",
-  "version": "8.2.0",
+  "version": "9.0.0",
   "private": false,
   "description": "Yes/no guardrails for Syrinx voice agents: check a turn, a tool call or a confirmation with a small decision model",
   "keywords": [
@@ -33,7 +33,7 @@
     "@kuralle-syrinx/core": "workspace:*"
   },
   "peerDependencies": {
-    "@kuralle-agents/core": ">=0.31.0 <1"
+    "@kuralle-agents/core": ">=0.32.0 <1"
   },
   "peerDependenciesMeta": {
     "@kuralle-agents/core": {
@@ -41,7 +41,7 @@
     }
   },
   "devDependencies": {
-    "@kuralle-agents/core": "^0.31.1",
+    "@kuralle-agents/core": "^0.32.0",
     "@kuralle-syrinx/aisdk": "workspace:*",
     "@types/node": "^22.0.0",
     "ai": "^7.0.0",

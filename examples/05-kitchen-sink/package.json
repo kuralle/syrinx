@@ -12,8 +12,8 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "@kuralle-agents/cf-agent": "^0.31.1",
-    "@kuralle-agents/core": "^0.31.1",
+    "@kuralle-agents/cf-agent": "^0.32.0",
+    "@kuralle-agents/core": "^0.32.0",
     "@kuralle-syrinx/aisdk": "workspace:*",
     "@kuralle-syrinx/browser-client": "workspace:*",
     "@kuralle-syrinx/cf-agents": "workspace:*",
