@@ -10,8 +10,9 @@ The menu is in the prompt. The rules, the prices and the order are in code.
 ## Start your own
 
 ```bash
-npm create cloudflare@latest -- my-shop --template=kuralle/syrinx/examples/06-order-taking
+npx giget@latest gh:kuralle/syrinx/examples/06-order-taking my-shop
 cd my-shop
+npm install
 echo "ACCESS_KEY=choose-a-long-random-key" > .dev.vars
 npm run dev
 ```

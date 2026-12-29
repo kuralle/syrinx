@@ -17,13 +17,14 @@ The template sells groceries: 50 products with kinds, sizes and weights. You nee
 ## 1. Create your project
 
 ```bash
-npm create cloudflare@latest -- my-shop --template=kuralle/syrinx/examples/06-order-taking
+npx giget@latest gh:kuralle/syrinx/examples/06-order-taking my-shop
 ```
 
-When it asks to deploy, answer no. Then choose a key that opens your page, and start the agent:
+This copies the template from GitHub. Install its packages, choose a key that opens your page, and start the agent:
 
 ```bash
 cd my-shop
+npm install
 echo "ACCESS_KEY=choose-a-long-random-key" > .dev.vars
 npm run dev
 ```

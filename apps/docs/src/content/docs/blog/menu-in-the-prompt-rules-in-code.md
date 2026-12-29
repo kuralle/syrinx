@@ -135,7 +135,7 @@ We have not tested that load. This is the arithmetic:
 ## Try it
 
 ```bash
-npm create cloudflare@latest -- my-shop --template=kuralle/syrinx/examples/06-order-taking
+npx giget@latest gh:kuralle/syrinx/examples/06-order-taking my-shop
 ```
 
 The [tutorial](/getting-started/take-orders/) takes you from there to your own menu and a phone number. The callers are in `eval/cases.ts`. If you find an order that it gets wrong, [tell us](https://github.com/kuralle/syrinx/issues).
