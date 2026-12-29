@@ -63,7 +63,7 @@ The page needs HTTPS, or `localhost`, to use the microphone.
 | `reconnect` | On | Retry settings, or `false` |
 | `jitterBuffer` | On | `{ targetBufferMs }` |
 | `background` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.kuralle.com/guides/background-sound/) |
-| `bargeIn` | On | Local interruption settings, or `false` |
+| `bargeIn` | On | Turns the reply down while the caller makes a sound. Settings, or `false` |
 
 ## Subpaths
 

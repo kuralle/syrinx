@@ -13,6 +13,9 @@ export function expectText(testId: string, ...texts: readonly (string | RegExp)[
 }
 
 export class FakeAudioContext {
+  createGain() {
+    return { gain: { cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {} }, connect() {} };
+  }
   sampleRate = 48000;
   destination = {};
   resume = vi.fn(async () => undefined);

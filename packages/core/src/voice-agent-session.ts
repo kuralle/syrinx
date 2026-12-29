@@ -517,6 +517,7 @@ export class VoiceAgentSession {
       getSessionState: () => this._state,
       isGenerationInterrupted: (contextId) => this.interruptedGenerationContextIds.has(contextId),
       isGenerating: (contextId) => this.generatingContextIds.has(contextId),
+      onWordsLeftUnfinished: () => this.lifeline.noteWordsLeftUnfinished(),
       onVaqiMissedResponseFired: (contextId) => {
         this.turnUserStoppedAtMs.delete(contextId);
       },
@@ -1167,6 +1168,10 @@ export class VoiceAgentSession {
     this.lifeline.noteCallerWords();
   }
 
+  private watchForTurnEnd(contextId: string, text: string): void {
+    if (this.endpointingOwner === "provider_stt" && text.trim()) this.watchdogs.noteUnfinishedWords(contextId);
+  }
+
   private handleSttPartial(pkt: SttPartialPacket): void {
     this.noteCallerWords(pkt.text);
     if (pkt.wordTimings) {
@@ -1177,6 +1182,7 @@ export class VoiceAgentSession {
 
   private handleSttInterim(pkt: SttInterimPacket): void {
     this.noteCallerWords(pkt.text);
+    this.watchForTurnEnd(pkt.contextId, pkt.text);
     if (!this.lifeline.isEnding) {
       this.withdrawReplyIfCallerCarriedOn(pkt.contextId, pkt.text, pkt.timestampMs);
       this.observeSttForBargeIn(pkt.contextId, pkt.timestampMs, pkt.text, "stt_partial");
@@ -1197,6 +1203,7 @@ export class VoiceAgentSession {
     const { contextId, timestampMs, text, confidence } = pkt;
     this.noteCallerWords(text);
     if (pkt.isTurnFinal === true) this.watchdogs.clearSttForceFinalizeIfContext(contextId);
+    else this.watchForTurnEnd(contextId, text);
     if (!this.lifeline.isEnding) {
       this.withdrawReplyIfCallerCarriedOn(contextId, text, timestampMs);
       this.observeSttForBargeIn(contextId, timestampMs, text, "stt_final", confidence);
@@ -1500,6 +1507,7 @@ export class VoiceAgentSession {
       return;
     }
     this.noteCallerWords(pkt.text);
+    this.lifeline.noteTurnEnd();
     if (this.lastFinalizedContextId === pkt.contextId) {
       this.bus.push(Route.Background, make.metric(pkt.contextId, "eos.duplicate_dropped", "1"));
       return;
@@ -2169,6 +2177,9 @@ export class VoiceAgentSession {
     );
 
     this.bus.push(Route.Critical, make.stopIdleTimeout(pkt.contextId, Date.now(), true));
+    if (this.plugins.has("stt")) {
+      this.bus.push(Route.Critical, make.startIdleTimeout(`${pkt.contextId}-interrupted`, Date.now()));
+    }
 
     this.bus.push(Route.Critical, make.recordAssistantTruncate(pkt.contextId, Date.now()));
 

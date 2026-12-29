@@ -84,12 +84,12 @@ describe("GrokSTTPlugin", () => {
     expect(turnCompletes).toHaveLength(1);
   });
 
-  it("sends audio.done on stt.finalize", async () => {
+  it("asks for the final words and keeps the connection open on stt.finalize", async () => {
     const { server, bus } = await startStt();
     pushPacket(bus, "stt.finalize", "turn-3");
     await waitFor(server.control);
 
-    expect(server.control[0]).toEqual({ type: "audio.done" });
+    expect(server.control).toEqual([{ type: "finalize" }]);
   });
 
   it.each([

@@ -570,6 +570,8 @@ class DeepgramSttWireProtocol implements SttWireProtocol {
   }
 }
 
+const UTTERANCE_END_MS = 1_000;
+
 export class DeepgramSTTPlugin implements VoicePlugin {
   readonly endpointingCapability = {
     owner: "provider_stt" as const,
@@ -615,13 +617,12 @@ export class DeepgramSTTPlugin implements VoicePlugin {
     this.smartFormat = (config["smart_format"] as boolean) ?? true;
     this.interimResults = (config["interim_results"] as boolean) ?? true;
     this.vadEvents = (config["vad_events"] as boolean) ?? false;
-    {
-      const raw = (config["utterance_end_ms"] as number) ?? 0;
-      this.utteranceEndMs = raw > 0 ? Math.max(1000, raw) : 0;
-    }
     const confidenceThreshold = (config["confidence_threshold"] as number) ?? 0;
     const finalizeOnSpeechFinal = (config["finalize_on_speech_final"] as boolean) ?? true;
     const emitEosOnFinal = (config["emit_eos_on_final"] as boolean) ?? true;
+    const utteranceEndMs =
+      (config["utterance_end_ms"] as number) ?? (emitEosOnFinal && this.interimResults ? UTTERANCE_END_MS : 0);
+    this.utteranceEndMs = utteranceEndMs > 0 ? Math.max(UTTERANCE_END_MS, utteranceEndMs) : 0;
     const providerFinalizeTimeoutMs = (config["provider_finalize_timeout_ms"] as number) ?? 1200;
     const finalizeResetThreshold = (config["finalize_reset_threshold"] as number) ?? 2;
     const finalizeTimeoutFallback = (config["finalize_timeout_fallback"] as boolean) ?? false;

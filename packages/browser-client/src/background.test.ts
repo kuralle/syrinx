@@ -1,32 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { SyrinxBrowserClient, type ClientBackground } from "./index.js";
+import { FakeParam } from "./test-helpers.js";
 import type { ClientTransport, ClientTransportHandlers } from "./transport.js";
-
-interface Glide {
-  readonly target: number;
-  readonly at: number;
-  readonly timeConstant: number;
-}
-
-class FakeParam {
-  value = 1;
-  private glides: Glide[] = [];
-
-  setTargetAtTime(target: number, at: number, timeConstant: number): void {
-    this.glides.push({ target, at, timeConstant });
-  }
-  cancelScheduledValues(from: number): void {
-    this.glides = this.glides.filter(({ at }) => at < from);
-  }
-  at(time: number): number {
-    let value = this.value;
-    this.glides.forEach(({ target, at, timeConstant }, i) => {
-      const until = Math.min(time, this.glides[i + 1]?.at ?? time);
-      if (until > at) value = target + (value - target) * Math.exp(-(until - at) / timeConstant);
-    });
-    return value;
-  }
-}
 
 function fakeSpeakers() {
   const loops: Array<{ level?: FakeParam; playing: boolean }> = [];

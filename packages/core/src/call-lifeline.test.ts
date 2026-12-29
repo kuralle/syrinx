@@ -500,6 +500,49 @@ describe("sound without words", () => {
     expect(voice.spoken.at(-1)).toBe(REPEAT);
   });
 
+  describe("when a guess stopped the agent", () => {
+    const cutOffByGuess = async () => {
+      const made = await call({}, { endpointingOwner: "provider_stt", minInterruptionMs: 100, idleTimeout: { durationMs: 0 } });
+      made.reply("turn-1", "Your parcel arrives on Friday between nine and noon at your door.");
+      await pass(200);
+      const interrupts = collectPackets(made.bus, "interrupt.tts");
+      const guess = () => pushPacket(made.bus, "stt.interim", "turn-2", { text: "to" });
+      guess();
+      await pass(200);
+      expect(interrupts).toHaveLength(1);
+      guess();
+      return made;
+    };
+
+    it("asks the caller to repeat when the recogniser takes the guess back", async () => {
+      const { voice } = await cutOffByGuess();
+      await pass(5900);
+      expect(voice.spoken).toHaveLength(1);
+      await pass(200);
+      expect(voice.spoken.slice(1)).toEqual([REPEAT]);
+      await pass(20_000);
+      expect(voice.spoken).toHaveLength(2);
+    });
+
+    it("answers instead when the recogniser finishes the turn", async () => {
+      const { bus, voice } = await cutOffByGuess();
+      bus.on("stt.finalize", ({ contextId }) => pushPacket(bus, "eos.turn_complete", contextId, { text: "two", transcripts: [] }));
+      const turns = collectPackets(bus, "user.input");
+      await pass(20_000);
+      expect(turns).toMatchObject([{ text: "two" }]);
+      expect(voice.spoken).toHaveLength(1);
+    });
+
+    it("lets a caller who keeps talking finish", async () => {
+      const { bus, voice } = await cutOffByGuess();
+      for (let i = 0; i < 10; i += 1) {
+        await pass(4000);
+        pushPacket(bus, "stt.interim", "turn-2", { text: "to my new address" });
+      }
+      expect(voice.spoken).toHaveLength(1);
+    });
+  });
+
   it("says nothing when the words arrive", async () => {
     const { bus, voice, reply, makeSound } = await call({}, { minInterruptionMs: 100 });
     reply("turn-1", "Your parcel arrives on Friday between nine and noon at your door.");

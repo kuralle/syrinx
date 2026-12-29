@@ -52,7 +52,7 @@ If two components decide, callers are cut off or answered twice.
 | `keyterm` | None | Words to favour, such as product names |
 | `smart_format` | `true` | Format numbers, dates and punctuation |
 | `interim_results` | `true` | Emit partial transcripts |
-| `utterance_end_ms` | None | Deepgram's utterance-end gap |
+| `utterance_end_ms` | `1000` | Gap after the last word that ends the turn when noise hides the silence. `0` turns it off. Not sent when another component ends the turn |
 | `confidence_threshold` | `0` | Drop results below this confidence |
 | `finalize_on_speech_final` | `true` | Treat `speech_final` as the end of the utterance |
 | `provider_finalize_timeout_ms` | `1200` | Wait for the final result after a finalize request |

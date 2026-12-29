@@ -8,6 +8,7 @@ import {
   type WebRtcSignalingAdapter,
   type WebRtcTransportStats,
 } from "./webrtc-transport.js";
+import { FakeParam } from "./test-helpers.js";
 
 const WHIP_URL = "https://media.example/whip/agent";
 
@@ -416,7 +417,7 @@ describe("SyrinxBrowserClient over WebRTC", () => {
     const context = {
       currentTime: 0,
       destination: {},
-      createGain: () => ({ gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {}, disconnect() {} }),
+      createGain: () => ({ gain: new FakeParam(), connect() {} }),
       createBuffer: (_channels: number, length: number, sampleRate: number) => ({
         duration: length / sampleRate,
         copyToChannel() {},

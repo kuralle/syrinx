@@ -54,6 +54,7 @@ function watchdogsWith(clock: VirtualClock, finalized: Array<{ contextId: string
     isGenerationInterrupted: () => false,
     isGenerating: () => false,
     onVaqiMissedResponseFired: () => {},
+    onWordsLeftUnfinished: () => {},
     scheduler: clock,
     now: clock.now,
   });

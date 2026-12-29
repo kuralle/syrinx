@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AudioJitterBuffer } from "./audio.js";
+import { FakeParam } from "./test-helpers.js";
 
 function createPlayer() {
   const converted: number[][] = [];
@@ -10,6 +11,7 @@ function createPlayer() {
       duration: length / sampleRate,
       copyToChannel: (data: Float32Array) => void converted.push([...data]),
     }),
+    createGain: () => ({ gain: new FakeParam(), connect: () => undefined }),
     createBufferSource: () => ({ connect: () => undefined, start: () => undefined, stop: () => undefined }),
   };
   const buffer = new AudioJitterBuffer(context as unknown as AudioContext, { sampleRateHz: 16000, targetBufferMs: 100 });

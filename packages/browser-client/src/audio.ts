@@ -141,8 +141,14 @@ function copyArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
+const LOWERED_VOLUME = 0.15;
+const LOWER_SECONDS = 0.02;
+const LOWERED_FOR_SECONDS = 1.2;
+const RESTORE_SECONDS = 0.1;
+
 export class AudioJitterBuffer {
   private readonly context: AudioContext;
+  private readonly volume: GainNode;
   private readonly scheduledFrames = new Set<ScheduledAudioFrame>();
   private nextScheduledTime = 0;
   private readonly targetBufferMs: number;
@@ -177,6 +183,16 @@ export class AudioJitterBuffer {
     this.context = context;
     this.sampleRateHz = options.sampleRateHz;
     this.targetBufferMs = options.targetBufferMs ?? 100;
+    this.volume = context.createGain();
+    this.volume.connect(context.destination);
+  }
+
+  lowerForAMoment(): void {
+    const { gain } = this.volume;
+    const now = this.context.currentTime;
+    gain.cancelScheduledValues(now);
+    gain.setTargetAtTime(LOWERED_VOLUME, now, LOWER_SECONDS);
+    gain.setTargetAtTime(1, now + LOWERED_FOR_SECONDS, RESTORE_SECONDS);
   }
 
   enqueue(pcm16Data: ArrayBuffer, contextId?: string): void {
@@ -226,7 +242,7 @@ export class AudioJitterBuffer {
 
       const source = this.context.createBufferSource();
       source.buffer = audioBuffer;
-      source.connect(this.context.destination);
+      source.connect(this.volume);
       
       frame.source = source;
       source.start(frame.scheduledTime);
@@ -243,6 +259,9 @@ export class AudioJitterBuffer {
   }
 
   clear(contextId?: string): void {
+    const now = this.context.currentTime;
+    this.volume.gain.cancelScheduledValues(now);
+    this.volume.gain.setValueAtTime(1, now);
     if (contextId) {
       for (const frame of this.scheduledFrames) {
         if (frame.contextId === contextId) {

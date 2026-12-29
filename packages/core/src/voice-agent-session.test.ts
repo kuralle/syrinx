@@ -385,6 +385,23 @@ describe("VoiceAgentSession", () => {
     expect(stt.forceFinalize).toHaveBeenCalledWith("turn-1");
   });
 
+  it.each([
+    ["a guess", "stt.interim", { text: "two" }],
+    ["a segment that does not end the turn", "stt.result", { text: "two", confidence: 0.99 }],
+  ] as const)("asks the recogniser to finish when %s is left hanging while sound keeps coming", async (_label, kind, words) => {
+    const session = await startSession({ sttForceFinalizeTimeoutMs: 40, endpointingOwner: "provider_stt" });
+    const requests = collectPackets(session.bus, "stt.finalize");
+    const sound = setInterval(() => pushPacket(session.bus, "stt.audio", "turn-1", { audio: CHIRP }), 5);
+
+    await sleep(80);
+    expect(requests).toEqual([]);
+    pushPacket(session.bus, kind, "turn-1", words);
+    await sleep(80);
+    clearInterval(sound);
+
+    expect(requests).toEqual([expect.objectContaining({ contextId: "turn-1" })]);
+  });
+
   it("fans user audio out to recorder, VAD, STT, and EOS routes", async () => {
     const session = await startSession({ endpointingOwner: "smart_turn" });
     const routes = (["record.user_audio", "vad.audio", "stt.audio", "eos.audio"] as const).map((kind) =>
@@ -1253,6 +1270,16 @@ describe("VoiceAgentSession", () => {
 
       await vi.advanceTimersByTimeAsync(60_000);
       expect(injected).toEqual([]);
+    });
+
+    it.each(["vad", "client"])("checks on the caller when a %s interruption is not followed by a turn", async (source) => {
+      const session = await startSession({ idleTimeout: { durationMs: 40, maxConsecutive: 0, escalationMessages: ["Hello?"] } }, { stt: new CapturingPlugin() });
+      const spoken = collectPackets(session.bus, "tts.text");
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "Welcome to the shop." });
+      await sleep(5);
+      session.bus.push(Route.Critical, { kind: "interrupt.detected", contextId: "turn-1", timestampMs: Date.now(), source });
+      await sleep(80);
+      expect(spoken.map(({ text }) => text)).toContain("Hello?");
     });
 
     it("leaves no idle timer behind when a start packet trails in during close()", async () => {

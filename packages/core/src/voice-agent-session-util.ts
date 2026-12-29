@@ -62,6 +62,8 @@ function isForceFinalizableSttPlugin(
   );
 }
 
+const UNFINISHED_WORDS_LIMIT_MS = 5_000;
+
 export interface VoiceSessionWatchdogsDeps {
   readonly bus: PipelineBus;
   readonly plugins: ReadonlyMap<string, VoicePlugin>;
@@ -74,6 +76,7 @@ export interface VoiceSessionWatchdogsDeps {
   readonly isGenerationInterrupted: (contextId: string) => boolean;
   readonly isGenerating: (contextId: string) => boolean;
   readonly onVaqiMissedResponseFired: (contextId: string) => void;
+  readonly onWordsLeftUnfinished: () => void;
   readonly scheduler?: Scheduler;
   readonly now?: () => number;
 }
@@ -84,6 +87,7 @@ export class VoiceSessionWatchdogs {
   private readonly ttsStall: DeadlineTimer;
   private readonly inputCadence: DeadlineTimer;
   private pendingSttContextId = "";
+  private hasUnfinishedWords = false;
   private readonly forceFinalizedContexts = new Set<string>();
   private vaqiMissedResponseScheduled = false;
   private vaqiMissedResponseContextId = "";
@@ -111,12 +115,21 @@ export class VoiceSessionWatchdogs {
     this.forceFinalizedContexts.clear();
   }
 
+  noteUnfinishedWords(contextId: string): void {
+    this.hasUnfinishedWords = true;
+    this.armSttForceFinalize(contextId, Math.min(UNFINISHED_WORDS_LIMIT_MS, this.deps.sttForceFinalizeTimeoutMs));
+  }
+
   scheduleSttForceFinalize(contextId: string): void {
+    if (!this.hasUnfinishedWords) this.armSttForceFinalize(contextId, this.deps.sttForceFinalizeTimeoutMs);
+  }
+
+  private armSttForceFinalize(contextId: string, limitMs: number): void {
     if (this.deps.getSessionState() !== SessionState.Ready) return;
-    if (this.deps.sttForceFinalizeTimeoutMs <= 0) return;
+    if (limitMs <= 0) return;
 
     this.pendingSttContextId = contextId;
-    this.sttForceFinalize.arm(this.deps.sttForceFinalizeTimeoutMs);
+    this.sttForceFinalize.arm(limitMs);
   }
 
   private fireSttForceFinalize(): void {
@@ -125,6 +138,10 @@ export class VoiceSessionWatchdogs {
     this.deps.bus.push(Route.Background, make.metric(contextId, "stt.force_finalized", "1"));
     const plugin = findForceFinalizableSttPlugin(this.deps.plugins);
     plugin?.forceFinalize(contextId);
+    if (!this.hasUnfinishedWords) return;
+    this.hasUnfinishedWords = false;
+    if (!plugin) this.deps.bus.push(Route.Main, { kind: "stt.finalize", contextId, timestampMs: Date.now() });
+    this.deps.onWordsLeftUnfinished();
   }
 
   wasForceFinalized(contextId: string): boolean {
@@ -233,6 +250,7 @@ export class VoiceSessionWatchdogs {
 
   clearSttForceFinalize(): void {
     this.sttForceFinalize.clear();
+    this.hasUnfinishedWords = false;
     this.pendingSttContextId = "";
   }
 

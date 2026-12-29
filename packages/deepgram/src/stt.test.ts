@@ -706,6 +706,9 @@ describe("DeepgramSTTPlugin listen URL", () => {
       ["encoding=mulaw", "channels=2", "no_delay=false"],
       [],
     ],
+    ["asks for the end of an utterance that noise hides", {}, ["utterance_end_ms=1000"], []],
+    ["does not ask for it when utterance_end_ms is 0", { utterance_end_ms: 0 }, [], ["utterance_end_ms"]],
+    ["does not ask for it when another component ends the turn", EXTERNAL_ENDPOINTING, [], ["utterance_end_ms"]],
     [
       "merges query_params",
       { query_params: { punctuate: true, diarize: "true", numerals: false, tag: ["voice", "prod"] } },

@@ -19,6 +19,7 @@ import {
 } from "@kuralle-syrinx/stt-core";
 import type { SocketData, SocketFactory } from "@kuralle-syrinx/ws";
 
+const FINALIZE = JSON.stringify({ type: "finalize" });
 const AUDIO_DONE = JSON.stringify({ type: "audio.done" });
 
 class GrokSttWireProtocol implements SttWireProtocol {
@@ -33,7 +34,7 @@ class GrokSttWireProtocol implements SttWireProtocol {
   }
 
   encodeFinalize(): SocketData[] {
-    return [AUDIO_DONE];
+    return [FINALIZE];
   }
 
   encodeClose(): SocketData[] {

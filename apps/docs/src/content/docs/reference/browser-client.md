@@ -65,11 +65,11 @@ The page needs HTTPS, or `localhost`, to use the microphone. Capture runs in an 
 | `keepaliveIntervalMs` | `10000` | Ping interval, or `false` |
 | `jitterBuffer` | On | `{ targetBufferMs }` |
 | `background` | None | Room sound, and typing while the caller waits. See [Background sound](/guides/background-sound/) |
-| `bargeIn` | On | Local interruption settings, or `false` |
+| `bargeIn` | On | Turns the reply down while the caller makes a sound. Settings, or `false` |
 
 `reconnect` accepts `maxAttempts` (10), `baseDelayMs` (1000), `maxDelayMs` (30000), `minStableMs` (5000) and `maxQuickFailures` (3).
 
-`bargeIn` accepts `minSpeechMs` (280), `thresholdFactor` (3) and `minRms` (0.015). It mutes the reply as soon as the caller speaks, before the server confirms.
+`bargeIn` accepts `minSpeechMs` (120), `thresholdFactor` (3) and `minRms` (0.015). When a sound at the microphone is that long and that much louder than the room, the page turns the reply down for 1.2 seconds. It does not wait for the server. Only the server stops the reply, because a loud sound is not always speech. If it does not, the volume comes back.
 
 ## Methods
 

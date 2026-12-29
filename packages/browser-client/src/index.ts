@@ -191,6 +191,8 @@ export interface SyrinxBrowserClientOptions {
   };
 }
 
+const ROOM_RISE_MS = 2_000;
+const ROOM_FALL_MS = 400;
 const RECONNECT_MAX_ATTEMPTS = 10;
 const RECONNECT_BASE_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
@@ -231,9 +233,8 @@ export class SyrinxBrowserClient {
   private readonly micResamplers = new Map<string, BrowserAudioResampler>();
   private readonly uplinkResamplers = new Map<string, BrowserAudioResampler>();
   private readonly downlinkResamplers = new Map<string, BrowserAudioResampler>();
-  private bargeInNoiseFloorRms = 0.005;
-  private bargeInSpeechMs = 0;
-  private bargeInInterruptSent = false;
+  private roomRms = 0.005;
+  private loudMs = 0;
 
   constructor(private readonly options: SyrinxBrowserClientOptions) {
     this.transport = options.transport ?? new WebSocketClientTransport({ protocols: options.protocols });
@@ -308,7 +309,7 @@ export class SyrinxBrowserClient {
     if (options.sequence !== undefined) {
       this.assertAudioSequenceCanAdvance(options.sequence);
     }
-    this.observeUplinkForBargeIn(rmsFromPcm16Bytes(bytes), (bytes.byteLength / 2 / sampleRate) * 1000);
+    this.lowerReplyForLoudSound(rmsFromPcm16Bytes(bytes), (bytes.byteLength / 2 / sampleRate) * 1000);
     this.scheduleUplink(() => {
       for (const frame of this.encodeUplinkPcm(bytes, sampleRate, options)) {
         this.requireOpenTransport().sendAudio(frame);
@@ -343,32 +344,20 @@ export class SyrinxBrowserClient {
     this.sendJson({ type: "text", text });
   }
 
-  private observeUplinkForBargeIn(rms: number, durationMs: number): void {
-    const config = this.options.bargeIn;
-    if (config === false) return;
-    const minSpeechMs = config?.minSpeechMs ?? 280;
-    const thresholdFactor = config?.thresholdFactor ?? 3;
-    const minRms = config?.minRms ?? 0.015;
+  private lowerReplyForLoudSound(rms: number, durationMs: number): void {
+    const { bargeIn = {} } = this.options;
+    if (bargeIn === false) return;
+    const { minSpeechMs = 120, thresholdFactor = 3, minRms = 0.015 } = bargeIn;
 
-    const playingOut = this.jitterBuffer?.isPlayingOut ?? false;
-    if (!playingOut) {
-      this.bargeInSpeechMs = 0;
-      this.bargeInInterruptSent = false;
+    const isLoud = rms >= Math.max(minRms, this.roomRms * thresholdFactor);
+    const share = 1 - Math.exp(-durationMs / (isLoud ? ROOM_RISE_MS : ROOM_FALL_MS));
+    this.roomRms += (rms - this.roomRms) * share;
+
+    const loudBeforeMs = this.loudMs;
+    this.loudMs = isLoud ? loudBeforeMs + durationMs : 0;
+    if (loudBeforeMs < minSpeechMs && this.loudMs >= minSpeechMs && this.jitterBuffer?.isPlayingOut) {
+      this.jitterBuffer.lowerForAMoment();
     }
-
-    const threshold = Math.max(minRms, this.bargeInNoiseFloorRms * thresholdFactor);
-    if (rms < threshold) {
-      this.bargeInNoiseFloorRms = this.bargeInNoiseFloorRms * 0.95 + rms * 0.05;
-      this.bargeInSpeechMs = 0;
-      return;
-    }
-
-    if (!playingOut || this.bargeInInterruptSent) return;
-    this.bargeInSpeechMs += durationMs;
-    if (this.bargeInSpeechMs < minSpeechMs) return;
-    this.bargeInInterruptSent = true;
-    const assistantContextId = this.jitterBuffer?.activeContextId ?? undefined;
-    this.sendJson({ type: "client_interrupt", ...(assistantContextId ? { assistantContextId } : {}) });
   }
 
   sendJson(value: unknown): void {

@@ -16,6 +16,7 @@ A provider can drop a connection, stop answering or go silent during a call. Syr
 | The caller's words or the agent's reply were lost | The agent says `errorFallbackText` |
 | Text-to-speech ends a reply without any sound, or sends none in 5 seconds | The session treats it as a failure and restarts the plugin |
 | The caller stops the agent with a sound, but no words arrive in 3 seconds | The agent says `repeatRequestText` |
+| Words stop the agent, but the turn never ends. This happens in noise, when the recogniser takes a guess back | After 5 seconds without new words, Syrinx asks the recogniser to finish. If no turn comes in 1 second, the agent says `repeatRequestText` |
 | Two long pieces of speech in a row bring no words | The session restarts speech-to-text |
 | A provider cannot be restarted, or fails again before it works once | The agent says `errorGoodbyeText` and the call ends |
 | The model fails three times and completes no reply in between | The agent says `errorGoodbyeText` and the call ends |

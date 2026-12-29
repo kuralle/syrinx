@@ -19,6 +19,7 @@ import type { TtsPlayoutClock } from "./tts-playout-clock.js";
 const SILENCE_LIMIT_MS = 5_000;
 const MAX_FAILED_REPLIES_IN_A_ROW = 3;
 const LATE_WORDS_LIMIT_MS = 3_000;
+const LAST_WORDS_LIMIT_MS = 1_000;
 const LONG_SPEECH_MS = 1_500;
 const MAX_UNHEARD_SPEECHES_IN_A_ROW = 2;
 const RESTART_RETRY: RetryConfig = { maxAttempts: Infinity, baseDelayMs: 250, maxDelayMs: 1_000 };
@@ -246,14 +247,22 @@ export class CallLifeline {
 
   noteCallerWords(): void {
     this.callerStartedAtMs = null;
-    this.wasReplyCutShort = false;
     this.unheardSpeeches = 0;
     this.deps.scheduler.cancel(LATE_WORDS_TIMER);
     this.tell("words_heard");
   }
 
   noteInterruption({ source }: InterruptionDetectedPacket): void {
-    this.wasReplyCutShort = source !== "client" && this.callerStartedAtMs !== null;
+    this.wasReplyCutShort = source === "vad" || source === "word";
+  }
+
+  noteTurnEnd(): void {
+    this.wasReplyCutShort = false;
+  }
+
+  noteWordsLeftUnfinished(): void {
+    if (this.isEnding || !this.deps.canSpeak()) return;
+    this.deps.scheduler.schedule(LATE_WORDS_TIMER, LAST_WORDS_LIMIT_MS, () => this.handleUnheardSpeech(false));
   }
 
   private handleUnheardSpeech(isLong: boolean): void {

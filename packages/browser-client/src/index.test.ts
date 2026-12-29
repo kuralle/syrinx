@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeSyrinxAudioEnvelope, encodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
 import { SyrinxBrowserClient, type SyrinxBrowserClientEvent, type SyrinxBrowserClientOptions } from "./index.js";
+import { FakeParam } from "./test-helpers.js";
 
 let sockets: FakeWebSocket[] = [];
 
@@ -403,42 +404,77 @@ describe("SyrinxBrowserClient — keepalive", () => {
   });
 });
 
-describe("local barge-in (client_interrupt)", () => {
-  const audioContext = {
-    currentTime: 0,
-    destination: {},
-    createBuffer: (_channels: number, length: number, sampleRate: number) => ({
-      duration: length / sampleRate,
-      copyToChannel: () => undefined,
-    }),
-    createBufferSource: () => ({ connect: () => undefined, start: () => undefined }),
-  } as unknown as AudioContext;
+describe("a loud sound at the microphone while the agent talks", () => {
+  const SPEECH = 8000;
+  const QUIET = 100;
 
-  async function talk(options: Partial<SyrinxBrowserClientOptions>, amplitude: number) {
-    const { client, socket } = await connectReady(options, { turnId: "assistant-turn", turnEpoch: 1 });
-    socket.receiveAudio(1, new Uint8Array(new Int16Array(1600).fill(1000).buffer));
-    const speak = (): void => {
-      const chunk = new Int16Array(320).fill(amplitude);
-      for (let i = 0; i < 15; i += 1) client.sendAudioPcm(chunk, 16000);
+  async function talk(options: Partial<SyrinxBrowserClientOptions> = {}) {
+    const volume = new FakeParam();
+    const context = {
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({ gain: volume, connect: () => undefined }),
+      createBuffer: (_channels: number, length: number, sampleRate: number) => ({
+        duration: length / sampleRate,
+        copyToChannel: () => undefined,
+      }),
+      createBufferSource: () => ({ connect: () => undefined, start: () => undefined, stop: () => undefined }),
     };
-    speak();
-    return { speak, interrupts: () => socket.json("client_interrupt") };
+    const { client, socket } = await connectReady(
+      { ...options, audioContext: context as unknown as AudioContext },
+      { turnId: "assistant-turn", turnEpoch: 1 },
+    );
+    const reply = (): void => socket.receiveAudio(1, new Uint8Array(new Int16Array(16_000 * 10).fill(1000).buffer));
+    const hear = (amplitude: number, durationMs: number): void => {
+      const frame = new Int16Array(320).fill(amplitude);
+      for (let at = 0; at < durationMs; at += 20) {
+        client.sendAudioPcm(frame, 16000);
+        context.currentTime += 0.02;
+      }
+    };
+    return { socket, context, reply, hear, volumeNow: () => volume.at(context.currentTime) };
   }
 
-  it("sends client_interrupt once after sustained loud speech during assistant playout", async () => {
-    const { speak, interrupts } = await talk({ audioContext }, 8000);
-    expect(interrupts()).toEqual([{ type: "client_interrupt", assistantContextId: "assistant-turn" }]);
-    speak();
-    expect(interrupts()).toHaveLength(1);
+  it("turns the agent down at once, and up again when the server lets it go on", async () => {
+    const { socket, context, reply, hear, volumeNow } = await talk();
+    reply();
+    hear(SPEECH, 220);
+    expect(volumeNow()).toBeLessThan(0.2);
+    hear(QUIET, 200);
+    context.currentTime += 1.5;
+    expect(volumeNow()).toBeGreaterThan(0.95);
+    expect(socket.json("client_interrupt")).toEqual([]);
   });
 
-  it.each<[string, Partial<SyrinxBrowserClientOptions>, number]>([
-    ["for quiet audio during playout", { audioContext }, 100],
-    ["when no assistant audio is playing out", {}, 8000],
-    ["when disabled via bargeIn: false", { audioContext, bargeIn: false }, 8000],
-  ])("does not interrupt %s", async (_case, options, amplitude) => {
-    const { speak, interrupts } = await talk(options, amplitude);
-    speak();
-    expect(interrupts()).toEqual([]);
+  it("plays the next reply at full volume when the server stops this one", async () => {
+    const { socket, reply, hear, volumeNow } = await talk();
+    reply();
+    hear(SPEECH, 220);
+    socket.dispatch("message", { data: JSON.stringify({ type: "audio_clear", turnId: "assistant-turn" }) });
+    hear(QUIET, 20);
+    expect(volumeNow()).toBe(1);
+  });
+
+  it("gets used to a steady noise", async () => {
+    const { context, reply, hear, volumeNow } = await talk();
+    hear(2000, 3000);
+    reply();
+    hear(2000, 400);
+    expect(volumeNow()).toBe(1);
+    hear(QUIET, 40);
+    hear(2000, 400);
+    context.currentTime += 0.1;
+    expect(volumeNow()).toBe(1);
+  });
+
+  it.each<[string, Partial<SyrinxBrowserClientOptions>, number, number]>([
+    ["a quiet sound", {}, QUIET, 1000],
+    ["a short knock", {}, SPEECH, 60],
+    ["any sound when bargeIn is false", { bargeIn: false }, SPEECH, 400],
+  ])("does not turn the agent down for %s", async (_case, options, amplitude, durationMs) => {
+    const { reply, hear, volumeNow } = await talk(options);
+    reply();
+    hear(amplitude, durationMs);
+    expect(volumeNow()).toBe(1);
   });
 });
