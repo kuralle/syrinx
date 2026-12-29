@@ -129,6 +129,7 @@ describe("DeepgramFluxSTTPlugin", () => {
     const interims = collectPackets(bus, "stt.interim");
     const results = collectPackets(bus, "stt.result");
     const turnCompletes = collectPackets(bus, "eos.turn_complete");
+    socket.send(turnInfo("StartOfTurn", { transcript: "what" }));
     socket.send(turnInfo("Update", { transcript: "what are" }));
     socket.send(
       turnInfo("EndOfTurn", {
@@ -150,6 +151,39 @@ describe("DeepgramFluxSTTPlugin", () => {
     expect(turnCompletes).toEqual([
       expect.objectContaining({ contextId: "turn-1", text: "what are the lab fees" }),
     ]);
+  });
+
+  it("reports words only while somebody has the turn, because Flux also guesses words in noise", async () => {
+    const { bus, socket, stop } = await startFlux();
+    const interims = collectPackets(bus, "stt.interim");
+    const turnCompletes = collectPackets(bus, "eos.turn_complete");
+    socket.send(turnInfo("Update", { transcript: "two" }));
+    socket.send(turnInfo("StartOfTurn", { transcript: "Hi." }));
+    socket.send(turnInfo("Update", { transcript: "Hi. Can I" }));
+    socket.send(turnInfo("EndOfTurn", { transcript: "Hi. Can I order?" }));
+    socket.send(turnInfo("Update", { transcript: "nine" }));
+    socket.send(turnInfo("StartOfTurn", { transcript: "Eggs" }));
+    await waitUntil(() => interims.some(({ text }) => text === "Eggs"));
+    await stop();
+
+    expect(interims.map(({ text }) => text)).toEqual(["Hi.", "Hi. Can I", "Eggs"]);
+    expect(turnCompletes.map(({ text }) => text)).toEqual(["Hi. Can I order?"]);
+  });
+
+  it("waits for a new turn after a reconnect", async () => {
+    const { bus, server, socket, stop } = await startFlux();
+    const interims = collectPackets(bus, "stt.interim");
+    socket.send(turnInfo("StartOfTurn", { transcript: "Hi." }));
+    await waitUntil(() => interims.length >= 1);
+    socket.terminate();
+    pushPacket(bus, "stt.audio", "turn-1", { audio: new Uint8Array(320) });
+    await waitUntil(() => server.sockets.length >= 2);
+    server.sockets[1]!.send(turnInfo("Update", { transcript: "two" }));
+    server.sockets[1]!.send(turnInfo("StartOfTurn", { transcript: "Eggs" }));
+    await waitUntil(() => interims.some(({ text }) => text === "Eggs"));
+    await stop();
+
+    expect(interims.map(({ text }) => text)).toEqual(["Hi.", "Eggs"]);
   });
 
   it("emits eos.interim on EagerEndOfTurn and eos.retracted on TurnResumed", async () => {

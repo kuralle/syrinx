@@ -45,10 +45,17 @@ type MetricSink = (name: string, value: string) => void;
 const SILENCE_INTERVAL_MS = 2_000;
 
 class DeepgramFluxSttWireProtocol implements SttWireProtocol {
+  private isTurnOpen = false;
+
   constructor(
     private readonly speechStartedEvents: boolean,
     private readonly onMetric: MetricSink,
   ) {}
+
+  onOpen(): readonly SocketData[] {
+    this.isTurnOpen = false;
+    return [];
+  }
 
   encodeFinalize(_contextId: string): readonly SocketData[] {
     return [];
@@ -117,10 +124,13 @@ class DeepgramFluxSttWireProtocol implements SttWireProtocol {
 
     switch (info.event) {
       case "StartOfTurn":
-        if (!this.speechStartedEvents) return [];
-        return [{ type: "speech_started" }];
+        this.isTurnOpen = true;
+        return [
+          ...(this.speechStartedEvents ? [{ type: "speech_started" } as const] : []),
+          { type: "interim", contextId: "", text: transcript },
+        ];
       case "Update":
-        if (!transcript) return [];
+        if (!this.isTurnOpen || !transcript) return [];
         return [{ type: "interim", contextId: "", text: transcript }];
       case "EagerEndOfTurn":
         if (!transcript) return [];
@@ -128,6 +138,7 @@ class DeepgramFluxSttWireProtocol implements SttWireProtocol {
       case "TurnResumed":
         return [{ type: "eos_retracted" }];
       case "EndOfTurn":
+        this.isTurnOpen = false;
         if (!transcript) return [];
         return [
           {
