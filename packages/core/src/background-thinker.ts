@@ -54,6 +54,7 @@ interface Hold {
   readonly timer: DeadlineTimer;
   audioEndsAtMs?: number;
   reportsPlayout?: boolean;
+  isSpoken?: boolean;
 }
 
 const USER_TURN = "user_turn";
@@ -105,7 +106,7 @@ export class BackgroundThinker {
         const hold = this.holds.get(speechOf(contextId));
         if (!hold) return;
         hold.reportsPlayout = true;
-        if (complete) this.release(speechOf(contextId));
+        if (complete && hold.isSpoken) this.release(speechOf(contextId));
       }),
       bus.on("llm.error", ({ contextId, component }) => {
         if (component !== "iu_ledger") this.releaseUnlessAudible(contextId);
@@ -300,6 +301,7 @@ export class BackgroundThinker {
     const nowMs = Date.now();
     const samples = pkt.audio.byteLength / audioBytesPerSample(pkt.encoding ?? "pcm_s16le");
     const hold = this.holdFor(speechOf(pkt.contextId));
+    hold.isSpoken = false;
     hold.audioEndsAtMs = Math.max(nowMs, hold.audioEndsAtMs ?? nowMs) + (samples / pkt.sampleRateHz) * 1000;
     hold.timer.arm(hold.audioEndsAtMs - nowMs + SPEECH_GAP_GRACE_MS);
   }
@@ -308,6 +310,7 @@ export class BackgroundThinker {
     const key = speechOf(contextId);
     const hold = this.holds.get(key);
     if (!hold) return;
+    hold.isSpoken = true;
     const remainingMs = Math.max(0, (hold.audioEndsAtMs ?? 0) - Date.now());
     if (hold.reportsPlayout) hold.timer.arm(remainingMs + PLAYOUT_REPORT_GRACE_MS);
     else if (remainingMs > 0) hold.timer.arm(remainingMs);

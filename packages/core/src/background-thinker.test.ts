@@ -160,6 +160,24 @@ describe("BackgroundThinker", () => {
     expect(call.injected()).toEqual(["Here it is."]);
   });
 
+  it("does not speak between two parts of a reply when the first was already played", async () => {
+    const call = await openCall();
+    await call.ask("turn-1", "a story");
+    call.tts.audio("turn-1", 10);
+    call.submit("research");
+    call.answer("research", "Here it is.");
+    await settle();
+    pushPacket(call.bus, "tts.playout_progress", "turn-1", { playedOutMs: 10, complete: true });
+    await settle(30);
+    expect(call.injected()).toEqual([]);
+
+    call.tts.audio("turn-1", 10);
+    await call.finishSpeech("turn-1");
+    pushPacket(call.bus, "tts.playout_progress", "turn-1", { playedOutMs: 20, complete: true });
+    await settle();
+    expect(call.injected()).toEqual(["Here it is."]);
+  });
+
   it("holds a result while the caller is talking", async () => {
     const call = await openCall();
     pushPacket(call.bus, "vad.speech_started", "turn-1", { confidence: 1 });

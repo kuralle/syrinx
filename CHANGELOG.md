@@ -29,6 +29,7 @@ An interruption no longer makes an agent pay twice, calls can be traced and limi
 ### Fixed
 
 - **`guardrails`:** `workersAiDecisions` no longer loses an answer when another Workers AI call starts at the same time. The cause is a [fault in Cloudflare's binding](https://github.com/cloudflare/workerd/issues/8203), fixed there on 24 December 2026. With `workers-ai-provider`, an agent's reply could also come back empty. The examples now use `createAI` from `agents/models/ai-sdk`: 36 of 36 overlapping calls worked, where 21 of 36 had failed before.
+- **`core`:** `BackgroundThinker` no longer speaks its result in the middle of a reply. This could happen when the caller had heard the first words and the rest was not ready yet.
 - **`turn_latency` on phone calls:** when a turn ended before the detector noticed silence, the next turn was measured from the end of the previous one. It could be reported up to 5 seconds too long.
 
 ## 8.2.0 — 2026-12-29

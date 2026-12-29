@@ -43,6 +43,8 @@ interface OpenTurn {
   attributes: Record<string, TraceValue>;
   readonly spans: TraceSpan[];
   readonly tools: Map<string, ToolCall>;
+  isSpoken: boolean;
+  playedAtMs?: number;
 }
 
 const EXPORT_TIMEOUT_MS = 10_000;
@@ -69,7 +71,7 @@ export function traceCall(session: VoiceAgentSession, options: CallTracingOption
   const turnOf = (turnId: string, atMs: number): OpenTurn => {
     const open = turns.get(turnId);
     if (open) return open;
-    const turn: OpenTurn = { spanId: randomHex(8), startMs: atMs, attributes: {}, spans: [], tools: new Map() };
+    const turn: OpenTurn = { spanId: randomHex(8), startMs: atMs, attributes: {}, spans: [], tools: new Map(), isSpoken: false };
     turns.set(turnId, turn);
     return turn;
   };
@@ -163,8 +165,25 @@ export function traceCall(session: VoiceAgentSession, options: CallTracingOption
   session.on("error", ({ tsMs, stage, category, message }) => {
     errors.push({ name: "error", atMs: tsMs, attributes: { "syrinx.stage": stage, "error.type": category, ...(options.includeText ? { "error.message": message } : {}) } });
   });
+  const endTurnOnceHeard = (turnId: string): void => {
+    const { isSpoken, playedAtMs } = turns.get(turnId) ?? {};
+    if (isSpoken && playedAtMs !== undefined) endTurn(turnId, playedAtMs, { "syrinx.interrupted": false });
+  };
+  session.bus.on("tts.audio", ({ contextId }) => {
+    const turn = turns.get(contextId);
+    if (!turn) return;
+    turn.isSpoken = false;
+    delete turn.playedAtMs;
+  });
+  session.bus.on("tts.end", ({ contextId }) => {
+    const turn = turns.get(contextId);
+    if (turn) turn.isSpoken = true;
+    endTurnOnceHeard(contextId);
+  });
   session.bus.on("tts.playout_progress", ({ contextId, complete, timestampMs }) => {
-    if (complete) endTurn(contextId, timestampMs, { "syrinx.interrupted": false });
+    const turn = turns.get(contextId);
+    if (turn && complete) turn.playedAtMs = timestampMs;
+    endTurnOnceHeard(contextId);
   });
   session.bus.on("interrupt.tts", ({ contextId, timestampMs }) => endTurn(contextId, timestampMs, { "syrinx.interrupted": true }));
   session.on("closed", ({ tsMs, reason, failed }) => {

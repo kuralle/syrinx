@@ -81,6 +81,36 @@ describe("traceCall", () => {
     expect(attribute(call, "session.id")).toBe("call-1");
   });
 
+  it("keeps a turn together when its first words were played before the rest is ready", async () => {
+    const { session, tracing, spans, named } = await tracedCall();
+    const { bus } = session;
+    const say = (text: string) => {
+      pushPacket(bus, "llm.delta", "turn-1", { text }, Date.now());
+      pushPacket(bus, "tts.audio", "turn-1", { audio: new Uint8Array(3200), sampleRateHz: 16000 }, Date.now());
+    };
+    const played = (playedOutMs: number) => pushPacket(bus, "tts.playout_progress", "turn-1", { playedOutMs, complete: true }, Date.now());
+    pushPacket(bus, "eos.turn_complete", "turn-1", { text: "Refund order 7.", transcripts: [] }, Date.now());
+    await pause(5);
+    say("Okay.");
+    await pause(5);
+    played(100);
+    pushPacket(bus, "llm.tool_call", "turn-1", { toolId: "c1", toolName: "refund", toolArgs: {} }, Date.now());
+    await pause(5);
+    pushPacket(bus, "llm.tool_result", "turn-1", { toolId: "c1", toolName: "refund", result: "done" }, Date.now());
+    say("It is refunded.");
+    pushPacket(bus, "llm.done", "turn-1", { text: "Okay. It is refunded." }, Date.now());
+    await pause(5);
+    played(200);
+    pushPacket(bus, "tts.end", "turn-1", {}, Date.now());
+    await pause(5);
+
+    expect(spans.filter(({ name }) => name === "turn")).toHaveLength(1);
+    expect(named("execute_tool refund").parentSpanId).toBe(named("turn").spanId);
+    expect(attribute(named("turn"), "syrinx.interrupted")).toBe(false);
+    await session.close();
+    await tracing.flush();
+  });
+
   it("sends no words of the call by default", async () => {
     const { session, tracing, spans, answer } = await tracedCall();
     await answer();
