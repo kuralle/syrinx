@@ -275,6 +275,7 @@ Bind `CallCounter` as `CALL_COUNTER` and add it to `new_sqlite_classes` in a new
 - **Browser calls** above the limit get an `error` message with the category `call_refused`, and the socket closes with code `1013`.
 - **Phone calls** should hear a sentence instead. In your `/incoming-call` route, compare `await callLimit(env).counter.activeCalls()` with `maxCalls`, and answer with `<Say>` when the lines are full. The reference Worker does this.
 - **A limit for each customer** needs only another name: `getByName(customerId)`.
+- **A browser that disconnects** keeps its place for 15 seconds, so that it can come back to the same call.
 - **A call whose Worker stopped** frees its place after 90 seconds.
 - **If the counter does not answer**, the call is taken and an error is logged.
 
