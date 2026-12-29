@@ -111,7 +111,7 @@ Not yet for the 1.2 seconds we were asked for. We made nine full calls with a co
 | Browser | 34 | 1.96 s | 2.90 s |
 | Simulated phone line | 17 | 2.07 s | 2.54 s |
 
-We made these calls before the last changes. Three more calls after them, with nine turns, had a median of 1.84 s and took 3.25 s at most.
+We made these calls before the last changes. After them, we made 11 more calls with 33 turns. The median was 1.89 s. One turn took 8.7 s, because the model needed 6.8 s to start. That happens now and then on Workers AI. Nine of these calls were in the browser: eight orders were placed exactly right, and one was still open when the test ended. We could not repeat that one in six more tries.
 
 The agent ran on a laptop with `wrangler dev` and called the models over the internet. We have not measured it deployed.
 
