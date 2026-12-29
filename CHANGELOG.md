@@ -2,6 +2,10 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## 9.0.1 — 2026-12-29
+
+The documentation moved to [syrinx.kuralle.com](https://syrinx.kuralle.com). The README of each package on npm now links there. The code is the same as in 9.0.0.
+
 ## 9.0.0 — 2026-12-29
 
 An interruption no longer makes an agent pay twice, calls can be traced and limited, and there is a template for taking orders.

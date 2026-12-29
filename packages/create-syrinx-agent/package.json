@@ -1,6 +1,6 @@
 {
   "name": "create-syrinx-agent",
-  "version": "9.0.0",
+  "version": "9.0.1",
   "private": false,
   "description": "Scaffold a Syrinx voice agent project — STT/TTS/reasoner/transport picked by flag, one generator instead of enumerated templates",
   "keywords": [
