@@ -2,6 +2,17 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## 9.0.2 — 2026-12-29
+
+### Fixed
+
+- **An agent that uses Deepgram Flux no longer hears words in background noise.** Flux sends guesses before it decides that somebody is speaking. The plugin passed them on as the caller's words, so noise could cut off the agent, which then waited for the end of a sentence that nobody had started. Words now count from `StartOfTurn` to `EndOfTurn`.
+- **A loud noise in the browser no longer cuts off the agent.** The browser client told the server to stop after 0.28 seconds of any loud sound, such as a fan. It now turns the reply down at once, and only the server stops it. If the server does not, the volume comes back. `minSpeechMs` in `bargeIn` is now 120 by default.
+- **A call no longer goes silent when a speech recogniser takes its guess back.** This can happen with any recogniser in noise: a guessed word stops the agent, and no turn follows. After 5 seconds without new words, the session now asks the recogniser to finish. If no turn comes, the agent says `repeatRequestText`. After every interruption the idle question ("Are you still there?") is ready again; before, it was switched off until the next turn.
+- **Deepgram Nova ends a turn in steady noise.** In our test with loud noise it heard the word but never ended the turn. `utterance_end_ms` is now 1000 by default when Nova ends the turns.
+- **Grok speech-to-text stays connected when a turn is finished early.** The plugin sent `audio.done`, which closes the connection. It now sends `finalize`.
+- The order-taking example shows the name of the microphone and its level during a call, so a silent microphone is easy to see.
+
 ## 9.0.1 — 2026-12-29
 
 The documentation moved to [syrinx.kuralle.com](https://syrinx.kuralle.com). The README of each package on npm now links there. The code is the same as in 9.0.0.

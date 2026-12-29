@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/guardrails",
-  "version": "9.0.1",
+  "version": "9.0.2",
   "private": false,
   "description": "Yes/no guardrails for Syrinx voice agents: check a turn, a tool call or a confirmation with a small decision model",
   "keywords": [

@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/test",
-  "version": "9.0.1",
+  "version": "9.0.2",
   "private": false,
   "description": "Scripted fake STT/TTS/LLM plugins for testing Syrinx voice pipelines",
   "keywords": [
