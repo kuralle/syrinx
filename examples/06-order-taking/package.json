@@ -1,0 +1,41 @@
+{
+  "name": "@kuralle-syrinx-example/06-order-taking",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "test": "vitest run",
+    "callers": "tsx eval/callers.ts",
+    "bundle": "esbuild web/app.ts --bundle --format=esm --minify --target=es2022 --outfile=public/app.js",
+    "dev": "wrangler dev",
+    "dry-run": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@kuralle-agents/cf-agent": "^0.31.1",
+    "@kuralle-agents/core": "^0.31.1",
+    "@kuralle-syrinx/aisdk": "^8.2.0",
+    "@kuralle-syrinx/browser-client": "^8.2.0",
+    "@kuralle-syrinx/cf-agents": "^8.2.0",
+    "@kuralle-syrinx/core": "^8.2.0",
+    "@kuralle-syrinx/deepgram": "^8.2.0",
+    "@kuralle-syrinx/guardrails": "^8.2.0",
+    "@kuralle-syrinx/kuralle": "^8.2.0",
+    "@kuralle-syrinx/silero-vad": "^8.2.0",
+    "agents": "^0.38.1",
+    "ai": "^7.0.0",
+    "workers-ai-provider": "^4.0.1",
+    "zod": "^4.1.8"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260625.1",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.1",
+    "tsx": "^4.20.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.6",
+    "wrangler": "4.105.0"
+  }
+}

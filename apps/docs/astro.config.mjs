@@ -43,6 +43,7 @@ export default defineConfig({
             { slug: 'introduction' },
             { slug: 'getting-started/quickstart' },
             { slug: 'getting-started/run-it-locally' },
+            { slug: 'getting-started/take-orders' },
           ],
         },
         {
@@ -98,7 +99,10 @@ export default defineConfig({
         },
         {
           label: 'Engineering Blog',
-          items: [{ slug: 'blog/sub-second-cascaded-voice-on-cloudflare-workers' }],
+          items: [
+            { slug: 'blog/menu-in-the-prompt-rules-in-code' },
+            { slug: 'blog/sub-second-cascaded-voice-on-cloudflare-workers' },
+          ],
         },
       ],
     }),

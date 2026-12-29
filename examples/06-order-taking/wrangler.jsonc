@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "order-taking",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "build": { "command": "npm run bundle", "watch_dir": "web" },
+  "assets": { "directory": "public" },
+  "ai": { "binding": "AI" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "OrderDesk", "class_name": "OrderDesk" },
+      { "name": "PhoneDesk", "class_name": "PhoneDesk" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OrderDesk", "PhoneDesk"] }],
+  "observability": { "enabled": true }
+}

@@ -118,7 +118,7 @@ export default {
 
 The endpoint accepts any connection. Check who is calling before you call `routeAgentRequest`.
 
-The code is in [`examples/04-kuralle-text-and-voice`](https://github.com/kuralle/syrinx/tree/main/examples/04-kuralle-text-and-voice). [`examples/05-kitchen-sink`](https://github.com/kuralle/syrinx/tree/main/examples/05-kitchen-sink) is a larger one, with every model on Cloudflare Workers AI.
+The code is in [`examples/04-kuralle-text-and-voice`](https://github.com/kuralle/syrinx/tree/main/examples/04-kuralle-text-and-voice). [`examples/05-kitchen-sink`](https://github.com/kuralle/syrinx/tree/main/examples/05-kitchen-sink) is a larger one, with every model on Cloudflare Workers AI. To take orders by phone and chat, start from the [order-taking template](/getting-started/take-orders/).
 
 ## What the agent remembers
 

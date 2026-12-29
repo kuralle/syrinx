@@ -26,6 +26,7 @@ Facts to get right when you write code with Syrinx:
 - [Introduction](https://syrinx.asyncdot.com/introduction/): What Syrinx does and which pipeline to choose
 - [Quickstart](https://syrinx.asyncdot.com/getting-started/quickstart/): Build and talk to an agent from npm packages
 - [Run it locally](https://syrinx.asyncdot.com/getting-started/run-it-locally/): Run the example agent from the repository
+- [Take orders by phone and chat](https://syrinx.asyncdot.com/getting-started/take-orders/): Set up the order-taking template with your own menu, rules, webhook and phone number
 
 ## Concepts
 
@@ -72,6 +73,7 @@ Facts to get right when you write code with Syrinx:
 
 ## Engineering blog
 
+- [Keep the menu in the prompt and the rules in code](https://syrinx.asyncdot.com/blog/menu-in-the-prompt-rules-in-code/): An order-taking agent measured against a prompt-only version, with the design, mistakes and timing
 - [Sub-second cascaded voice on Cloudflare Workers](https://syrinx.asyncdot.com/blog/sub-second-cascaded-voice-on-cloudflare-workers/): Measured latency breakdown, the reasoning effort trap, Talker and Thinker code, and an SOP to get under 1 second
 
 ## Repository

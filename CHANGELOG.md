@@ -2,6 +2,10 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## Unreleased
+
+- **Template `06-order-taking`:** a Kuralle agent that takes orders by phone and chat, with 50 products, rules in code, and 60 test callers. See the [tutorial](https://syrinx.asyncdot.com/getting-started/take-orders/).
+
 ## 8.2.0 — 2026-12-29
 
 The agent no longer hears itself on loudspeakers, and a voice agent can run entirely on Cloudflare Workers AI.

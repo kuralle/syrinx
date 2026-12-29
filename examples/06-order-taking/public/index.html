@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Green Basket orders</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main>
+      <section class="talk" aria-label="Conversation">
+        <header>
+          <div>
+            <h1>Green Basket</h1>
+            <p id="state" role="status">Call or write to order</p>
+          </div>
+          <button id="call" type="button">Call</button>
+        </header>
+        <ol id="conversation">
+          <li class="hint">Try "a kilo of tomatoes and some eggs", then change your mind.</li>
+        </ol>
+        <form id="chat">
+          <input id="message" name="message" autocomplete="off" placeholder="Write your order" aria-label="Message" />
+          <button type="submit" class="quiet">Send</button>
+        </form>
+      </section>
+
+      <aside aria-label="Your order">
+        <h2>Your order</h2>
+        <ul id="items"></ul>
+        <p id="total"></p>
+        <div id="placed"></div>
+        <button id="new-person" type="button" class="link">Start as a new customer</button>
+      </aside>
+    </main>
+  </body>
+</html>
