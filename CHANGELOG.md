@@ -11,6 +11,7 @@ An interruption no longer makes an agent pay twice, calls can be traced and limi
 - **A tool that has started finishes when the caller interrupts.** The next turn waits for its result and sees it. Before, the tool was cancelled and forgotten, so the model called it again. In a live test, a caller interrupted a 3-second refund and asked again. With 8.2.0, 20 of 20 callers were refunded twice. Now none are. Tools that only read can still stop at once: name them in `interruptibleTools`. This works for the AI SDK, Mastra and realtime models. See [When the caller interrupts a tool](https://syrinx.asyncdot.com/guides/building-a-voice-agent/#when-the-caller-interrupts-a-tool).
 - **`kuralle` and `guardrails`:** need Kuralle 0.32 or later, which does the same for Kuralle tools.
 - **`recorder`:** `events.jsonl` hides the keys that the caller and the agent press. Set `recordKeypadDigits: true` to record them.
+- **`guardrails`:** `workersAiDecisions` calls `ai.run` with `returnRawResponse: true` and expects a `Response`. This matters only if you pass your own `ai` object.
 - **Keypad digits are gone from metrics:** `<carrier>.dtmf.before_start` and `dtmf.unparsed` have the value `1`, and `carrier.dtmf_send.built` holds `digitCount`.
 - **`core`:** `MetricsExporter` has no `startSpan`. Syrinx never called it. Use `traceCall`.
 - **Reference Worker:** the Twilio address is `/twilio/<id>`. Twilio removes the query, so with `/twilio?sessionId=<id>` the session ID was lost.
@@ -27,6 +28,7 @@ An interruption no longer makes an agent pay twice, calls can be traced and limi
 
 ### Fixed
 
+- **`guardrails`:** `workersAiDecisions` no longer loses an answer when another Workers AI call starts at the same time. The cause is a [fault in Cloudflare's binding](https://github.com/cloudflare/workerd/issues/8203), fixed there on 24 December 2026. With `workers-ai-provider`, an agent's reply could also come back empty. The examples now use `createAI` from `agents/models/ai-sdk`: 36 of 36 overlapping calls worked, where 21 of 36 had failed before.
 - **`turn_latency` on phone calls:** when a turn ended before the detector noticed silence, the next turn was measured from the end of the previous one. It could be reported up to 5 seconds too long.
 
 ## 8.2.0 — 2026-12-29

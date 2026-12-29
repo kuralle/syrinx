@@ -92,6 +92,15 @@ endpointingOwner: 'provider_stt',
 
 `nova` and `flux` take the keys above, without `api_key`. Workers AI accepts one `keyterm`.
 
+For the language model on Workers AI, use [`createAI` from `agents/models/ai-sdk`](https://developers.cloudflare.com/agents/models/ai-sdk/), not the deprecated `workers-ai-provider`:
+
+```ts
+const model = createAI({ binding: env.AI, collectLog: false })("@cf/google/gemma-4-26b-a4b-it");
+```
+
+- **Overlapping calls:** in Workers runtimes from before 25 December 2026, two calls on `env.AI` at the same time could [mix up their options](https://github.com/cloudflare/workerd/issues/8203). A reply could come back empty when a speech connection opened during it. Syrinx and `createAI` ask for responses in a way that is safe on every version.
+- **Logs:** `createAI` sends requests through AI Gateway, which can store them. `collectLog: false` keeps the words of a call out of its logs.
+
 ## ElevenLabs Scribe
 
 `ElevenLabsSTTPlugin` from `@kuralle-syrinx/elevenlabs`.

@@ -8,7 +8,7 @@ import { decisionConfirmation, guardReasoner, workersAiDecisions } from "@kurall
 import { fromKuralleRuntime } from "@kuralle-syrinx/kuralle";
 import { SileroVADPlugin } from "@kuralle-syrinx/silero-vad";
 import { VoiceIsolation } from "@kuralle-syrinx/voice-isolation";
-import { createWorkersAI } from "workers-ai-provider";
+import { createAI } from "agents/models/ai-sdk";
 import type { Diary, Visit } from "./diary.js";
 import { clinicKnowledge } from "./knowledge.js";
 import { receptionist } from "./receptionist.js";
@@ -59,9 +59,9 @@ class Desk extends KuralleAgent<Env> implements Diary {
   }
 
   protected override getAgents() {
-    const gemma = createWorkersAI({ binding: this.env.AI })(LANGUAGE_MODEL, {
+    const gemma = createAI({ binding: this.env.AI, collectLog: false })(LANGUAGE_MODEL, {
       sessionAffinity: this.getDurableObjectId(),
-      chat_template_kwargs: { enable_thinking: false },
+      chatTemplateKwargs: { enable_thinking: false },
     });
     const model = hedgeModel(gemma, { afterMs: 1_000 });
     return [receptionist({ model, diary: this, hangUp: (callerSaid) => this.#hangUp(callerSaid) })];

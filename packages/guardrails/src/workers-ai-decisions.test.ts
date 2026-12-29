@@ -6,13 +6,13 @@ const QUESTIONS = [
   { name: "urgent", instructions: "Is it urgent?" },
 ];
 
-function answering(response: unknown) {
+function answering(response: unknown, status = 200) {
   const runs: unknown[] = [];
   const decide = workersAiDecisions({
     ai: {
-      run: async (model, input) => {
-        runs.push({ model, input });
-        return response;
+      run: async (model, input, options) => {
+        runs.push({ model, input, options });
+        return Response.json(response, { status });
       },
     },
   });
@@ -34,11 +34,16 @@ describe("workersAiDecisions", () => {
             urgent: { type: "noul", instructions: "Is it urgent?" },
           },
         },
+        options: { returnRawResponse: true },
       },
     ]);
   });
 
+  it("says why Workers AI refused", async () => {
+    await expect(answering({ errors: ["overloaded"] }, 429).ask()).rejects.toThrow('429: {"errors":["overloaded"]}');
+  });
+
   it("fails when the model sends no answers", async () => {
-    await expect(answering({ errors: ["overloaded"] }).ask()).rejects.toThrow("without answers");
+    await expect(answering({}).ask()).rejects.toThrow("without answers");
   });
 });
