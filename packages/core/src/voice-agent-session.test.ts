@@ -602,6 +602,23 @@ describe("VoiceAgentSession", () => {
       ]);
     });
 
+    it("does not count from the end of an earlier turn's speech when that end was noticed late", async () => {
+      const { session, events } = await startLatencySession();
+      const t0 = 800_000;
+      pushPacket(session.bus, "vad.speech_ended", "turn-2", {}, t0);
+      await sleep(5);
+      pushPacket(session.bus, "vad.speech_started", "turn-2", { confidence: 1 }, t0 + 4_000);
+      await sleep(5);
+      completeTurn(session, "turn-2", "two of those please", t0 + 5_000);
+      await sleep(5);
+      pushPacket(session.bus, "llm.delta", "turn-2", { text: "Two added." }, t0 + 5_800);
+      await sleep(5);
+      pushAudio(session, "turn-2", SILENT_10MS, t0 + 6_000);
+      pushPacket(session.bus, "tts.end", "turn-2");
+      await sleep(20);
+      expect(events).toEqual([expect.objectContaining({ ttfaMs: 1_000, anchor: "eos" })]);
+    });
+
     it("still emits turn_latency when a barge-in interrupts before tts.end", async () => {
       const { session, events } = await startLatencySession();
 

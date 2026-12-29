@@ -126,10 +126,10 @@ describe("HistoryCompactor — managed transition", () => {
 
     expect(t.turns.at(-1)!.messages).toEqual([
       SEED,
-      { role: "user", content: "Turn 3 text." },
-      { role: "assistant", content: "ok" },
-      { role: "user", content: "Turn 4 text." },
-      { role: "assistant", content: "ok" },
+      { role: "user", content: "Turn 3 text.", turnId: "turn-3" },
+      { role: "assistant", content: "ok", turnId: "turn-3" },
+      { role: "user", content: "Turn 4 text.", turnId: "turn-4" },
+      { role: "assistant", content: "ok", turnId: "turn-4" },
     ]);
     await t.close();
     expect(t.persisted()).toHaveLength(11);

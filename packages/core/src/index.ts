@@ -205,7 +205,6 @@ export {
   type TurnLocalizationVerdict,
   type TurnLocalizationSignals,
   localizeTurn,
-  type SpanHandle,
   type MetricsExporter,
   noopMetricsExporter,
   InMemoryMetricsExporter,
@@ -409,6 +408,14 @@ export {
 } from "./history-compaction.js";
 
 export { HedgedReasoner, type HedgedReasonerOptions } from "./reasoner-hedge.js";
+export {
+  traceCall,
+  type CallTracing,
+  type CallTracingOptions,
+  type TraceSpan,
+  type TraceValue,
+} from "./call-tracing.js";
+export { ToolRuns, finishStartedTools, type ReadTurnOptions, type ToolInterruptionOptions } from "./tool-runs.js";
 
 export {
   RoutingReasoner,

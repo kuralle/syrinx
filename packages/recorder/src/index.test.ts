@@ -7,6 +7,7 @@ import { pushPacket } from "@kuralle-syrinx/core/testing";
 import {
   VoiceSessionRecorder,
   validateVoiceSessionRecorderManifest,
+  type RecorderPrivacyOptions,
   type VoiceSessionRecorderManifest,
 } from "./index.js";
 
@@ -17,11 +18,11 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-async function openRecorder(config: PluginConfig = {}) {
+async function openRecorder(config: PluginConfig = {}, privacy: RecorderPrivacyOptions = {}) {
   const dir = await mkdtemp(join(tmpdir(), "syrinx-recorder-"));
   tempDirs.push(dir);
   const bus = new PipelineBusImpl();
-  const recorder = new VoiceSessionRecorder();
+  const recorder = new VoiceSessionRecorder(privacy);
   await recorder.initialize(bus, { output_dir: dir, ...config });
   const read = (file: string): Promise<Buffer> => readFile(join(dir, file));
   return {
@@ -97,6 +98,47 @@ describe("VoiceSessionRecorder", () => {
       }),
       expect.objectContaining({ route: "Critical", kind: "interrupt.tts" }),
     ]);
+  });
+
+  async function recordedEvents(privacy: RecorderPrivacyOptions): Promise<string> {
+    const { bus, recorder, read } = await openRecorder({}, privacy);
+    pushPacket(bus, "dtmf.received", "turn-1", { digit: "7", rawDigit: "7", provider: "twilio" });
+    pushPacket(bus, "dtmf.send", "turn-1", { digits: "4242" });
+    pushPacket(bus, "stt.result", "turn-1", { text: "My card is on file.", confidence: 1 });
+    pushPacket(bus, "llm.tool_call", "turn-1", { toolId: "c1", toolName: "find_card", toolArgs: {} });
+    await recorder.close();
+    return (await read("events.jsonl")).toString("utf8");
+  }
+
+  it("hides the keys that the caller and the agent press", async () => {
+    const events = await recordedEvents({});
+    expect(events).toContain("dtmf.received");
+    for (const digits of ['"7"', "4242"]) {
+      expect(events).not.toContain(digits);
+      expect(await recordedEvents({ recordKeypadDigits: true })).toContain(digits);
+    }
+  });
+
+  it("writes only what the redact function returns", async () => {
+    const events = await recordedEvents({
+      redact: (packet) => {
+        if (packet.kind === "llm.tool_call") return null;
+        return packet.kind === "stt.result" ? { ...packet, text: "[hidden]" } : packet;
+      },
+    });
+    expect(events).toContain('"text":"[hidden]"');
+    for (const hidden of ["on file", "find_card", "4242"]) expect(events).not.toContain(hidden);
+  });
+
+  it("writes nothing for a packet whose redaction fails, and says so on close", async () => {
+    const { bus, recorder, read } = await openRecorder({}, {
+      redact: () => {
+        throw new Error("redaction failed");
+      },
+    });
+    pushPacket(bus, "stt.result", "turn-1", { text: "My card is on file.", confidence: 1 });
+    await expect(recorder.close()).rejects.toThrow("redaction failed");
+    expect((await read("events.jsonl")).toString("utf8")).toBe("");
   });
 
   it("flushes user and assistant audio files on close", async () => {

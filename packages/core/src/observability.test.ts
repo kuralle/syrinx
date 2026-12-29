@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   InMemoryMetricsExporter,
@@ -28,17 +28,6 @@ describe("InMemoryMetricsExporter", () => {
         tags: { sessionId: "s1", boundary: "agent_audio_done" },
       },
     ]);
-  });
-
-  it("records non-negative span duration on end", () => {
-    vi.useFakeTimers();
-    const exporter = new InMemoryMetricsExporter();
-    const handle = exporter.startSpan("turn.process", { sessionId: "s1" });
-    vi.advanceTimersByTime(10);
-    handle.end();
-    expect(exporter.spans).toHaveLength(1);
-    expect(exporter.spans[0]?.durationMs).toBeGreaterThanOrEqual(0);
-    vi.useRealTimers();
   });
 });
 

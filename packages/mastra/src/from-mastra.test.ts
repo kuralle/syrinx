@@ -138,11 +138,10 @@ describe("fromMastraAgent", () => {
 
   it("resume turn calls resumeStream instead of stream", async () => {
     const agent = fakeAgent([textDelta("Done."), finish("stop")]);
-    const { signal } = baseTurn();
-    const parts = await collect(agent, { signal, resume: { runId: "run-1", data: { approved: true } } });
+    const parts = await collect(agent, { resume: { runId: "run-1", data: { approved: true } } });
 
     expect(agent.stream).not.toHaveBeenCalled();
-    expect(agent.resumeStream.mock.calls).toEqual([[{ approved: true }, { runId: "run-1", abortSignal: signal }]]);
+    expect(agent.resumeStream.mock.calls).toEqual([[{ approved: true }, { runId: "run-1", abortSignal: expect.any(AbortSignal) }]]);
     expect(parts).toEqual([
       { type: "text-delta", text: "Done." },
       { type: "finish", reason: "stop", text: "Done." },

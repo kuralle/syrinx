@@ -53,7 +53,7 @@ Use `<Connect><Stream>`, not `<Start><Stream>`. Only `<Connect>` lets the agent 
 
 ## Check the webhook signature
 
-Twilio signs each webhook. Reject requests whose signature does not match:
+Twilio signs each webhook. Reject requests whose signature does not match. On Workers, import the function from `@kuralle-syrinx/server-websocket/edge-twilio`:
 
 ```ts
 import { validateTwilioSignature } from '@kuralle-syrinx/server-websocket';
@@ -107,6 +107,8 @@ export class PhoneAgent extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
   }),
 }) {}
 ```
+
+Twilio removes the query from the stream address. Put the call's ID in the path instead, for example `wss://<your-host>/twilio/<CallSid>`, and read it with the `sessionId` option.
 
 The reference Worker already includes this class and an `/incoming-call` route. See [Deploy on Cloudflare Workers](/guides/deploy-on-cloudflare/).
 

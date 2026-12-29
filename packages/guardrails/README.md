@@ -8,7 +8,7 @@ Yes/no checks for a [Syrinx](https://github.com/kuralle/syrinx) voice agent. A s
 npm install @kuralle-syrinx/guardrails @kuralle-syrinx/core
 ```
 
-`@kuralle-agents/core` is an optional peer dependency. You need version `0.31.0` or later, below `1.0.0`, only for `decisionConfirmation`.
+`@kuralle-agents/core` is an optional peer dependency. You need version `0.32.0` or later, below `1.0.0`, only for `decisionConfirmation`.
 
 ## Use
 

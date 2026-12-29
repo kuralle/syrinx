@@ -3,11 +3,12 @@ title: Observability
 description: Measure latency, usage and errors in a Syrinx voice agent with session events, a metrics exporter and the packet bus.
 ---
 
-Syrinx reports measurements in three ways. Pick the one that fits.
+Syrinx reports measurements in four ways. Pick the one that fits.
 
 | You want | Use |
 |---|---|
 | Latency and errors for one call | Session events |
+| One timeline per call, in Langfuse, Honeycomb, Grafana or another tracing tool | `traceCall` |
 | Dashboards and alerts | A `MetricsExporter` |
 | Every detail | `metric.conversation` packets on the bus |
 
@@ -86,6 +87,46 @@ They arrive as `metric.conversation` packets. Browser clients also receive the t
 
 The `session_start` event reports `totalMs`, `transportMs`, `admissionMs`, `pluginInitMs` and `unattributedMs`. High `pluginInitMs` usually means a provider was slow to connect.
 
+## Trace each call
+
+`traceCall` sends every call to a tracing tool that accepts OpenTelemetry over HTTP. It needs no OpenTelemetry package and works on Node.js and Workers. Call it before `session.start()`:
+
+```ts
+import { traceCall, type VoiceAgentSession } from '@kuralle-syrinx/core';
+
+export function trace(session: VoiceAgentSession, sessionId: string) {
+  return traceCall(session, {
+    endpoint: 'https://otel.example.com',
+    headers: { authorization: `Bearer ${process.env.OTEL_TOKEN ?? ''}` },
+    sessionId,
+    serviceName: 'order-line',
+  });
+}
+```
+
+With `withVoice`, return the same options, without `sessionId`, from `tracing: (env) => ({ … })`.
+
+| Span | Covers |
+|---|---|
+| `call` | The whole call, with its end reason, token counts and errors |
+| `turn` | From the end of the caller's speech to the end of the reply, with `syrinx.ttfa_ms` and `syrinx.interrupted` |
+| `end_of_turn`, `model`, `first_sentence`, `voice` | The steps before the first sound. `model` includes the tools |
+| `execute_tool <name>` | One tool call |
+
+Each turn is sent when it ends, and the call when it closes.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `endpoint` | Required | The collector's address. `/v1/traces` is added if it is missing |
+| `sessionId` | Required | Added to `call` and `turn` as `session.id` |
+| `headers` | None | For example, the login of your tracing tool |
+| `serviceName` | `syrinx` | The name of your service |
+| `includeText` | `false` | Also send what was said, tool arguments, tool results and error messages |
+| `redact` | None | Receives each span. Return a changed span, or `null` to drop it |
+| `onError` | Logs the error | Called when an export fails. The call goes on |
+
+Without `includeText`, no words of the call leave your server. The result has `traceId` and `flush()`. On Node.js, wait for `flush()` after `session.close()` if the process then exits.
+
 ## Send metrics to your backend
 
 Implement `MetricsExporter` and pass it to the session:
@@ -96,10 +137,6 @@ import { VoiceAgentSession, type MetricsExporter } from '@kuralle-syrinx/core';
 const exporter: MetricsExporter = {
   observeCounter: (name, value, tags) => console.log('counter', name, value, tags),
   observeHistogram: (name, valueMs, tags) => console.log('histogram', name, valueMs, tags),
-  startSpan: (name) => {
-    const startedAt = Date.now();
-    return { end: () => console.log('span', name, Date.now() - startedAt) };
-  },
 };
 
 export const session = new VoiceAgentSession({
@@ -119,7 +156,7 @@ export const session = new VoiceAgentSession({
 
 Each metric has a `layer` tag: `infrastructure` or `conversation`. It separates provider and network faults from problems with the dialogue. Do not add session or turn IDs as tags. They create a new time series for every call.
 
-For tests, `InMemoryMetricsExporter` keeps everything in `counters`, `histograms` and `spans`.
+For tests, `InMemoryMetricsExporter` keeps everything in `counters` and `histograms`.
 
 ## Useful conversation metrics
 

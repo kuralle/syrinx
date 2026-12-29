@@ -9,6 +9,8 @@ interface HistoryRow {
   role: string;
   content: string;
   tool_call_id: string | null;
+  tool_name: string | null;
+  tool_args: string | null;
 }
 
 interface HandleRow {
@@ -23,8 +25,15 @@ export class SqliteReasonerSessionStore implements ReasonerSessionStore {
       role TEXT NOT NULL,
       content TEXT NOT NULL,
       tool_call_id TEXT,
+      tool_name TEXT,
+      tool_args TEXT,
       PRIMARY KEY (session_id, seq)
     )`;
+    const columns = this.sql<{ name: string }>`PRAGMA table_info(syrinx_reasoner_history)`.map(({ name }) => name);
+    if (!columns.includes("tool_name")) {
+      this.sql`ALTER TABLE syrinx_reasoner_history ADD COLUMN tool_name TEXT`;
+      this.sql`ALTER TABLE syrinx_reasoner_history ADD COLUMN tool_args TEXT`;
+    }
     this.sql`CREATE TABLE IF NOT EXISTS syrinx_resume_handle (
       session_id TEXT PRIMARY KEY,
       handle TEXT NOT NULL
@@ -33,12 +42,14 @@ export class SqliteReasonerSessionStore implements ReasonerSessionStore {
 
   load(sessionId: string): readonly ReasonerMessage[] {
     const rows = this.sql<HistoryRow>`
-      SELECT role, content, tool_call_id FROM syrinx_reasoner_history
+      SELECT role, content, tool_call_id, tool_name, tool_args FROM syrinx_reasoner_history
       WHERE session_id = ${sessionId} ORDER BY seq ASC`;
     return rows.map((row) => ({
       role: row.role as ReasonerMessage["role"],
       content: row.content,
       ...(row.tool_call_id ? { toolCallId: row.tool_call_id } : {}),
+      ...(row.tool_name ? { toolName: row.tool_name } : {}),
+      ...(row.tool_args ? { toolArgs: JSON.parse(row.tool_args) as Record<string, unknown> } : {}),
     }));
   }
 
@@ -49,8 +60,9 @@ export class SqliteReasonerSessionStore implements ReasonerSessionStore {
     this.sql`DELETE FROM syrinx_reasoner_history WHERE session_id = ${sessionId} AND seq >= ${unchanged}`;
     messages.slice(unchanged).forEach((message, offset) => {
       const seq = unchanged + offset;
-      this.sql`INSERT INTO syrinx_reasoner_history (session_id, seq, role, content, tool_call_id)
-        VALUES (${sessionId}, ${seq}, ${message.role}, ${message.content}, ${message.toolCallId ?? null})`;
+      const { role, content, toolCallId = null, toolName = null, toolArgs } = message;
+      this.sql`INSERT INTO syrinx_reasoner_history (session_id, seq, role, content, tool_call_id, tool_name, tool_args)
+        VALUES (${sessionId}, ${seq}, ${role}, ${content}, ${toolCallId}, ${toolName}, ${toolArgs ? JSON.stringify(toolArgs) : null})`;
     });
   }
 

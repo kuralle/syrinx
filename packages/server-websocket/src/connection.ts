@@ -1,3 +1,4 @@
+import { CallRefusedError } from "./call-refused.js";
 import { SessionState, TimerScheduler, type Scheduler, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import type { ManagedSocket, SocketData } from "@kuralle-syrinx/ws";
 import type { ManagedSession, SessionStore } from "./session-store.js";
@@ -56,6 +57,7 @@ export type ConnectionErrorCategory =
   | "session_timeout"
   | "idle_timeout"
   | "startup_timeout"
+  | "call_refused"
   | "initialization";
 
 export interface SessionLink {
@@ -247,6 +249,11 @@ export async function runConnection(
     if (startupTimedOut) {
       void created?.close().catch(() => undefined);
       void lease.then((late) => releaseLease(late.managed, 0)).catch(() => undefined);
+    }
+    if (err instanceof CallRefusedError) {
+      sendError("call_refused", err.message);
+      shutdown(1013, "try again later");
+      return;
     }
     sendError(startupTimedOut ? "startup_timeout" : "initialization", errorText(err));
     shutdown(1011, "session initialization failed");

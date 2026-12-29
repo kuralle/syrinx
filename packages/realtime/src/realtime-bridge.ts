@@ -9,6 +9,7 @@ import {
   ErrorCategory,
   concatBytes,
   toError,
+  ToolRuns,
   Route,
   userTurnCommitted,
   type DelegateQueryPacket,
@@ -104,6 +105,7 @@ export class RealtimeBridge implements VoicePlugin {
   private response: Response | null = null;
   private sessionAbort: AbortController | null = null;
   private inflight: AbortController | undefined;
+  private readonly toolRuns = new ToolRuns();
   private readonly delegateControllers = new Map<string, AbortController>();
   private delegateTask: Promise<void> | null = null;
   private audioRemainder: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
@@ -409,13 +411,14 @@ export class RealtimeBridge implements VoicePlugin {
     bus.push(Route.Background, delegateQuery);
 
     try {
-      const messages = this.opts.contextProvider?.() ?? [];
-      for await (const part of this.reasoner!.stream({
-        userText,
-        toolArgs: ev.args,
-        messages,
-        signal: controller.signal,
-      })) {
+      const { signal } = controller;
+      await this.toolRuns.finished(signal);
+      const messages = [
+        ...(this.opts.contextProvider?.() ?? []),
+        ...[...this.toolRuns.turnIds].flatMap((toolId) => this.toolRuns.messages(toolId)),
+      ];
+      const parts = this.reasoner!.stream({ userText, toolArgs: ev.args, messages, signal });
+      for await (const part of this.toolRuns.read(ev.toolId, parts, { signal })) {
         switch (part.type) {
           case "text-delta":
             recordPassTtft(Date.now());
@@ -533,6 +536,7 @@ export class RealtimeBridge implements VoicePlugin {
     };
     bus.push(Route.Background, delegateResult);
     if (!controller.signal.aborted) {
+      this.toolRuns.forget(ev.toolId);
       this.injectDelegateAnswer(ev.toolId, this.formatToolResult(answer), nonBlockingDelegate);
     }
   }

@@ -1,5 +1,6 @@
 import { Agent } from "agents";
 import { withVoice } from "@kuralle-syrinx/cf-agents";
+import type { CallCounter } from "@kuralle-syrinx/cf-agents/call-counter";
 import { R2EdgeRecorder } from "@kuralle-syrinx/cf-agents/r2-recorder";
 import {
   createLiveReasoner,
@@ -8,18 +9,31 @@ import {
 } from "./live-session.js";
 import { LOCATION_HINT, healthResponse } from "./placement.js";
 
+export { CallCounter } from "@kuralle-syrinx/cf-agents/call-counter";
+
 export interface Env extends LiveSessionEnv {
+  CALL_COUNTER: DurableObjectNamespace<CallCounter>;
+  MAX_CONCURRENT_CALLS?: string;
   VOICE_CONVERSATIONS: DurableObjectNamespace;
   TWILIO_VOICE_CONVERSATIONS: DurableObjectNamespace;
   TELNYX_VOICE_CONVERSATIONS: DurableObjectNamespace;
   RECORDINGS?: R2Bucket;
 }
 
+const TWILIO_STREAM_PATH = "/twilio/";
+const ALL_LINES_BUSY_TWIML =
+  '<?xml version="1.0" encoding="UTF-8"?>\n<Response><Say>All lines are busy. Please call again in a few minutes.</Say></Response>';
 const INPUT_SAMPLE_RATE_HZ = 16000;
 const OUTPUT_SAMPLE_RATE_HZ = 16000;
 
+function callLimit(env: Env) {
+  const maxCalls = Number(env.MAX_CONCURRENT_CALLS);
+  return maxCalls > 0 ? { counter: env.CALL_COUNTER.getByName("all"), maxCalls } : undefined;
+}
+
 export class VoiceConversation extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
   ...liveCascadedPipeline,
+  callLimit,
   reasoner: (env, ctx) => createLiveReasoner(env, ctx),
   recorder: (env, { sessionId }) =>
     env.RECORDINGS
@@ -34,6 +48,8 @@ export class VoiceConversation extends withVoice<Env, typeof Agent<Env>>(Agent<E
 export class TwilioVoiceConversation extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
   transport: "twilio",
   ...liveCascadedPipeline,
+  callLimit,
+  sessionId: (request) => twilioSessionId(new URL(request.url)),
   reasoner: (env, ctx) => createLiveReasoner(env, ctx),
   inputSampleRateHz: INPUT_SAMPLE_RATE_HZ,
   resumeWindowMs: 15_000,
@@ -42,6 +58,7 @@ export class TwilioVoiceConversation extends withVoice<Env, typeof Agent<Env>>(A
 export class TelnyxVoiceConversation extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
   transport: "telnyx",
   ...liveCascadedPipeline,
+  callLimit,
   reasoner: (env, ctx) => createLiveReasoner(env, ctx),
   inputSampleRateHz: INPUT_SAMPLE_RATE_HZ,
   resumeWindowMs: 15_000,
@@ -52,13 +69,13 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/health") return healthResponse(request);
     if (url.pathname === "/recordings") return await listRecordings(url, env);
-    if (url.pathname === "/incoming-call") return await twilioIncomingCallResponse(request, url);
+    if (url.pathname === "/incoming-call") return await twilioIncomingCallResponse(request, url, env);
     if (url.pathname === "/telnyx-stream-start") return await telnyxStreamStartResponse(request, url);
-    const sessionId = url.searchParams.get("sessionId") ?? crypto.randomUUID();
-    if (url.pathname === "/twilio") {
-      const id = env.TWILIO_VOICE_CONVERSATIONS.idFromName(sessionId);
+    if (url.pathname.startsWith(TWILIO_STREAM_PATH)) {
+      const id = env.TWILIO_VOICE_CONVERSATIONS.idFromName(twilioSessionId(url));
       return await env.TWILIO_VOICE_CONVERSATIONS.get(id, { locationHint: LOCATION_HINT }).fetch(request);
     }
+    const sessionId = url.searchParams.get("sessionId") ?? crypto.randomUUID();
     if (url.pathname === "/telnyx") {
       const id = env.TELNYX_VOICE_CONVERSATIONS.idFromName(sessionId);
       return await env.TELNYX_VOICE_CONVERSATIONS.get(id, { locationHint: LOCATION_HINT }).fetch(request);
@@ -69,16 +86,22 @@ export default {
   },
 };
 
-async function twilioIncomingCallResponse(request: Request, url: URL): Promise<Response> {
+function twilioSessionId(url: URL): string {
+  return decodeURIComponent(url.pathname.slice(TWILIO_STREAM_PATH.length));
+}
+
+async function twilioIncomingCallResponse(request: Request, url: URL, env: Env): Promise<Response> {
   let callSid = url.searchParams.get("CallSid") ?? "";
   if (!callSid && request.method === "POST") {
     const form = await request.formData().catch(() => null);
     const value = form?.get("CallSid");
     if (typeof value === "string") callSid = value;
   }
+  const limit = callLimit(env);
+  if (limit && (await limit.counter.activeCalls()) >= limit.maxCalls) return xmlResponse(ALL_LINES_BUSY_TWIML);
   const sessionId = callSid || crypto.randomUUID();
   const wsScheme = url.protocol === "https:" ? "wss" : "ws";
-  const streamUrl = `${wsScheme}://${url.host}/twilio?sessionId=${encodeURIComponent(sessionId)}`;
+  const streamUrl = `${wsScheme}://${url.host}${TWILIO_STREAM_PATH}${encodeURIComponent(sessionId)}`;
   const twiml = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     "<Response>",
@@ -87,7 +110,7 @@ async function twilioIncomingCallResponse(request: Request, url: URL): Promise<R
     "  </Connect>",
     "</Response>",
   ].join("\n");
-  return new Response(twiml, { headers: { "content-type": "text/xml; charset=utf-8" } });
+  return xmlResponse(twiml);
 }
 
 async function telnyxStreamStartResponse(request: Request, url: URL): Promise<Response> {
@@ -124,13 +147,20 @@ async function telnyxStreamStartResponse(request: Request, url: URL): Promise<Re
     `  <Stream url="${xmlEscape(streamUrl)}" bidirectionalMode="rtp" bidirectionalCodec="${xmlEscape(codec)}" bidirectionalSamplingRate="${xmlEscape(sampleRate)}" />`,
     "</Response>",
   ].join("\n");
-  return new Response(texml, { headers: { "content-type": "text/xml; charset=utf-8" } });
+  return xmlResponse(texml);
+}
+
+function xmlResponse(xml: string): Response {
+  return new Response(xml, { headers: { "content-type": "text/xml; charset=utf-8" } });
 }
 
 function xmlEscape(value: string): string {
-  return value.replace(/[<>&"']/g, (c) =>
-    ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[c] ?? c,
-  );
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
 }
 
 async function listRecordings(url: URL, env: Env): Promise<Response> {

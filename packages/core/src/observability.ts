@@ -55,28 +55,19 @@ export interface MetricTags {
   readonly layer?: ObservabilityLayer;
 }
 
-export interface SpanHandle {
-  end(tags?: MetricTags): void;
-}
-
 export interface MetricsExporter {
   observeHistogram(name: string, valueMs: number, tags: MetricTags): void;
   observeCounter?(name: string, value: number, tags: MetricTags): void;
-  startSpan(name: string, tags: MetricTags): SpanHandle;
 }
 
 export const noopMetricsExporter: MetricsExporter = {
   observeHistogram() {},
   observeCounter() {},
-  startSpan() {
-    return { end() {} };
-  },
 };
 
 export class InMemoryMetricsExporter implements MetricsExporter {
   readonly histograms: Array<{ name: string; valueMs: number; tags: MetricTags }> = [];
   readonly counters: Array<{ name: string; value: number; tags: MetricTags }> = [];
-  readonly spans: Array<{ name: string; tags: MetricTags; durationMs?: number }> = [];
 
   observeHistogram(name: string, valueMs: number, tags: MetricTags): void {
     this.histograms.push({ name, valueMs, tags });
@@ -84,20 +75,5 @@ export class InMemoryMetricsExporter implements MetricsExporter {
 
   observeCounter(name: string, value: number, tags: MetricTags): void {
     this.counters.push({ name, value, tags });
-  }
-
-  startSpan(name: string, tags: MetricTags): SpanHandle {
-    const startMs = monotonicNowMs();
-    const spanIndex = this.spans.length;
-    this.spans.push({ name, tags });
-    return {
-      end: (endTags?: MetricTags) => {
-        this.spans[spanIndex] = {
-          name,
-          tags: endTags ?? tags,
-          durationMs: monotonicNowMs() - startMs,
-        };
-      },
-    };
   }
 }

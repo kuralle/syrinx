@@ -9,6 +9,7 @@ import {
 } from "./edge-host.js";
 import { TwilioProtocol, type TwilioControlOptions, type TwilioStartPayload } from "./twilio-protocol.js";
 
+export { validateTwilioSignature } from "./twilio-auth.js";
 export type { TwilioControlOptions } from "./twilio-protocol.js";
 export {
   createTransferDesk,

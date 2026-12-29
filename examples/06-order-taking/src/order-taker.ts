@@ -80,7 +80,6 @@ export function orderTaker({ model, book }: { model: LanguageModel; book: OrderB
         name: "check_out",
         description: "Read the order back, and place it once the caller has agreed. Call it when they want nothing else, and again when they agree.",
         input: z.object({ name: z.string().nullable().describe("The caller's name, or null if they did not say it") }),
-        interruptible: false,
         execute: async ({ name }, ctx): Promise<Spoken & { placed: boolean }> => {
           const order = book.order();
           const { lines } = order;

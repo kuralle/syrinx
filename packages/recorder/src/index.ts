@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import {
   isRecord,
   Route,
+  toError,
   type PipelineBus,
   type PluginConfig,
   type RecordAssistantAudioDataPacket,
@@ -17,7 +18,14 @@ import { interleaveStereoPcm16, pcm16ToWav } from "./wav.js";
 
 export { interleaveStereoPcm16, pcm16ToWav } from "./wav.js";
 
-export interface VoiceSessionRecorderConfig {
+export type RecordedPacket = VoicePacket & { readonly [field: string]: unknown };
+
+export interface RecorderPrivacyOptions {
+  readonly redact?: (packet: RecordedPacket) => RecordedPacket | null;
+  readonly recordKeypadDigits?: boolean;
+}
+
+export interface VoiceSessionRecorderConfig extends RecorderPrivacyOptions {
   readonly outputDir: string;
   readonly sessionId?: string;
   readonly eventsFile?: string;
@@ -121,6 +129,8 @@ export class VoiceSessionRecorder implements VoicePlugin {
   private closing = false;
   private writeFailure: Error | null = null;
   private filesValue: VoiceSessionRecorderFiles | null = null;
+
+  constructor(private readonly privacy: RecorderPrivacyOptions = {}) {}
 
   get files(): VoiceSessionRecorderFiles | null {
     return this.filesValue;
@@ -244,18 +254,32 @@ export class VoiceSessionRecorder implements VoicePlugin {
   private writeEvent(route: Route, packet: VoicePacket): void {
     const events = this.events;
     if (!events) return;
+    const recorded = this.withoutPrivateValues(packet as RecordedPacket);
+    if (!recorded) return;
 
     const record: PacketRecord = {
       route: Route[route] ?? String(route),
       kind: packet.kind,
       context_id: packet.contextId,
       timestamp_ms: packet.timestampMs,
-      packet: sanitizePacket(packet),
+      packet: sanitizePacket(recorded),
     };
     const line = Buffer.from(`${JSON.stringify(record)}\n`);
     this.eventPackets += 1;
     this.eventBytes += line.byteLength;
     this.writeStreamData(events, line);
+  }
+
+  private withoutPrivateValues(packet: RecordedPacket): RecordedPacket | null {
+    const { redact, recordKeypadDigits } = this.privacy;
+    const recorded = recordKeypadDigits ? packet : withoutKeypadDigits(packet);
+    if (!redact) return recorded;
+    try {
+      return redact(recorded);
+    } catch (err) {
+      this.writeFailure ??= toError(err);
+      return null;
+    }
   }
 
   private recordUserAudio(packet: RecordUserAudioPacket): void {
@@ -567,7 +591,7 @@ export function validateVoiceSessionRecorderManifest(manifest: unknown): string[
 
 class VoiceSessionRecorderWithDefaultConfig extends VoiceSessionRecorder {
   constructor(private readonly defaultConfig: VoiceSessionRecorderConfig) {
-    super();
+    super(defaultConfig);
   }
 
   override async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
@@ -690,6 +714,12 @@ function validateConversationAudio(label: string, audio: Record<string, unknown>
       failures.push(`${label}.durationMs ${String(audio["durationMs"])} did not match ${String(expectedDurationMs)} from byte count/sample rate`);
     }
   }
+}
+
+function withoutKeypadDigits(packet: RecordedPacket): RecordedPacket {
+  if (packet.kind === "dtmf.received") return { ...packet, digit: "[hidden]", rawDigit: "[hidden]" };
+  if (packet.kind === "dtmf.send") return { ...packet, digits: "[hidden]" };
+  return packet;
 }
 
 function sanitizePacket(packet: VoicePacket): Record<string, unknown> {

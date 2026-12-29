@@ -9,7 +9,7 @@ npm install @kuralle-syrinx/kuralle @kuralle-syrinx/aisdk @kuralle-syrinx/core \
   @kuralle-agents/core @ai-sdk/openai
 ```
 
-`@kuralle-agents/core` is a peer dependency. Use version `0.31.0` or later, below `1.0.0`.
+`@kuralle-agents/core` is a peer dependency. Use version `0.32.0` or later, below `1.0.0`.
 
 ## Use
 

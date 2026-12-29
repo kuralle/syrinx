@@ -30,6 +30,8 @@ export interface ReasonerMessage {
   readonly role: "system" | "user" | "assistant" | "tool";
   readonly content: string;
   readonly toolCallId?: string;
+  readonly toolName?: string;
+  readonly toolArgs?: Record<string, unknown>;
   readonly turnId?: string;
   readonly cutShort?: boolean;
 }

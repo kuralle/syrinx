@@ -5,7 +5,7 @@ description: Let the same Kuralle agent answer text chats and phone or browser c
 
 [Kuralle](https://agents.kuralle.com) is an agent framework on top of the AI SDK. Syrinx can put a voice on a Kuralle agent, so a person can start in a chat, call, and go back to the chat without repeating themselves.
 
-You need Kuralle `0.31.0` or later.
+You need Kuralle `0.32.0` or later.
 
 To start from a finished project, run `npx create-syrinx-agent my-agent --stt deepgram --reasoner kuralle --tts elevenlabs`. Add `--runtime cloudflare` for a Worker that answers calls and chats.
 

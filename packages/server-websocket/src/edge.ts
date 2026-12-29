@@ -8,6 +8,7 @@ import { upgradeEdgeSocket, type EdgeUpgrade } from "./edge-host.js";
 import type { SessionStore } from "./session-store.js";
 import { positiveInteger } from "./transport-helpers.js";
 
+export { CallRefusedError } from "./call-refused.js";
 export type { BackgroundAudioConfig, BackgroundAudioSource } from "./background-audio.js";
 export {
   attachWebRtcSession,

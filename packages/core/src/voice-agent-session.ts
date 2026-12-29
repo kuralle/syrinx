@@ -1267,6 +1267,7 @@ export class VoiceAgentSession {
     this.lastFinalizedContextId = "";
     this.userSpeaking = true;
     this.lifeline.noteCallerStarted(pkt.timestampMs);
+    this.forgetEarlierSpeechEnd(pkt.contextId);
 
     if (this.latencyFiller.isFillerOnly(this.currentTurnId)) {
       this.cancelLatencyFillerTurn(this.currentTurnId, pkt.timestampMs);
@@ -1296,6 +1297,13 @@ export class VoiceAgentSession {
       confidence: pkt.confidence,
       ...(interruptedContextId ? { interruptedContextId } : {}),
     });
+  }
+
+  private forgetEarlierSpeechEnd(contextId: string): void {
+    const timing = this.turnTimings.get(contextId);
+    if (!timing || timing.eosMs !== undefined) return;
+    timing.speechEndedMs = undefined;
+    this.turnUserStoppedAtMs.delete(contextId);
   }
 
   private speaksRepliesByRule(): boolean {

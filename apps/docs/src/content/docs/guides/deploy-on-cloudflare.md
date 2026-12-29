@@ -143,7 +143,7 @@ Replace `<worker>` with your Worker's host name.
    curl -X POST "https://<worker>/incoming-call?CallSid=test"
    ```
 
-   Expect TwiML that contains `<Stream url="wss://<worker>/twilio?sessionId=test" />`.
+   Expect TwiML that contains `<Stream url="wss://<worker>/twilio/test" />`.
 
 ### Reference measurements
 
@@ -185,9 +185,9 @@ A rollback does not undo Durable Object migrations, secrets or stored data.
 | Route | Purpose |
 |---|---|
 | `/ws?sessionId=<id>` | Browser voice over `syrinx.audio.v2` |
-| `/twilio?sessionId=<id>` | Twilio Media Streams |
+| `/twilio/<id>` | Twilio Media Streams |
 | `/telnyx?sessionId=<id>` | Telnyx Media Streaming |
-| `/incoming-call` | Returns TwiML that points at `/twilio` |
+| `/incoming-call` | Returns TwiML that points at `/twilio/<CallSid>`, or says that all lines are busy |
 | `/telnyx-stream-start` | Returns TeXML, or JSON with `?format=streaming_start` |
 | `/recordings?sessionId=<id>` | Lists recording files |
 | `/health` | Health check |
@@ -246,6 +246,39 @@ In `wrangler.jsonc`, set `"compatibility_flags": ["nodejs_compat"]`, bind the cl
 With `routeAgentRequest`, a class bound as `VoiceAgent` answers at `/agents/voice-agent/<name>`. A complete Worker is in [`examples/03-cf-agent-voice`](https://github.com/kuralle/syrinx/tree/main/examples/03-cf-agent-voice).
 
 Conversation history is stored in the Agent's SQLite database, so it survives eviction. Set `durableHistory: false` to keep it in memory only.
+
+### Limit the number of calls
+
+Each call runs in its own Durable Object, so no object sees all calls. `CallCounter` is one more Durable Object that counts them:
+
+```ts
+import { Agent } from 'agents';
+import { withVoice } from '@kuralle-syrinx/cf-agents';
+import type { CallCounter } from '@kuralle-syrinx/cf-agents/call-counter';
+
+export { CallCounter } from '@kuralle-syrinx/cf-agents/call-counter';
+
+interface Env extends Cloudflare.Env {
+  CALL_COUNTER: DurableObjectNamespace<CallCounter>;
+}
+
+export const callLimit = (env: Env) => ({ counter: env.CALL_COUNTER.getByName('all'), maxCalls: 50 });
+
+export class LimitedAgent extends withVoice<Env, typeof Agent<Env>>(Agent<Env>, {
+  callLimit,
+  // stt, tts and reasoner as above
+}) {}
+```
+
+Bind `CallCounter` as `CALL_COUNTER` and add it to `new_sqlite_classes` in a new migration.
+
+- **Browser calls** above the limit get an `error` message with the category `call_refused`, and the socket closes with code `1013`.
+- **Phone calls** should hear a sentence instead. In your `/incoming-call` route, compare `await callLimit(env).counter.activeCalls()` with `maxCalls`, and answer with `<Say>` when the lines are full. The reference Worker does this.
+- **A limit for each customer** needs only another name: `getByName(customerId)`.
+- **A call whose Worker stopped** frees its place after 90 seconds.
+- **If the counter does not answer**, the call is taken and an error is logged.
+
+In the reference Worker, set the variable `MAX_CONCURRENT_CALLS`.
 
 ## Related pages
 

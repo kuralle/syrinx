@@ -62,7 +62,7 @@ const DTMF_SEND_CHARS = /^[0-9*#wW]+$/;
 
 export function dtmfSend(contextId: string, timestampMs: number, digits: string): DtmfSendPacket {
   if (!digits || !DTMF_SEND_CHARS.test(digits)) {
-    throw new Error(`Invalid dtmf.send digits: ${JSON.stringify(digits)} (expected [0-9*#wW]+)`);
+    throw new Error(`Invalid dtmf.send digits (expected [0-9*#wW]+)`);
   }
   return { kind: "dtmf.send", contextId, timestampMs, digits };
 }

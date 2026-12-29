@@ -1,4 +1,5 @@
 import {
+  isStepCount,
   streamText,
   type FinishReason,
   type LanguageModelUsage,
@@ -10,7 +11,9 @@ import {
 import {
   boundPromptCacheKey,
   categorizeLlmError,
+  finishStartedTools,
   isRecoverable,
+  type ToolInterruptionOptions,
   type Reasoner,
   type ReasonerMessage,
   type ReasonerPrewarmContext,
@@ -59,7 +62,7 @@ export interface AiSdkAgentLike {
   }): Promise<{ fullStream: AsyncIterable<TextStreamPart<ToolSet>> }>;
 }
 
-export type StreamTextConfig = {
+export type StreamTextConfig = ToolInterruptionOptions & {
   model: Parameters<typeof streamText>[0]["model"];
   system?: string;
   tools?: ToolSet;
@@ -72,7 +75,7 @@ export type StreamTextConfig = {
   providerOptions?: Parameters<typeof streamText>[0]["providerOptions"];
 };
 
-export function fromAiSdkAgent(agent: AiSdkAgentLike): Reasoner {
+export function fromAiSdkAgent(agent: AiSdkAgentLike, options?: ToolInterruptionOptions): Reasoner {
   const affinity = createAffinityState();
   return {
     async prewarm(ctx: ReasonerPrewarmContext): Promise<void> {
@@ -82,12 +85,12 @@ export function fromAiSdkAgent(agent: AiSdkAgentLike): Reasoner {
       await drainPrewarmStream(result.fullStream);
     },
     stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {
-      return streamFromAgent(agent, turn);
+      return finishStartedTools(turn, (open) => streamFromAgent(agent, open), options);
     },
   };
 }
 
-export function fromStreamText(config: StreamTextConfig): Reasoner {
+export function fromStreamText({ interruptibleTools, ...config }: StreamTextConfig): Reasoner {
   const affinity = createAffinityState();
   return {
     async prewarm(ctx: ReasonerPrewarmContext): Promise<void> {
@@ -104,12 +107,12 @@ export function fromStreamText(config: StreamTextConfig): Reasoner {
       await drainPrewarmStream(result.stream);
     },
     stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {
-      return streamFromStreamText(config, turn, affinity);
+      return finishStartedTools(turn, (open) => streamFromStreamText(config, open, affinity, turn.signal), { interruptibleTools });
     },
   };
 }
 
-export function fromStreamFactory(factory: AISDKStreamFactory): Reasoner {
+export function fromStreamFactory(factory: AISDKStreamFactory, options?: ToolInterruptionOptions): Reasoner {
   const affinity = createAffinityState();
   return {
     async prewarm(ctx: ReasonerPrewarmContext): Promise<void> {
@@ -120,7 +123,7 @@ export function fromStreamFactory(factory: AISDKStreamFactory): Reasoner {
       );
     },
     stream(turn: ReasonerTurn): AsyncIterable<ReasoningPart> {
-      return streamFromFactory(factory, turn);
+      return finishStartedTools(turn, (open) => streamFromFactory(factory, open), options);
     },
   };
 }
@@ -135,14 +138,16 @@ async function* streamFromStreamText(
   config: StreamTextConfig,
   turn: ReasonerTurn,
   affinity: AffinityState,
+  interruption: AbortSignal,
 ): AsyncGenerator<ReasoningPart> {
   const messages = buildMessagesForTurn(turn);
-  const { system, ...settings } = config;
+  const { system, stopWhen = isStepCount(1), ...settings } = config;
   const result = streamText({
     ...settings,
     instructions: system,
     allowSystemInMessages: true,
     messages,
+    stopWhen: [stopWhen, () => interruption.aborted].flat(),
     abortSignal: turn.signal,
     providerOptions: providerOptionsForAffinity(affinity.promptCacheKey, config.providerOptions),
   });
@@ -160,14 +165,18 @@ function buildMessagesForTurn(turn: ReasonerTurn): ModelMessage[] {
 
 function mapMessages(messages: readonly ReasonerMessage[]): ModelMessage[] {
   return messages.map((message) => {
+    const { toolCallId = "", toolName = "", toolArgs = {} } = message;
+    if (message.role === "assistant" && toolCallId) {
+      return { role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input: toolArgs }] };
+    }
     if (message.role === "tool") {
       return {
         role: "tool",
         content: [
           {
             type: "tool-result",
-            toolCallId: message.toolCallId ?? "",
-            toolName: "",
+            toolCallId,
+            toolName,
             output: { type: "text", value: message.content },
           },
         ],

@@ -72,6 +72,39 @@ export const reasoner = fromStreamText({
 
 The session emits `agent_tool_call` and `agent_tool_result` events for each call.
 
+### When the caller interrupts a tool
+
+A tool that has started finishes, even if the caller talks over the reply. The next turn waits for its result and sees it in the history. So a caller who says "Hello, are you there?" during a refund does not get a second refund.
+
+A tool that only reads can stop at once, so that the next answer comes sooner. Name it in `interruptibleTools`, and pass the tool's `abortSignal` on to `fetch`:
+
+```ts
+import { fromStreamText } from '@kuralle-syrinx/aisdk';
+import { stepCountIs, tool } from 'ai';
+import { openai } from '@ai-sdk/openai';
+import { z } from 'zod';
+
+const searchCatalogue = tool({
+  description: 'Search the catalogue',
+  inputSchema: z.object({ query: z.string() }),
+  execute: async ({ query }, { abortSignal }) => {
+    const url = `https://shop.example.com/search?q=${encodeURIComponent(query)}`;
+    return await (await fetch(url, { signal: abortSignal })).text();
+  },
+});
+
+export const reasoner = fromStreamText({
+  model: openai('gpt-4.1-mini'),
+  tools: { searchCatalogue },
+  interruptibleTools: ['searchCatalogue'],
+  stopWhen: stepCountIs(3),
+});
+```
+
+`fromAiSdkAgent`, `fromStreamFactory` and `fromMastraAgent` take `{ interruptibleTools }` as the second argument. In Kuralle, set `interruptible: true` on the tool.
+
+The next turn waits at most `timeout_ms` of the `bridge` plugin, which is 30 seconds by default. After that, the model is told that the outcome is unknown and that it must check before it tries again. If your server stops, that memory is gone, so give every payment or order an idempotency key as well.
+
 ## Use your own agent framework
 
 Anything that implements `Reasoner` can drive the `bridge` slot.

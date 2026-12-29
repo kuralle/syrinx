@@ -7,6 +7,7 @@ import {
 import { runTwilioEdgeWebSocketConnection, type TwilioControlOptions } from "@kuralle-syrinx/server-websocket/edge-twilio";
 import { runTelnyxEdgeWebSocketConnection, type TelnyxControlOptions } from "@kuralle-syrinx/server-websocket/edge-telnyx";
 import { InMemorySessionStore } from "@kuralle-syrinx/server-websocket/session-store";
+import { traceCall, type CallTracingOptions } from "@kuralle-syrinx/core";
 import type {
   AssistantResponseCompletedPacket,
   AssistantResponseInterruptedPacket,
@@ -32,6 +33,7 @@ import {
   type VoiceCallOptions,
   type VoiceSessionWiring,
 } from "./build-session.js";
+import { withinCallLimit, type CallLimit } from "./call-limit.js";
 import { SqliteReasonerSessionStore, type SqlTag } from "./durable-history.js";
 
 type Constructor<T = object> = new (...args: any[]) => T;
@@ -97,6 +99,8 @@ export interface WithVoiceOptions<Env, TAgent = unknown> extends VoiceCallOption
   readonly reasoner?: (env: Env, ctx: VoicePipelineContext, agent: TAgent) => Reasoner | Promise<Reasoner>;
   readonly recorder?: (env: Env, ctx: VoicePipelineContext) => EdgeRecorder | undefined;
   readonly backgroundAudio?: BackgroundAudioConfig;
+  readonly callLimit?: (env: Env, ctx: VoicePipelineContext) => CallLimit | undefined;
+  readonly tracing?: (env: Env, ctx: VoicePipelineContext) => Omit<CallTracingOptions, "sessionId"> | undefined;
   readonly onSession?: (session: VoiceAgentSession, ctx: VoicePipelineContext, agent: TAgent) => void;
   readonly onToolCallStart?: (ctx: ToolCallStartContext) => void | Promise<void>;
   readonly onDelegateQuery?: (ctx: DelegateQueryContext<Env>) => void | Promise<void>;
@@ -282,7 +286,9 @@ export function withVoice<Env, TBase extends AgentLike>(
         .catch(() => {
         });
 
-      const createSession = async () => {
+      const createSession = async () =>
+        await withinCallLimit(options.callLimit?.(env, { sessionId, request }), buildSession);
+      const buildSession = async () => {
         const durable = options.durableHistory !== false ? this.#durableStore() : undefined;
         const liveHistory: ReasonerMessage[] = durable ? durable.load(sessionId).slice(-MAX_DURABLE_HISTORY_MESSAGES) : [];
         const providerHandle = durable?.loadResumeHandle(sessionId);
@@ -295,7 +301,7 @@ export function withVoice<Env, TBase extends AgentLike>(
                   history: () =>
                     liveHistory
                       .filter((m): m is ReasonerMessage & { role: "user" | "assistant" } =>
-                        m.role === "user" || m.role === "assistant")
+                        m.toolCallId === undefined && (m.role === "user" || m.role === "assistant"))
                       .map((m) => ({ role: m.role, content: m.content })),
                   ...(providerHandle ? { providerHandle } : {}),
                 },
@@ -318,6 +324,8 @@ export function withVoice<Env, TBase extends AgentLike>(
           ctx,
           wiring,
         );
+        const tracing = options.tracing?.(env, ctx);
+        if (tracing) traceCall(session, { ...tracing, sessionId });
         if (usesRealtimeBridge) {
           const persist = (): void => {
             if (!durable) return;

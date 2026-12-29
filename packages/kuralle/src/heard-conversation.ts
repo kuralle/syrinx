@@ -88,7 +88,10 @@ function lastIndex<T>(items: readonly T[], matches: (item: T) => boolean): numbe
 }
 
 function spokenMessages(messages: readonly ReasonerMessage[]): SpokenMessage[] {
-  return messages.filter((message): message is SpokenMessage => message.role === "user" || message.role === "assistant");
+  return messages.filter(
+    (message): message is SpokenMessage =>
+      message.role === "user" || (message.role === "assistant" && message.toolCallId === undefined),
+  );
 }
 
 function toSaved({ role, content }: SpokenMessage): SavedMessage {

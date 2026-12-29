@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, expect, vi } from "vitest";
 import {
   PipelineBusImpl,
@@ -31,42 +32,23 @@ import {
   type WithVoiceOptions,
 } from "./with-voice.js";
 import type { VoicePipelineContext } from "./build-session.js";
+import type { SqlTag } from "./durable-history.js";
+import { sqlOn } from "./__tests__/sqlite.js";
 
 type Options = WithVoiceOptions<Record<string, unknown>>;
 
-function sqliteFake() {
-  const history = new Map<string, Array<{ seq: number; role: string; content: string; tool_call_id: string | null }>>();
-  const handles = new Map<string, string>();
-  const written: string[] = [];
-  const sql = (strings: TemplateStringsArray, ...values: unknown[]): unknown[] => {
-    const query = strings.join("?").replace(/\s+/g, " ").trim();
-    const sessionId = String(values[0]);
-    if (query.includes("SELECT role, content, tool_call_id FROM syrinx_reasoner_history")) {
-      return [...(history.get(sessionId) ?? [])].sort((a, b) => a.seq - b.seq);
-    }
-    if (query.includes("DELETE FROM syrinx_reasoner_history")) {
-      history.set(sessionId, (history.get(sessionId) ?? []).filter((row) => row.seq < Number(values[1])));
-    }
-    if (query.includes("INSERT INTO syrinx_reasoner_history")) {
-      const [, seq, role, content, toolCallId] = values;
-      written.push(String(content));
-      const row = {
-        seq: Number(seq),
-        role: String(role),
-        content: String(content),
-        tool_call_id: toolCallId === null ? null : String(toolCallId),
-      };
-      history.set(sessionId, [...(history.get(sessionId) ?? []), row]);
-    }
-    if (query.includes("SELECT handle FROM syrinx_resume_handle")) {
-      const handle = handles.get(sessionId);
-      return handle ? [{ handle }] : [];
-    }
-    if (query.includes("DELETE FROM syrinx_resume_handle")) handles.delete(sessionId);
-    if (query.includes("INSERT INTO syrinx_resume_handle")) handles.set(sessionId, String(values[1]));
-    return [];
+function memoryDatabase() {
+  const sql = sqlOn(new DatabaseSync(":memory:"));
+  const saved: string[] = [];
+  return {
+    saved,
+    sql: ((strings, ...values) => {
+      if (strings[0]!.trimStart().startsWith("INSERT INTO syrinx_reasoner_history")) saved.push(String(values[3]));
+      return sql(strings, ...values);
+    }) as SqlTag,
+    history: (sessionId: string) => sql`SELECT * FROM syrinx_reasoner_history WHERE session_id = ${sessionId}`,
+    handle: (sessionId: string) => sql<{ handle: string }>`SELECT * FROM syrinx_resume_handle WHERE session_id = ${sessionId}`[0]?.handle,
   };
-  return { sql, history, handles, written };
 }
 
 class FakeFront implements RealtimeAdapter {
@@ -234,10 +216,10 @@ async function openRealtime(options: Options = {}) {
 }
 
 function durableHost() {
-  const db = sqliteFake();
+  const db = memoryDatabase();
   class DurableBase extends FakeAgentBase {
     override sql<T>(strings: TemplateStringsArray, ...values: unknown[]): T[] {
-      return db.sql(strings, ...values) as T[];
+      return db.sql<T>(strings, ...(values as string[]));
     }
   }
   const fronts: FakeFront[] = [];
@@ -327,6 +309,57 @@ describe("withVoice(Agent)", () => {
     expect(agent.shouldSendProtocolMessages(chat, ctx(""))).toBe(true);
     expect(agent.keepAliveCalls).toBe(0);
     received.mockRestore();
+  });
+
+  it("refuses a call above the limit, and gives the slot back when a call ends or cannot start", async () => {
+    const taken = new Set<string>();
+    const counter = {
+      take: async (callId: string, maxCalls: number) => taken.size < maxCalls && Boolean(taken.add(callId)),
+      renew: async () => {},
+      release: async (callId: string) => void taken.delete(callId),
+    };
+    const limited: Options = { ...CASCADE_WITH_BRAIN, resumeWindowMs: 0, callLimit: () => ({ counter, maxCalls: 1 }) };
+    const { agent, conn } = await openCall(limited);
+    const second = fakeConnection("conn-2");
+    voiceAgent(limited).onConnect(second, ctx());
+    await vi.waitFor(() => expect(second.readyState).toBe(3));
+    expect(frameOf(second, "error")).toMatchObject({ category: "call_refused", message: "All lines are busy" });
+
+    agent.onClose(conn, 1000, "bye", true);
+    await vi.waitFor(() => expect(taken.size).toBe(0));
+
+    const broken = fakeConnection("conn-3");
+    voiceAgent({ ...CASCADE, callLimit: limited.callLimit }).onConnect(broken, ctx());
+    await vi.waitFor(() => expect(frameOf(broken, "error")).toBeDefined());
+    await vi.waitFor(() => expect(taken.size).toBe(0));
+  });
+
+  it("takes the call when the counter does not answer", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const down = async (): Promise<never> => {
+      throw new Error("counter is down");
+    };
+    await openCall({ ...CASCADE_WITH_BRAIN, callLimit: () => ({ counter: { take: down, renew: down, release: down }, maxCalls: 1 }) });
+    expect(logged).toHaveBeenCalledOnce();
+    logged.mockRestore();
+  });
+
+  it("traces the call under the call's session id", async () => {
+    const bodies: string[] = [];
+    const { agent, conn } = await openCall({
+      ...CASCADE_WITH_BRAIN,
+      resumeWindowMs: 0,
+      tracing: () => ({
+        endpoint: "https://otel.example.com",
+        fetch: (async (_url: string, { body }: { body: string }) => {
+          bodies.push(body);
+          return new Response("{}");
+        }) as unknown as typeof fetch,
+      }),
+    });
+    agent.onClose(conn, 1000, "bye", true);
+    await vi.waitFor(() => expect(bodies.join()).toContain('"name":"call"'));
+    expect(bodies.join()).toContain("test-session");
   });
 
   it("reports an initialization error frame when a cascaded agent has no brain", async () => {
@@ -628,7 +661,7 @@ describe("withVoice(Agent)", () => {
 
     const first = await host.open(options);
     host.fronts[0]!.speakTurn("What are the fees?", "Fees are 5000 rupees.");
-    await vi.waitFor(() => expect(host.db.history.get("test-session")?.length).toBe(2));
+    await vi.waitFor(() => expect(host.db.history("test-session")).toHaveLength(2));
     first.agent.onClose(first.conn, 1000, "evicted", true);
 
     await host.open(options);
@@ -651,7 +684,7 @@ describe("withVoice(Agent)", () => {
     expect(host.seenResume[0]?.providerHandle).toBeUndefined();
     host.fronts[0]!.emit({ type: "resumption_handle", handle: "handle-1" });
     host.fronts[0]!.emit({ type: "resumption_handle", handle: "handle-2" });
-    await vi.waitFor(() => expect(host.db.handles.get("test-session")).toBe("handle-2"));
+    await vi.waitFor(() => expect(host.db.handle("test-session")).toBe("handle-2"));
     first.agent.onClose(first.conn, 1000, "evicted", true);
 
     await host.open(options);
@@ -668,16 +701,16 @@ describe("withVoice(Agent)", () => {
     };
 
     const first = await ask("Answer one.", "First question", "turn-1");
-    await vi.waitFor(() => expect(host.db.history.get("test-session")?.length).toBe(2));
+    await vi.waitFor(() => expect(host.db.history("test-session")).toHaveLength(2));
     first.agent.onClose(first.conn, 1000, "evicted", true);
 
     await ask("Answer two.", "Second question", "turn-2");
-    await vi.waitFor(() => expect(host.db.history.get("test-session")?.length).toBe(4));
+    await vi.waitFor(() => expect(host.db.history("test-session")).toHaveLength(4));
     expect(capturedMessages[1]).toEqual([
       { role: "user", content: "First question" },
       { role: "assistant", content: "Answer one." },
     ]);
-    expect(host.db.written.filter((content) => content === "First question")).toHaveLength(1);
+    expect(host.db.saved.filter((content) => content === "First question")).toHaveLength(1);
   });
 
   it.each([

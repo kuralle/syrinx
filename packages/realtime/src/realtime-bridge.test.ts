@@ -8,6 +8,7 @@ import {
   type DelegateResultPacket,
   type Reasoner,
   type ReasonerMessage,
+  type ReasonerTurn,
   type ReasoningPart,
   type TextToSpeechAudioPacket,
   type VoiceAgentSessionConfig,
@@ -538,22 +539,23 @@ describe("RealtimeBridge", () => {
     });
 
     it("NON_BLOCKING: suppresses the terminal inject after tool_call_cancelled even if the reasoner ignores abort", async () => {
-      const { adapter, bus } = await openBridge({
+      let hasAnswered = false;
+      const { adapter } = await openBridge({
         caps: { supportsToolBehavior: true },
         reasoner: {
           stream: async function* ({ signal }) {
             await waitFor(() => signal.aborted);
+            hasAnswered = true;
             yield finish("late answer after cancel");
           },
         },
         delegateBehavior: "NON_BLOCKING",
       });
-      const results = collectPackets(bus, "delegate.result");
       adapter.startDelegateTurn("call_nb_cancel");
       await waitFor(() => adapter.injectedToolResults.length === 1);
       adapter.emit({ type: "tool_call_cancelled", toolIds: ["call_nb_cancel"] });
-      await waitFor(() => results.length === 1);
-      expect(results[0]).toMatchObject({ answer: "late answer after cancel" });
+      await waitFor(() => hasAnswered);
+      await sleep(20);
       expect(adapter.injectedToolResults).toHaveLength(1);
     });
   });
@@ -737,6 +739,38 @@ describe("RealtimeBridge", () => {
       await waitFor(() => delegate.signal !== undefined);
       pushPacket(bus, "interrupt.tts", contextDelegate);
       await waitFor(() => delegate.signal!.aborted);
+    });
+
+    it("the next delegate waits for a tool that an interrupted one started, and reads its result", async () => {
+      const seen: ReasonerTurn[] = [];
+      let finishRefund = (): void => {};
+      const reasoner: Reasoner = {
+        stream: async function* (turn) {
+          seen.push(turn);
+          if (seen.length > 1) return yield { type: "finish", reason: "stop", text: "It is refunded." };
+          yield { type: "tool-call", toolId: "c1", toolName: "refund", args: { order: 7 } };
+          await new Promise<void>((resolve) => (finishRefund = resolve));
+          yield { type: "tool-result", toolId: "c1", toolName: "refund", result: "refunded 40" };
+        },
+      };
+      const { adapter, bus } = await openInterruptibleSession(reasoner);
+      const turnChanges = collectPackets(bus, "turn.change");
+      adapter.emit(STARTED);
+      await waitFor(() => turnChanges.length >= 1);
+      adapter.callDelegate("first");
+      await waitFor(() => seen.length === 1);
+      pushPacket(bus, "interrupt.tts", turnChanges[0]!.contextId);
+      await waitFor(() => seen[0]!.signal.aborted);
+      adapter.callDelegate("second");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(seen).toHaveLength(1);
+
+      finishRefund();
+      await waitFor(() => adapter.injectedToolResults.length === 1);
+      expect(seen[1]!.messages).toEqual([
+        { role: "assistant", content: "", toolCallId: "c1", toolName: "refund", toolArgs: { order: 7 } },
+        { role: "tool", content: "refunded 40", toolCallId: "c1", toolName: "refund" },
+      ]);
     });
 
     async function openRunningDelegate(toolId: string, ...beforeCall: RealtimeEvent[]) {

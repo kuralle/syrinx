@@ -55,7 +55,7 @@ The agent channel follows playback. If the caller interrupted, the recording sto
 ## Things to know
 
 - The recorder needs PCM16, so it turns off μ-law and A-law passthrough. Keep STT on PCM16 in sessions that you record.
-- `events.jsonl` contains transcripts. Protect it as you protect the audio.
+- `events.jsonl` contains transcripts, tool arguments and tool results. Protect it as you protect the audio, or remove them with `redact`. Keys pressed on the phone are hidden unless you set `recordKeypadDigits: true`.
 
 `@kuralle-syrinx/recorder/wav` exports `interleaveStereoPcm16` and `pcm16ToWav`.
 

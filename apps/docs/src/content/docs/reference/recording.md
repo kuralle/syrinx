@@ -34,6 +34,30 @@ Call it before `session.start()`. After `session.close()`, read the paths from `
 
 The agent channel follows the playback clock. If the caller interrupted, the recording stops where the caller stopped hearing.
 
+### Keep private data out of `events.jsonl`
+
+Keys that the caller presses can be a card number or a PIN, so `events.jsonl` shows them as `[hidden]`. Set `recordKeypadDigits: true` if you need them.
+
+The file still holds what was said, tool arguments and tool results. To remove more, pass `redact`. It receives each packet and returns the packet to write, or `null` to leave it out:
+
+```ts
+import type { VoiceAgentSession } from '@kuralle-syrinx/core';
+import { attachRecorder } from '@kuralle-syrinx/recorder';
+
+export function recordWithoutText(session: VoiceAgentSession, sessionId: string) {
+  return attachRecorder(session, {
+    outputDir: './recordings',
+    sessionId,
+    redact: (packet) => {
+      if (packet.kind === 'llm.tool_call' || packet.kind === 'llm.tool_result') return null;
+      return 'text' in packet ? { ...packet, text: '[hidden]' } : packet;
+    },
+  });
+}
+```
+
+If `redact` throws, the packet is not written and `close()` reports the error. `redact` does not change the audio files: they contain everything that was said.
+
 ### Check a recording
 
 `validateVoiceSessionRecorderManifest(manifest)` returns a list of problems. An empty list means that the recording is complete.

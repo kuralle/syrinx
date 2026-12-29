@@ -182,7 +182,7 @@ function sendDigits<Command>(
   { contextId, digits }: DtmfSendPacket,
   command: (callHandle: string) => Command,
 ): Promise<CarrierAnswer> {
-  return askCarrier(session, line, { contextId, metric: "carrier.dtmf_send", built: { digits }, command });
+  return askCarrier(session, line, { contextId, metric: "carrier.dtmf_send", built: { digitCount: digits.length }, command });
 }
 
 async function transfer<Command>(

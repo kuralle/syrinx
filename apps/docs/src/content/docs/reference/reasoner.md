@@ -24,7 +24,7 @@ export const echo: Reasoner = {
 Follow these rules:
 
 - **Yield each part as soon as you have it.** Buffered text delays the first sound the caller hears.
-- **Stop when `turn.signal` aborts.** This happens when the caller interrupts. Pass the signal to `fetch` and to your model.
+- **Stop when `turn.signal` aborts.** This happens when the caller interrupts. Pass the signal to `fetch` and to your model. If you run tools that change something, see [Let started tools finish](#let-started-tools-finish).
 - **End with one `finish` part.**
 
 ## Register it
@@ -52,7 +52,7 @@ export function useReasoner(session: VoiceAgentSession, reasoner: Reasoner): voi
 | `toolArgs` | `object`, optional | Arguments from a realtime model that delegated |
 | `resume` | `{ runId, data }`, optional | Continues a suspended run |
 
-A `ReasonerMessage` has a `role` (`system`, `user`, `assistant` or `tool`), a `content` string and an optional `toolCallId`. Messages from this call also have a `turnId`. An assistant message has `cutShort: true` when the caller did not hear all of it, and its `content` then holds only what they heard.
+A `ReasonerMessage` has a `role` (`system`, `user`, `assistant` or `tool`), a `content` string and an optional `toolCallId`. An `assistant` message with a `toolCallId` is a tool call, with `toolName` and `toolArgs`. The `tool` message with the same `toolCallId` holds the result. You get both when the caller did not hear the whole reply that followed the tool. Messages from this call also have a `turnId`. An assistant message has `cutShort: true` when the caller did not hear all of it, and its `content` then holds only what they heard.
 
 ## Stream parts
 
@@ -92,6 +92,20 @@ export const withRetrieval = (
 ```
 
 Retrieval time also reaches the browser as `retrievalMs`. See [Observability](/reference/observability/#split-llm-time).
+
+### Let started tools finish
+
+An interruption aborts `turn.signal`. If that also stops a payment halfway, nobody knows whether it went through. Wrap your stream in `finishStartedTools`: it passes the interruption on only when no tool is running.
+
+```ts
+import { finishStartedTools, type Reasoner } from '@kuralle-syrinx/core';
+
+export const withSafeTools = (reasoner: Reasoner): Reasoner => ({
+  stream: (turn) => finishStartedTools(turn, (open) => reasoner.stream(open), { interruptibleTools: ['search'] }),
+});
+```
+
+Your stream must yield a `tool-call` part before each tool runs and a `tool-result` part after it. `ReasoningBridge` then reads on until the result is there, and gives it to the next turn. The adapters for the AI SDK and Mastra do this for you.
 
 ### Look things up before the turn ends
 

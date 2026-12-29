@@ -270,12 +270,12 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
     const dtmf = optionalRecord(message.dtmf, `${name} dtmf`);
     const rawDigit = optionalString(dtmf?.digit ?? message.digit, `${name} dtmf.digit`) ?? "";
     if (!this.started || !this.contextId) {
-      this.metric(`${label}.dtmf.before_start`, rawDigit, "");
+      this.metric(`${label}.dtmf.before_start`, "1", "");
       return;
     }
     const digit = rawDigit.trim();
     if (!DTMF_DIGIT.test(digit)) {
-      this.metric("dtmf.unparsed", rawDigit);
+      this.metric("dtmf.unparsed", "1");
       return;
     }
     this.session.bus.push(Route.Critical, {

@@ -9,6 +9,7 @@ import { Miniflare, type MiniflareOptions } from "miniflare";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { decodeSyrinxAudioEnvelope, encodeSyrinxAudioEnvelope } from "@kuralle-syrinx/core";
 import { decodeMuLawToPcm16, encodePcm16ToMuLaw, resamplePcm16 } from "@kuralle-syrinx/core/audio";
+import type { CallCounter } from "@kuralle-syrinx/cf-agents/call-counter";
 import { createBrowserOpusCodec } from "@kuralle-syrinx/media-wasm/opus";
 
 const execFileAsync = promisify(execFile);
@@ -87,6 +88,7 @@ async function startVoiceWorker(bindings: Record<string, unknown> = {}): Promise
       VOICE_CONVERSATIONS: { className: "VoiceConversation", useSQLite: true },
       TWILIO_VOICE_CONVERSATIONS: { className: "TwilioVoiceConversation", useSQLite: true },
       TELNYX_VOICE_CONVERSATIONS: { className: "TelnyxVoiceConversation", useSQLite: true },
+      CALL_COUNTER: { className: "CallCounter", useSQLite: true },
     },
     vectorize: {
       VECTORIZE: { dimensions: 1536, metric: "cosine", index_name: "kuralle-university-kb" },
@@ -352,7 +354,7 @@ export default {
 describe("voice worker runtime", () => {
   it.each([
     ["browser", "/ws?sessionId=boot-smoke"],
-    ["Twilio Media Streams", "/twilio?sessionId=twilio-boot"],
+    ["Twilio Media Streams", "/twilio/twilio-boot"],
     ["Telnyx Media Streaming", "/telnyx?sessionId=telnyx-boot"],
   ])("boots in workerd and accepts a %s WebSocket upgrade", async (_transport, path) => {
     const mf = await startVoiceWorker();
@@ -381,11 +383,45 @@ describe("voice worker runtime", () => {
     };
 
     const [browser, twilio, telnyx] = await Promise.all(
-      ["/ws?sessionId=control", "/twilio?sessionId=control", "/telnyx?sessionId=control"].map(controlMessages),
+      ["/ws?sessionId=control", "/twilio/control", "/telnyx?sessionId=control"].map(controlMessages),
     );
     expect(browser).toContain("cf_agent_identity");
     expect(twilio).toEqual([]);
     expect(telnyx).toEqual([]);
+  }, 20_000);
+
+  it("takes only as many calls as the limit allows, and takes the next one when a call ends", async () => {
+    const mf = await startVoiceWorker({
+      MAX_CONCURRENT_CALLS: "1",
+      DEEPGRAM_API_KEY: "unused",
+      OPENAI_API_KEY: "unused",
+    });
+    const counter = (await mf.getDurableObjectNamespace("CALL_COUNTER")) as unknown as DurableObjectNamespace<CallCounter>;
+    const active = () => counter.getByName("all").activeCalls();
+    const call = async (path: string) => {
+      const ws = await openSocket(mf, path);
+      const messages: string[] = [];
+      const closed = new Promise<number>((resolve) => ws.addEventListener("close", ({ code }) => resolve(code)));
+      ws.addEventListener("message", ({ data }) => typeof data === "string" && messages.push(data));
+      ws.accept();
+      ws.send(new Uint8Array(320));
+      return { messages, closed };
+    };
+    const answerPhone = async () => await (await mf.dispatchFetch("http://localhost/incoming-call?CallSid=CA1")).text();
+    const lease = counter.getByName("all");
+    await lease.take("another call", 1, 60_000);
+
+    const refused = await call("/ws?sessionId=second");
+    expect(await refused.closed).toBe(1013);
+    expect(refused.messages.join()).toContain("All lines are busy");
+    expect(await answerPhone()).toContain("All lines are busy");
+
+    await lease.release("another call");
+    expect(await answerPhone()).toContain("/twilio/CA1");
+    expect(await active()).toBe(0);
+    await lease.renew("a call whose Worker stopped", 1);
+    await sleep(5);
+    expect(await active()).toBe(0);
   }, 20_000);
 
   it("returns <Connect><Stream> TwiML from /incoming-call pointing at /twilio", async () => {
@@ -400,7 +436,7 @@ describe("voice worker runtime", () => {
     const twiml = await res.text();
     expect(twiml).toContain("<Connect>");
     expect(twiml).toContain("<Stream");
-    expect(twiml).toContain("/twilio?sessionId=CA0123456789abcdef");
+    expect(twiml).toContain("/twilio/CA0123456789abcdef\"");
   }, 20_000);
 
   it("returns TeXML <Stream> from /telnyx-stream-start pointing at /telnyx", async () => {
@@ -475,7 +511,7 @@ describe("voice worker runtime", () => {
     "answers an emulated Twilio Media Streams call end-to-end in workerd",
     async () => {
       const pcm8k = readWav16kMono(TURN_DETECTION_FIXTURE).filter((_, i) => i % 2 === 0);
-      const ws = await openSocket(await startVoiceWorker(liveEnv), "/twilio?sessionId=twilio-live");
+      const ws = await openSocket(await startVoiceWorker(liveEnv), "/twilio/twilio-live");
 
       let downlinkFrames = 0;
       let downlinkPeak = 0;

@@ -16,6 +16,7 @@ export type {
   VoiceCallOptions,
   VoiceSessionWiring,
 } from "./build-session.js";
+export type { CallCounterStub, CallLimit } from "./call-limit.js";
 export { resolveVoiceShape } from "./build-session.js";
 export { SqliteReasonerSessionStore, type SqlTag } from "./durable-history.js";
 export { connectionManagedSocket } from "./connection-socket.js";

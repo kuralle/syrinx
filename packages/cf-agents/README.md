@@ -81,6 +81,8 @@ The fields that you set decide the pipeline:
 | `durableHistory` | `true` | Keep the conversation in SQLite |
 | `recorder` | None | Returns an `EdgeRecorder` |
 | `onSession` | None | Runs for each call before it starts. Gets `(session, ctx, agent)`. Use it to greet the caller or to end the call |
+| `callLimit` | None | The most calls at the same time. See [Limit the number of calls](https://syrinx.asyncdot.com/guides/deploy-on-cloudflare/#limit-the-number-of-calls) |
+| `tracing` | None | Sends each call to an OpenTelemetry tool. See [Trace each call](https://syrinx.asyncdot.com/reference/observability/#trace-each-call) |
 | `inboundProcessors` | None | Processors for the caller's audio, created for each call. See [Voice isolation](https://syrinx.asyncdot.com/guides/voice-isolation/) |
 | `echoSuppression` | On for browsers, off for phone lines | Removes the agent's own voice when it comes back from the caller's speakers |
 | `backgroundAudio` | None | Room sound, and typing while the caller waits. See [Background sound](https://syrinx.asyncdot.com/guides/background-sound/) |

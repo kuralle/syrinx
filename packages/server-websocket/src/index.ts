@@ -6,6 +6,7 @@ import { serveNodeTransport, type NodeTransportOptions, type NodeTransportServer
 import { InMemorySessionStore, type SessionStore } from "./session-store.js";
 import { positiveInteger } from "./transport-helpers.js";
 
+export { CallRefusedError } from "./call-refused.js";
 export * from "./twilio.js";
 export * from "./telnyx.js";
 export * from "./smartpbx.js";

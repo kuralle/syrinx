@@ -1,5 +1,5 @@
-import type { Reasoner, ReasonerTurn, ReasonerMessage, ReasoningPart } from "@kuralle-syrinx/core";
-import { categorizeLlmError, isRecoverable } from "@kuralle-syrinx/core";
+import type { Reasoner, ReasonerTurn, ReasonerMessage, ReasoningPart, ToolInterruptionOptions } from "@kuralle-syrinx/core";
+import { categorizeLlmError, finishStartedTools, isRecoverable } from "@kuralle-syrinx/core";
 
 type MastraStreamOutput = { readonly runId: string; readonly fullStream: AsyncIterable<MastraChunk> };
 
@@ -20,16 +20,28 @@ export interface MastraChunk {
 }
 
 type MastraMessage =
-  | { role: "system"; content: string }
-  | { role: "user"; content: string }
-  | { role: "assistant"; content: string };
+  | { role: "system" | "user" | "assistant"; content: string }
+  | { role: "assistant"; content: [{ type: "tool-call"; toolCallId: string; toolName: string; input: unknown }] }
+  | {
+      role: "tool";
+      content: [{ type: "tool-result"; toolCallId: string; toolName: string; output: { type: "text"; value: string } }];
+    };
 
-export function fromMastraAgent(agent: MastraAgentLike): Reasoner {
-  return { stream: (turn) => streamFromMastra(agent, turn) };
+export function fromMastraAgent(agent: MastraAgentLike, options?: ToolInterruptionOptions): Reasoner {
+  return {
+    stream: (turn) => finishStartedTools(turn, (open) => streamFromMastra(agent, open), options),
+  };
 }
 
-function toMastraMessage({ role, content }: ReasonerMessage): MastraMessage {
-  return { role: role === "tool" ? "assistant" : role, content };
+function toMastraMessage(message: ReasonerMessage): MastraMessage {
+  const { role, content, toolCallId = "", toolName = "", toolArgs = {} } = message;
+  if (role === "tool") {
+    return { role, content: [{ type: "tool-result", toolCallId, toolName, output: { type: "text", value: content } }] };
+  }
+  if (role === "assistant" && toolCallId) {
+    return { role, content: [{ type: "tool-call", toolCallId, toolName, input: toolArgs }] };
+  }
+  return { role, content };
 }
 
 function buildMessages(turn: ReasonerTurn): MastraMessage[] {

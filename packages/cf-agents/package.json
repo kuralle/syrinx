@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/cf-agents",
-  "version": "8.2.0",
+  "version": "9.0.0",
   "private": false,
   "description": "withVoice(Agent) \u2014 add a Syrinx realtime or cascaded voice pipeline to a Cloudflare agents SDK Agent",
   "keywords": [
@@ -32,7 +32,8 @@
     ".": "./src/index.ts",
     "./r2-recorder": "./src/r2-recorder.ts",
     "./s3-store": "./src/s3-store.ts",
-    "./object-store": "./src/object-store.ts"
+    "./object-store": "./src/object-store.ts",
+    "./call-counter": "./src/call-counter.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -78,6 +79,10 @@
       "./object-store": {
         "types": "./dist/object-store.d.ts",
         "default": "./dist/object-store.js"
+      },
+      "./call-counter": {
+        "types": "./dist/call-counter.d.ts",
+        "default": "./dist/call-counter.js"
       }
     }
   },

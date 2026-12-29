@@ -31,6 +31,7 @@ import {
   type HistoryCompactor,
   estimateHistoryTokens,
   safeCompactionBoundary,
+  ToolRuns,
   TURN_COMPLETION_PROMPT_MIXIN,
   TurnCompletionStreamFilter,
   type TurnCompletionTag,
@@ -43,6 +44,7 @@ export {
   type AiSdkAgentLike,
   type StreamTextConfig,
 } from "./from-ai-sdk.js";
+export type { ToolInterruptionOptions } from "@kuralle-syrinx/core";
 export { hedgeModel, type HedgeModelOptions } from "./hedge-model.js";
 
 export type AISDKBridgeTools = ToolSet;
@@ -69,7 +71,7 @@ interface SpeculativeHold {
   state: "held" | "failed" | "released";
 }
 
-type HistoryMessage = { role: "system" | "user" | "assistant" | "tool"; content: string; toolCallId?: string };
+type HistoryMessage = { -readonly [K in keyof ReasonerMessage]: ReasonerMessage[K] };
 
 export interface HistoryCompactionOptions {
   readonly compactor: HistoryCompactor;
@@ -144,7 +146,8 @@ export class ReasoningBridge implements VoicePlugin {
   private turnUserText = new Map<string, string>();
   private turnUserCommittedByContext = new Map<string, string>();
   private turnUserLiveByContext = new Map<string, string>();
-  private assistantMsgByContext = new Map<string, { role: "assistant"; content: string }>();
+  private assistantMsgByContext = new Map<string, HistoryMessage>();
+  private toolRuns = new ToolRuns();
   private wordTimestampsByContext = new Map<string, TtsWordTimestamp[]>();
   private playedOutMsByContext = new Map<string, number>();
 
@@ -203,6 +206,7 @@ export class ReasoningBridge implements VoicePlugin {
       this.sessionOwnsSegmentation = false;
     }
     this.timeoutMs = readPositiveInteger(config["timeout_ms"], 30_000);
+    this.toolRuns = new ToolRuns(this.timeoutMs);
     this.prewarmTimeoutMs = readPositiveInteger(config["prewarm_timeout_ms"], 10_000);
     this.maxHistoryTurns = readPositiveInteger(config["max_history_turns"], 12);
     this.retryConfig = readRetryConfig(config);
@@ -511,6 +515,8 @@ export class ReasoningBridge implements VoicePlugin {
     try {
       for (let attempt = 1; attempt <= this.retryConfig.maxAttempts; attempt += 1) {
         grounded = false;
+        await this.toolRuns.finished(signal).catch(() => undefined);
+        if (signal.aborted) return;
         passStartedMs = Date.now();
         passTtftRecorded = false;
         push(Route.Main, {
@@ -549,7 +555,7 @@ export class ReasoningBridge implements VoicePlugin {
 
           let finishReason: "stop" | "tool" | "length" | null = null;
 
-          for await (const part of withStreamIdleTimeout(this.reasoner.stream(turn), this.timeoutMs, signal)) {
+          for await (const part of this.toolRuns.read(contextId, this.reasoner.stream(turn), { signal, idleTimeoutMs: this.timeoutMs })) {
             if (signal.aborted) return;
             switch (part.type) {
               case "text-delta": {
@@ -834,6 +840,7 @@ export class ReasoningBridge implements VoicePlugin {
     this.turnUserCommittedByContext.clear();
     this.turnUserLiveByContext.clear();
     this.assistantMsgByContext.clear();
+    this.toolRuns.clear();
     this.wordTimestampsByContext.clear();
     this.playedOutMsByContext.clear();
     this.transientContextMessages.clear();
@@ -846,8 +853,8 @@ export class ReasoningBridge implements VoicePlugin {
 
   private rememberTurn(userText: string, assistantText: string, contextId: string): void {
     if (this.sessionOwnsSegmentation && this.transcriptViews) return;
-    const assistantMsg = { role: "assistant" as const, content: assistantText };
-    this.history.push({ role: "user", content: this.effectiveTurnUserText(contextId, userText) }, assistantMsg);
+    const assistantMsg: HistoryMessage = { role: "assistant", content: assistantText, turnId: contextId };
+    this.history.push({ role: "user", content: this.effectiveTurnUserText(contextId, userText), turnId: contextId }, assistantMsg);
     this.assistantMsgByContext.set(contextId, assistantMsg);
     if (!this.sessionOwnsSegmentation) this.iuLedger.commit(this.assistantIuIdFor(contextId));
     this.maybeCompactHistory(contextId);
@@ -856,31 +863,40 @@ export class ReasoningBridge implements VoicePlugin {
 
   private reasonerMessages(unansweredContextIds: readonly string[] = []): readonly ReasonerMessage[] {
     const talk = this.conversation(unansweredContextIds);
-    const recent = this.opts.historyCompaction
-      ? talk.slice(this.summarizedCount)
-      : talk.slice(-this.maxHistoryTurns * 2);
+    const recent = talk.slice(
+      this.opts.historyCompaction
+        ? this.summarizedCount
+        : safeCompactionBoundary(talk, talk.length - this.maxHistoryTurns * 2),
+    );
     return [...this.history.filter((message) => message.role === "system"), ...this.summary, ...recent];
   }
 
   private conversation(unansweredContextIds: readonly string[] = []): readonly ReasonerMessage[] {
     const stored = this.history.filter((message) => message.role !== "system");
-    if (!this.sessionOwnsSegmentation || !this.transcriptViews) return stored;
+    if (!this.sessionOwnsSegmentation || !this.transcriptViews) return this.withUnheardToolRuns(stored);
     const spoken = this.transcriptViews
       .committedTranscript()
       .filter((message) => !unansweredContextIds.includes(message.contextId))
       .map(({ role, text, contextId, cutShort }) => ({ role, content: text, turnId: contextId, ...(cutShort ? { cutShort } : {}) }));
-    return [...stored, ...spoken];
+    return this.withUnheardToolRuns([...stored, ...spoken]);
+  }
+
+  private withUnheardToolRuns(talk: readonly ReasonerMessage[]): readonly ReasonerMessage[] {
+    const messages = [...talk];
+    for (const turnId of this.toolRuns.turnIds) {
+      const reply = messages.find((message) => message.role === "assistant" && message.turnId === turnId);
+      if (reply && !reply.cutShort) continue;
+      const asked = messages.map((message) => message.role === "user" && message.turnId === turnId).lastIndexOf(true);
+      messages.splice(asked < 0 ? messages.length : asked + 1, 0, ...this.toolRuns.messages(turnId));
+    }
+    return messages;
   }
 
   private async persistHistory(): Promise<void> {
     const { sessionStore, sessionId } = this.opts;
     if (!sessionStore || !sessionId) return;
     const system = this.history.filter((message) => message.role === "system" && !this.transientContextMessages.has(message));
-    const messages = [...system, ...this.conversation()].map(({ role, content, toolCallId }) => ({
-      role,
-      content,
-      ...(toolCallId !== undefined ? { toolCallId } : {}),
-    }));
+    const messages = [...system, ...this.conversation()].map(({ turnId: _turnId, cutShort: _cutShort, ...message }) => message);
     try {
       await sessionStore.save(sessionId, messages);
     } catch {
@@ -925,6 +941,7 @@ export class ReasoningBridge implements VoicePlugin {
     const existing = this.assistantMsgByContext.get(contextId);
     if (existing) {
       if (spoken) {
+        existing.cutShort = existing.content !== spoken;
         existing.content = spoken;
       } else {
         const idx = this.history.indexOf(existing);
@@ -933,8 +950,8 @@ export class ReasoningBridge implements VoicePlugin {
     } else {
       const userText = this.turnUserText.get(contextId);
       if (userText !== undefined) {
-        this.history.push({ role: "user", content: this.effectiveTurnUserText(contextId, userText) });
-        if (spoken) this.history.push({ role: "assistant", content: spoken });
+        this.history.push({ role: "user", content: this.effectiveTurnUserText(contextId, userText), turnId: contextId });
+        if (spoken) this.history.push({ role: "assistant", content: spoken, turnId: contextId, cutShort: true });
         this.maybeCompactHistory(contextId);
       }
     }
@@ -1047,52 +1064,4 @@ async function withPrewarmTimeout(promise: Promise<void>, timeoutMs: number): Pr
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
-}
-
-async function* withStreamIdleTimeout<T>(
-  source: AsyncIterable<T>,
-  timeoutMs: number,
-  signal: AbortSignal,
-): AsyncGenerator<T> {
-  const iterator = source[Symbol.asyncIterator]();
-  for (;;) {
-    const next = await nextWithTimeout(iterator, timeoutMs, signal);
-    if (next.done === true) return;
-    yield next.value;
-  }
-}
-
-async function nextWithTimeout<T>(
-  iterator: AsyncIterator<T>,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<IteratorResult<T>> {
-  return await new Promise<IteratorResult<T>>((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new Error("AI SDK stream aborted"));
-      return;
-    }
-    const timeout = setTimeout(() => {
-      void iterator.return?.(undefined);
-      reject(new Error(`AI SDK stream idle timeout after ${String(timeoutMs)}ms`));
-    }, timeoutMs);
-    const onAbort = (): void => {
-      clearTimeout(timeout);
-      void iterator.return?.(undefined);
-      reject(new Error("AI SDK stream aborted"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    iterator.next().then(
-      (next) => {
-        clearTimeout(timeout);
-        signal.removeEventListener("abort", onAbort);
-        resolve(next);
-      },
-      (err: unknown) => {
-        clearTimeout(timeout);
-        signal.removeEventListener("abort", onAbort);
-        reject(err);
-      },
-    );
-  });
 }

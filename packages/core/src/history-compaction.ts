@@ -18,9 +18,7 @@ export class SummarizingHistoryCompactor implements HistoryCompactor {
   async compact(history: readonly ReasonerMessage[]): Promise<readonly ReasonerMessage[]> {
     if (history.length === 0) return [];
     const instruction = this.opts.instruction ?? DEFAULT_INSTRUCTION;
-    const transcript = history
-      .map((message) => `${message.role}${message.toolCallId ? ` (${message.toolCallId})` : ""}: ${message.content}`)
-      .join("\n");
+    const transcript = history.map(transcriptLine).join("\n");
     const controller = new AbortController();
     let summary = "";
     for await (const part of this.summarizer.stream({
@@ -38,6 +36,11 @@ export class SummarizingHistoryCompactor implements HistoryCompactor {
     if (!trimmed) throw new Error("The summariser returned no summary");
     return [{ role: "system", content: trimmed }];
   }
+}
+
+function transcriptLine({ role, content, toolCallId, toolName, toolArgs }: ReasonerMessage): string {
+  if (role === "assistant" && toolCallId) return `assistant called ${toolName ?? toolCallId}: ${JSON.stringify(toolArgs ?? {})}`;
+  return `${role}${toolCallId ? ` (${toolName ?? toolCallId})` : ""}: ${content}`;
 }
 
 export function estimateHistoryTokens(history: readonly ReasonerMessage[]): number {
