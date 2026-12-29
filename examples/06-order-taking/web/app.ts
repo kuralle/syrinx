@@ -9,6 +9,7 @@ interface OrderView {
 }
 
 const CAPTURE_SAMPLE_RATE_HZ = 16_000;
+const QUIETEST_SHOWN_DB = -60;
 const STATES: Readonly<Record<AgentState, string>> = {
   idle: "Mia is listening",
   listening: "Mia hears you",
@@ -21,6 +22,8 @@ const STATES: Readonly<Record<AgentState, string>> = {
 const element = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const callButton = element<HTMLButtonElement>("call");
 const stateLine = element("state");
+const microphoneLine = element("microphone");
+const microphoneLevel = element<HTMLMeterElement>("microphone-level");
 const messageInput = element<HTMLInputElement>("message");
 const conversation = new Conversation(element("conversation"));
 const key = new URLSearchParams(location.search).get("key") ?? "";
@@ -52,6 +55,11 @@ async function showOrder(): Promise<void> {
   element("placed").replaceChildren(...placed.map(({ number, name }) => entry("p", `Order ${number} for ${name} is placed.`)));
 }
 
+function loudness(frame: Int16Array): number {
+  const power = frame.reduce((sum, sample) => sum + (sample / 32_768) ** 2, 0) / frame.length;
+  return Math.max(0, 1 - (10 * Math.log10(power)) / QUIETEST_SHOWN_DB);
+}
+
 async function startCall(onEnd: () => void): Promise<() => void> {
   const audioContext = new AudioContext();
   await audioContext.resume();
@@ -65,9 +73,13 @@ async function startCall(onEnd: () => void): Promise<() => void> {
     stream: microphone,
     targetSampleRateHz: CAPTURE_SAMPLE_RATE_HZ,
     onFrame: (frame) => {
+      microphoneLevel.value = Math.max(loudness(frame), microphoneLevel.value * 0.9);
       if (client.connected) client.sendAudioPcm(frame, CAPTURE_SAMPLE_RATE_HZ);
     },
   });
+  element("microphone-name").textContent = microphone.getAudioTracks()[0]?.label ?? "";
+  microphoneLevel.value = 0;
+  microphoneLine.hidden = false;
   let state = INITIAL_AGENT_STATE;
   const onMessage = (message: SyrinxStudioMessage): void => {
     conversation.show(message);
@@ -82,6 +94,7 @@ async function startCall(onEnd: () => void): Promise<() => void> {
     capture.stop();
     for (const track of microphone.getTracks()) track.stop();
     void audioContext.close();
+    microphoneLine.hidden = true;
     onEnd();
   });
   client.connect();
