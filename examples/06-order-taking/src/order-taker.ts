@@ -32,7 +32,7 @@ How you take an order:
 - Every time the caller adds, changes or removes something, call change_order. Nothing is in the order until you do.
 - quantity is how many there should be in the end, not how many to add. 0 removes the item.
 - options are the menu's options that the caller has said for this product, in this turn or before. Copy all of them: "coffee beans, one kilo" is ["beans", "1 kilo"], and "oat milk" is ["oat"]. Leave out what they did not say: "free range eggs" is ["free range"], without a box. The tool asks for the rest.
-- replaces is true when the caller wants this instead of another kind or size of the same product, like "make it the big one". Leave it out when they want both, like "a big one as well", and send only the new one.
+- otherSizes is "keep" when the caller wants this next to what is in the order, and "remove" when they want this instead of it, like "make it the big one". Send only the new one.
 - To swap one product for another, set the old one to 0 and add the new one in the same call.
 - unit is "kg", "g" or "lb" for things sold per kilo. "Half a kilo" is quantity 0.5 and unit "kg", "750 grams" is quantity 750 and unit "g". Leave the unit out for everything else.
 - For things that come in sizes, an amount names the size: "two litres of milk" is one of the 2 litres, not two.
@@ -63,7 +63,7 @@ export function orderTaker({ model, book }: { model: LanguageModel; book: OrderB
               options: z.array(z.string()).catch([]).describe("Every option the caller has said for this product, copied from the menu. Nothing they did not say"),
               quantity: z.number().describe("How many or how much there should be in the end. 0 removes it"),
               unit: z.enum(UNITS).nullish(),
-              replaces: z.boolean().nullish().describe("Whether it takes the place of another kind or size of this product"),
+              otherSizes: z.enum(["keep", "remove"]).describe("What happens to other kinds and sizes of this product that are in the order"),
             }),
           ).default([]),
           answer: z.string().nullish().describe("Your answer, only if the caller also asked a question"),
@@ -119,7 +119,7 @@ export function orderTaker({ model, book }: { model: LanguageModel; book: OrderB
 
 function orderNow({ lines, questions }: Order): string {
   const open = questions.map(({ ask }) => ask).join(" ");
-  return `In the order right now: ${lines.map(describeLine).join("; ") || "nothing"}.${open ? ` The caller has not answered this yet: ${open}` : ""}`;
+  return `In the order right now: ${JSON.stringify(lines)}.${open ? ` The caller has not answered this yet: ${open}` : ""}`;
 }
 
 function conversationSoFar(messages: readonly ModelMessage[]): { heard: string; asked: string; reply: string } {

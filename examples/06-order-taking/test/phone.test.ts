@@ -14,7 +14,7 @@ describe("a phone call", () => {
   it("connects the audio to an address that only this call may open", async () => {
     const { response, call } = await answerTwilio(webhook(SIGNATURE), TOKEN);
     expect(call).toEqual({ id: "CA123", from: "+15550001111" });
-    const [, address = ""] = (await response.text()).match(/<Stream url="wss:\/\/shop\.example\.com([^"?]+)"\/>/) ?? [];
+    const [, address = ""] = (await response.text()).split("wss://shop.example.com").flatMap((text) => text.split('"/>'));
     expect(await callFromStreamPath(address, TOKEN)).toBe("CA123");
     expect(await callFromStreamPath(address.replace("CA123", "CA124"), TOKEN)).toBeUndefined();
   });

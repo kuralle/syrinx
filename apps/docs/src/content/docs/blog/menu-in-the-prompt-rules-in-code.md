@@ -28,7 +28,7 @@ The price is the real difference. The model was often wrong by a few dollars, an
 
 The first two rows are closer than we expected, and we do not claim a difference there. The three wrong orders were one bug in our code. A caller tried to add brown sugar, was refused, and said "leave the brown one". Our code took off the white sugar, because that was the only sugar in the order. We fixed it after this run.
 
-After the fixes, the template passes 178 of 180 calls with all 60 callers. That number flatters it, because we used those callers to improve it. Expect less with your own.
+After the fixes, the template passes 180 of 180 calls with all 60 callers. That number flatters it, because we used those callers to improve it. Expect less with your own.
 
 ## How it works
 
@@ -37,7 +37,7 @@ After the fixes, the template passes 178 of 180 calls with all 60 callers. That 
 The model has one tool to change the order. It cannot write to the order in any other way:
 
 ```json
-{ "changes": [{ "product": "basmati-rice", "options": ["5 kilo bag"], "quantity": 3 }] }
+{ "changes": [{ "product": "basmati-rice", "options": ["5 kilo bag"], "quantity": 3, "otherSizes": "keep" }] }
 ```
 
 Two choices prevent many mistakes:
@@ -80,7 +80,7 @@ This is from a test call:
 
 The agent read only what was missed, and did not take "yes, yes" as agreement to a price that nobody had heard. Then a second, small model checks that the caller's reply really means yes. If that check fails, nothing is placed.
 
-This is also the safety net for the model's mistakes. In the last run, both wrong orders had been read out before the caller agreed to them. Our test callers agree to everything. Yours may not.
+This is also the safety net for the model's mistakes. In an earlier run, both wrong orders had been read out before the caller agreed to them. Our test callers agree to everything. Yours may not.
 
 ### A pause does not count twice
 
@@ -94,6 +94,10 @@ The order is saved before anything is sent. Then it goes to your system with an 
 
 **We made the tool more forgiving, and the agent got worse.** Sometimes the model left out a field, and the turn failed. So we allowed `null` for the list of changes. Right calls fell from 127 to 62 of 132, because the model wrote the tool call wrongly much more often. Keep the schema plain.
 
+**We asked a small model a yes-or-no question.** A caller orders a one kilo bag of rice, "and a five kilo bag of it as well". Our tool had an optional field, `replaces`, for a new size that takes the place of the old one. The model set it far too often, and the small bag was gone: this caller got the right order 1 time in 10. Better instructions, and the order as data and not as a sentence, brought it to 4 in 10. Then we made it a choice that the model must always make, `"otherSizes": "keep"` or `"remove"`, and it was right 10 times in 10. Callers who swap a size still got the right order, also 10 in 10.
+
+**Some replies were empty.** Hearing, thinking and speaking all go through Cloudflare's `env.AI`. In runtimes from before 25 December 2026, two calls at the same time could [mix up their options](https://github.com/cloudflare/workerd/issues/8203). When we made calls overlap on purpose, 21 of 36 pairs lost a reply, a connection or an answer. The template now makes each call in a way that is safe on every version: 36 of 36 pairs worked.
+
 **We hid an error.** Before that, we had replaced a list that could not be read with an empty one. A caller asked for tomatoes and coffee, and heard "Right. Anything else?" Nothing was in the order. Now a change that cannot be read is an error. The model is told and tries again, and nothing is confirmed until code has written it down.
 
 **We trusted callers that we had already used.** Our score was 131 of 132 just before we wrote the 16 new callers. They found the sugar bug at once.
@@ -106,6 +110,8 @@ Not yet for the 1.2 seconds we were asked for. We made nine full calls with a co
 |---|---|---|---|
 | Browser | 34 | 1.96 s | 2.90 s |
 | Simulated phone line | 17 | 2.07 s | 2.54 s |
+
+We made these calls before the last changes. Three more calls after them, with nine turns, had a median of 1.84 s and took 3.25 s at most.
 
 The agent ran on a laptop with `wrangler dev` and called the models over the internet. We have not measured it deployed.
 

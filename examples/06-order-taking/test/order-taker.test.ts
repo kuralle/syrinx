@@ -7,7 +7,7 @@ import { orderTaker, type OrderBook } from "../src/order-taker.js";
 
 const COFFEE: Line = { product: "coffee", choice: "beans, 1 kilo", quantity: 1 };
 const FETA: Line = { product: "feta", choice: "200 grams", quantity: 1 };
-const READ_BACK = "Let me read that back. 1 coffee, beans, 1 kilo. 1 feta cheese, 200 grams. That is 22 dollars 10 for Ann. Shall I place the order?";
+const READ_BACK = "Let me read that back. Coffee, beans, 1 kilo. Feta cheese, 200 grams. That is 22 dollars 10 for Ann. Shall I place the order?";
 
 type ToolCall = { readonly tool: string; readonly input: object };
 type Step = ToolCall | readonly ToolCall[];
@@ -81,21 +81,21 @@ describe("taking an order", () => {
   it("answers after one model call when the change is fine", async () => {
     const { say, lines } = shop({
       lines: [],
-      steps: [{ tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 1 }] } }],
+      steps: [{ tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 1, otherSizes: "keep" }] } }],
     });
-    expect(await say("Some feta please.")).toBe("Okay. 1 feta cheese, 200 grams. Anything else?");
+    expect(await say("Some feta please.")).toBe("Okay. Feta cheese, 200 grams. Anything else?");
     expect(lines()).toEqual([FETA]);
   });
 
   it("does not ask for more when the caller finishes in the same breath", async () => {
-    const { say } = shop({ lines: [COFFEE], steps: [[{ tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 1 }] } }, checkOut]] });
-    expect(await say("And some feta. That's all, I'm Ann.")).toBe(`Okay. 1 feta cheese, 200 grams. ${READ_BACK}`);
+    const { say } = shop({ lines: [COFFEE], steps: [[{ tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 1, otherSizes: "keep" }] } }, checkOut]] });
+    expect(await say("And some feta. That's all, I'm Ann.")).toBe(`Okay. Feta cheese, 200 grams. ${READ_BACK}`);
   });
 
   it("asks for what is missing", async () => {
     const { say, lines } = shop({
       lines: [],
-      steps: [{ tool: "change_order", input: { changes: [{ product: "lemons", options: [], quantity: 1 }] } }],
+      steps: [{ tool: "change_order", input: { changes: [{ product: "lemons", options: [], quantity: 1, otherSizes: "keep" }] } }],
     });
     expect(await say("Lemons.")).toBe("Okay. Which lemons would you like, single or net of 5?");
     expect(lines()).toEqual([]);
@@ -140,8 +140,8 @@ describe("placing an order", () => {
   it("reads out only what an interrupted caller has not heard", async () => {
     const { say, hearsOnly, placed } = shop({ lines: [COFFEE, FETA], steps: [checkOut, checkOut, checkOut] });
     await say("That's all. I'm Ann.");
-    await hearsOnly("Let me read that back. 1 coffee, beans, 1 kilo. 1 feta");
-    expect(await say("Yes yes.")).toBe("1 feta cheese, 200 grams. That is 22 dollars 10 for Ann. Shall I place the order?");
+    await hearsOnly("Let me read that back. Coffee, beans, 1 kilo. 1 feta");
+    expect(await say("Yes yes.")).toBe("Feta cheese, 200 grams. That is 22 dollars 10 for Ann. Shall I place the order?");
     expect(placed).toEqual([]);
     await say("Yes.");
     expect(placed).toHaveLength(1);
@@ -150,7 +150,7 @@ describe("placing an order", () => {
   it("reads out everything at the end, also what it repeated while taking the order", async () => {
     const { say } = shop({
       lines: [COFFEE],
-      steps: [{ tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 1 }] } }, checkOut],
+      steps: [{ tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 1, otherSizes: "keep" }] } }, checkOut],
     });
     await say("And some feta.");
     expect(await say("That's all. I'm Ann.")).toBe(READ_BACK);
@@ -159,7 +159,7 @@ describe("placing an order", () => {
   it("does not read everything again after a change the caller has just heard", async () => {
     const { say } = shop({
       lines: [COFFEE, FETA],
-      steps: [checkOut, { tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 2 }] } }, checkOut],
+      steps: [checkOut, { tool: "change_order", input: { changes: [{ product: "feta", options: [], quantity: 2, otherSizes: "keep" }] } }, checkOut],
     });
     await say("That's all. I'm Ann.");
     await say("Make it two feta.");

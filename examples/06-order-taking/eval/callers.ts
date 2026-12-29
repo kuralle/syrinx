@@ -1,6 +1,7 @@
 import { CALLERS, type Caller } from "./cases.js";
 
 interface OrderView {
+  readonly questions: readonly { readonly product: string }[];
   readonly placed: readonly { readonly lines: readonly { readonly product: string; readonly choice: string; readonly quantity: number }[] }[];
 }
 
@@ -21,31 +22,27 @@ const address = (customer: string, path: string) => `${SHOP_URL}/agents/order-de
 
 const written = (lines: OrderView["placed"][number]["lines"]) => lines.map(({ product, choice, quantity }) => `${String(quantity)} ${product} (${choice})`).sort();
 
-function answerTo(reply: string, wants: Caller["wants"]): string | undefined {
-  const questions = reply.toLowerCase().split(/(?<=[.!?])\s/).filter((sentence) => sentence.endsWith("?")).join(" ");
-  if (questions.includes("place")) return undefined;
-  return wants.find((want) => questions.includes((want.split(" ")[1] ?? "").replaceAll("-", " ")));
+function answerTo({ questions }: OrderView, wants: Caller["wants"]): string | undefined {
+  return wants.find((want) => want.split(" ")[1] === questions[0]?.product);
 }
 
 async function call(caller: Caller, attempt: number): Promise<Result> {
   const customer = `eval-${run}-${caller.name.replaceAll(" ", "-")}-${String(attempt)}`;
   const talk: string[] = [];
   const turnsMs: number[] = [];
-  const say = async (message: string): Promise<string> => {
+  const say = async (message: string): Promise<void> => {
     const started = performance.now();
     const reply = await fetch(address(customer, "chat"), { method: "POST", body: JSON.stringify({ message }) });
     const { response, error } = (await reply.json()) as { response: string; error?: string };
     turnsMs.push(performance.now() - started);
     talk.push(`  caller: ${message}`, `  shop:   ${response}${error ? ` [${error}]` : ""}`);
-    return response;
   };
   const order = async () => (await (await fetch(address(customer, "order"))).json()) as OrderView;
 
-  let reply = "";
-  for (const message of caller.says) reply = await say(message);
+  for (const message of caller.says) await say(message);
   let view = await order();
   for (let turn = 0; caller.places && view.placed.length === 0 && turn < MOST_CLOSING_TURNS; turn += 1) {
-    reply = await say(answerTo(reply, caller.wants) ?? "Yes, that's right, please place it.");
+    await say(answerTo(view, caller.wants) ?? "Yes, that's right, please place it.");
     view = await order();
   }
   const got = view.placed.flatMap(({ lines }) => written(lines));

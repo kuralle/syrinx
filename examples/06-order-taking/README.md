@@ -27,7 +27,7 @@ Open `http://localhost:8787/?key=<ACCESS_KEY>`. Calls use Workers AI on your acc
 | Models, voice and timing | `src/order-desk.ts` |
 | The callers that test it | `eval/cases.ts` |
 
-`src/order.ts` applies the rules, and you rarely need to change it. `src/one-call.ts` speaks what a tool returns without asking the model again. `src/phone.ts` checks that a call comes from Twilio.
+`src/order.ts` applies the rules, and you rarely need to change it. `src/one-call.ts` speaks what a tool returns without asking the model again. `src/phone.ts` answers Twilio.
 
 ## Settings
 
@@ -38,6 +38,10 @@ Open `http://localhost:8787/?key=<ACCESS_KEY>`. Calls use Workers AI on your acc
 | `ORDER_WEBHOOK_TOKEN` | No | Sent as `Authorization: Bearer …` with each order |
 | `TWILIO_AUTH_TOKEN` | For phone calls | Checks that a call comes from Twilio |
 | `TWILIO_ACCOUNT_SID`, `SHOP_PHONE` | For transfers | Passes a caller to a person on this number |
+| `TRACES_URL` | No | Sends the timing of each call to an OpenTelemetry tool, without the words |
+| `TRACES_AUTHORIZATION` | No | The `Authorization` header for that tool |
+
+The shop takes 100 calls at the same time. After that, a caller hears that all lines are busy. Change `MOST_CALLS_AT_ONCE` in `src/order-desk.ts`.
 
 ## Test it
 
@@ -51,7 +55,7 @@ This checks the rules and the conversation without a model. To test with the rea
 SHOP_URL=http://localhost:8787 ACCESS_KEY=<your key> npm run callers
 ```
 
-Each call passes only when the placed order is exactly right. In our last run, 178 of 180 calls passed.
+Each call passes only when the placed order is exactly right. In our last run, 180 of 180 calls passed.
 
 ## Limits
 

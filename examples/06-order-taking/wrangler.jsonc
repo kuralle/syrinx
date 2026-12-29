@@ -10,9 +10,10 @@
   "durable_objects": {
     "bindings": [
       { "name": "OrderDesk", "class_name": "OrderDesk" },
-      { "name": "PhoneDesk", "class_name": "PhoneDesk" }
+      { "name": "PhoneDesk", "class_name": "PhoneDesk" },
+      { "name": "CallCounter", "class_name": "CallCounter" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OrderDesk", "PhoneDesk"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OrderDesk", "PhoneDesk", "CallCounter"] }],
   "observability": { "enabled": true }
 }

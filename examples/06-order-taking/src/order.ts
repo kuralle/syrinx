@@ -25,7 +25,7 @@ export interface Change {
   readonly options: readonly string[];
   readonly quantity: number;
   readonly unit?: (typeof UNITS)[number] | null | undefined;
-  readonly replaces?: boolean | null | undefined;
+  readonly otherSizes: "keep" | "remove";
 }
 
 export interface Question {
@@ -95,13 +95,13 @@ function applyChange(lines: readonly Line[], change: Change): Outcome {
     const others = left.filter((line) => line.product === id).map(describeLine);
     return { lines: left, done: others.join(", and ") || `no ${name}` };
   }
-  if (soldOut) return { refuse: `Sorry, ${name} ${isPlural(name) ? "are" : "is"} sold out. ${soldOut}` };
+  if (soldOut) return { refuse: `Sorry, we are out of ${name}. ${soldOut}` };
   const chosen = wanted.length === 1 ? wanted[0] : change.options.length === 0 && ordered.length === 1 ? ordered[0] : undefined;
   if (chosen === undefined) return { ask: askForChoice(product, wanted) };
   const quantity = quantityOf(product, change);
   if (typeof quantity !== "number") return quantity;
   const line = { product: id, choice: chosen, quantity };
-  const kept = change.replaces ? lines.filter((other) => other.product !== id || other.choice === chosen) : lines;
+  const kept = change.otherSizes === "remove" ? lines.filter((other) => other.product !== id || other.choice === chosen) : lines;
   const isThere = kept.some((other) => isSame(other, id, chosen));
   return { lines: isThere ? kept.map((other) => (isSame(other, id, chosen) ? line : other)) : [...kept, line], done: describeLine(line) };
 }
@@ -109,9 +109,9 @@ function applyChange(lines: readonly Line[], change: Change): Outcome {
 const isSame = (line: Line, product: string, choice: string | undefined) => line.product === product && line.choice === choice;
 
 function findChoices(available: readonly string[], options: readonly string[]): readonly string[] {
-  const asked = words(options.join(" "));
+  const asked = new Set(options.flatMap(parts));
   const scored = available.map((choice) => {
-    const known = parts(choice).filter((part) => [...words(part)].every((word) => asked.has(word))).length;
+    const known = parts(choice).filter((part) => asked.has(part)).length;
     return { choice, known, isComplete: known === parts(choice).length };
   });
   const most = Math.max(0, ...scored.map(({ known }) => known));
@@ -172,7 +172,7 @@ export function readBack(lines: readonly Line[], name: string): { readonly items
 export function describeLine({ product, choice, quantity }: Line): string {
   const { name = product, weighed } = PRODUCTS.get(product) ?? {};
   if (weighed) return `${spokenKilos(quantity)} of ${name}`;
-  return `${quantity === 1 && isPlural(name) ? "" : `${String(quantity)} `}${name}, ${choice}`;
+  return `${quantity === 1 ? "" : `${String(quantity)} `}${name}, ${choice}`;
 }
 
 export function menuText(): string {
@@ -198,9 +198,7 @@ function spokenKilos(kilos: number): string {
 }
 
 const parts = (choice: string) => choice.toLowerCase().split(",").map((part) => part.trim());
-const words = (text: string) => new Set(text.toLowerCase().split(/[\s,]+/).filter(Boolean).map((word) => (word.length > 3 && word.endsWith("s") ? word.slice(0, -1) : word)));
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
-const isPlural = (name: string) => name.endsWith("s");
 
 function orList(options: readonly string[]): string {
   return options.length < 2 ? options.join("") : `${options.slice(0, -1).join(", ")} or ${options.at(-1) ?? ""}`;

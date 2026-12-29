@@ -1,12 +1,13 @@
 import { KuralleAgent } from "@kuralle-agents/cf-agent";
 import { hedgeModel } from "@kuralle-syrinx/aisdk";
 import { withVoice, type WithVoiceOptions } from "@kuralle-syrinx/cf-agents";
+import type { CallCounter } from "@kuralle-syrinx/cf-agents/call-counter";
 import { callTransfer, injectMessage, Route, sessionDisconnect, type VoiceAgentSession } from "@kuralle-syrinx/core";
 import { workersAi } from "@kuralle-syrinx/deepgram/workers-ai";
 import { workersAiDecisions } from "@kuralle-syrinx/guardrails";
 import { fromKuralleRuntime } from "@kuralle-syrinx/kuralle";
 import { SileroVADPlugin } from "@kuralle-syrinx/silero-vad";
-import { createWorkersAI } from "workers-ai-provider";
+import { createAI } from "agents/models/ai-sdk";
 import { SHOP } from "./menu.js";
 import { speakToolReplies } from "./one-call.js";
 import { describeLine, EMPTY_ORDER, spokenMoney, totalCents, type Line, type Order } from "./order.js";
@@ -16,12 +17,15 @@ export interface Env extends Record<string, unknown> {
   readonly AI: Ai;
   readonly OrderDesk: DurableObjectNamespace<OrderDesk>;
   readonly PhoneDesk: DurableObjectNamespace<PhoneDesk>;
+  readonly CallCounter: DurableObjectNamespace<CallCounter>;
   readonly ACCESS_KEY: string;
   readonly ORDER_WEBHOOK_URL?: string;
   readonly ORDER_WEBHOOK_TOKEN?: string;
   readonly TWILIO_ACCOUNT_SID?: string;
   readonly TWILIO_AUTH_TOKEN?: string;
   readonly SHOP_PHONE?: string;
+  readonly TRACES_URL?: string;
+  readonly TRACES_AUTHORIZATION?: string;
 }
 
 interface PlacedOrder {
@@ -38,6 +42,7 @@ const LANGUAGE_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const VOICE_SAMPLE_RATE_HZ = 24_000;
 const END_OF_TURN_CONFIDENCE = 0.7;
 const AGREEMENT_THRESHOLD = 0.85;
+const MOST_CALLS_AT_ONCE = 100;
 const LONGEST_CALL_MS = 15 * 60_000;
 const DELIVERY_TIMEOUT_MS = 10_000;
 const LONGEST_DELIVERY_WAIT_S = 600;
@@ -65,16 +70,16 @@ class Desk extends KuralleAgent<Env> implements OrderBook {
 
   override async onRequest(request: Request): Promise<Response> {
     if (new URL(request.url).pathname.endsWith("/order")) {
-      const { lines } = this.order();
-      return Response.json({ lines, items: lines.map(describeLine), total: spokenMoney(totalCents(lines)), placed: this.#placed() });
+      const { lines, questions } = this.order();
+      return Response.json({ lines, questions, items: lines.map(describeLine), total: spokenMoney(totalCents(lines)), placed: this.#placed() });
     }
     return super.onRequest(request);
   }
 
   protected override getAgents() {
-    const gemma = createWorkersAI({ binding: this.env.AI })(LANGUAGE_MODEL, {
+    const gemma = createAI({ binding: this.env.AI, collectLog: false })(LANGUAGE_MODEL, {
       sessionAffinity: this.getDurableObjectId(),
-      chat_template_kwargs: { enable_thinking: false },
+      chatTemplateKwargs: { enable_thinking: false },
     });
     return [orderTaker({ model: speakToolReplies(hedgeModel(gemma, { afterMs: 1_000 }), OPENINGS), book: this })];
   }
@@ -201,7 +206,12 @@ class Desk extends KuralleAgent<Env> implements OrderBook {
   }
 }
 
+export const callLimit = (env: Env) => ({ counter: env.CallCounter.getByName("all"), maxCalls: MOST_CALLS_AT_ONCE });
+
 const voice = {
+  callLimit,
+  tracing: ({ TRACES_URL, TRACES_AUTHORIZATION = "" }) =>
+    TRACES_URL ? { endpoint: TRACES_URL, headers: { Authorization: TRACES_AUTHORIZATION }, serviceName: SHOP.name } : undefined,
   onSession: (session, _call, agent) => agent.answer(session),
   reasoner: (_env, _call, agent) => agent.reasoner(),
   stt: (env) => workersAi(env.AI).flux({ keyterm: HARDEST_WORD, eot_threshold: END_OF_TURN_CONFIDENCE, speech_started_events: false }),

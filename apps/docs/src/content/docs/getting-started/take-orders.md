@@ -157,9 +157,10 @@ We tested the phone line with a program that speaks Twilio's protocol, not with 
 ## Before you go live
 
 - **Ask Cloudflare for a higher limit.** Workers AI allows [300 text generation requests a minute](https://developers.cloudflare.com/workers-ai/platform/limits/) by default. A call needs about 8. At 10,000 orders a day with a fifth of them in the busiest hour, that is about 270 a minute on average, so a busy minute goes over.
+- **Set how many calls you take at once.** The template takes 100, which is about what the default limit allows. After that, a caller hears that all lines are busy. Change `MOST_CALLS_AT_ONCE` in `src/order-desk.ts`.
 - **Replace the access key.** One key in the address is fine for a test. For customers, put your own login in front of the page, in `src/index.ts`.
 - **Tell callers that they talk to an AI,** and follow the rules where you are. The greeting is in `answer`, in `src/order-desk.ts`.
-- **Watch the logs.** Each change writes `order changed`, each answer writes `reply started`, and each failed delivery writes `order not delivered`. Set an alert on the last one.
+- **Watch the logs.** Each change writes `order changed`, each answer writes `reply started`, and each failed delivery writes `order not delivered`. Set an alert on the last one. To see how long each step of a call takes, set `TRACES_URL` to an [OpenTelemetry](/reference/observability/#trace-each-call) address. No words of the call are sent.
 - **Listen to real calls,** and add each mistake to `eval/cases.ts`.
 
 ## Next steps

@@ -1,7 +1,8 @@
 import { getAgentByName, routeAgentRequest } from "agents";
-import type { Env } from "./order-desk.js";
-import { answerTwilio, callFromStreamPath } from "./phone.js";
+import { callLimit, type Env } from "./order-desk.js";
+import { answerTwilio, callFromStreamPath, linesAreBusy } from "./phone.js";
 
+export { CallCounter } from "@kuralle-syrinx/cf-agents/call-counter";
 export { OrderDesk, PhoneDesk } from "./order-desk.js";
 
 export default {
@@ -20,7 +21,10 @@ async function phoneCall(request: Request, env: Env, pathname: string): Promise<
   if (pathname === "/incoming-call") {
     if (request.method !== "POST") return new Response("Use POST", { status: 405 });
     const { response, call } = await answerTwilio(request, env.TWILIO_AUTH_TOKEN);
-    if (call) await (await getAgentByName(env.PhoneDesk, call.id)).ringing(call.from);
+    if (!call) return response;
+    const { counter, maxCalls } = callLimit(env);
+    if ((await counter.activeCalls()) >= maxCalls) return linesAreBusy();
+    await (await getAgentByName(env.PhoneDesk, call.id)).ringing(call.from);
     return response;
   }
   const callId = await callFromStreamPath(pathname, env.TWILIO_AUTH_TOKEN);

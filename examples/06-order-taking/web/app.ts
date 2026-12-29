@@ -59,7 +59,7 @@ async function startCall(onEnd: () => void): Promise<() => void> {
     await audioContext.close();
     throw error;
   });
-  const client = new SyrinxBrowserClient({ url: address("", { voice: "1" }).replace(/^http/, "ws"), audioContext });
+  const client = new SyrinxBrowserClient({ url: address("", { voice: "1" }).replace("http", "ws"), audioContext });
   const capture = await createAudioWorkletCapture({
     context: audioContext,
     stream: microphone,
