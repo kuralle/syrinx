@@ -7,8 +7,8 @@ const interruptedContextId = "assistant-turn";
 
 const OBSERVATIONS: InteractionObservation[] = [
   { kind: "vad_speech_started", ...user, confidence: 0.99, interruptedContextId },
-  { kind: "vad_speech_activity", ...user },
-  { kind: "vad_speech_ended", ...user, hasActiveTts: true },
+  { kind: "vad_speech_activity", ...user, soundMs: 300 },
+  { kind: "vad_speech_ended", ...user, soundMs: 300, hasActiveTts: true },
   { kind: "vad_barge_in_audio", ...user, audio: new Uint8Array([1, 2, 3]) },
   { kind: "stt_partial", ...user, text: "hello", confidence: 0.9, interruptedContextId },
   { kind: "stt_final", ...user, text: "hello there", confidence: 0.95, interruptedContextId },

@@ -1,7 +1,6 @@
 export {
   type AudioFormat,
   type VoicePacket,
-  type AsyncPacket,
   type VoiceErrorPacket,
   ErrorCategory,
   SessionState,
@@ -341,8 +340,6 @@ export { DeferInteractionPolicy } from "./policies/defer.js";
 export { InteractionCoordinator, type InteractionCaps } from "./interaction-coordinator.js";
 export {
   type InteractionBackchannelPacket,
-  type InteractionDuckPacket,
-  type InteractionResumePacket,
 } from "./packets.js";
 
 export {

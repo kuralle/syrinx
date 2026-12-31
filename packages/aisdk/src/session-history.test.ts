@@ -74,9 +74,11 @@ describe("an \"okay\" while the agent is talking", () => {
     const { bus } = session;
     pushPacket(bus, "eos.turn_complete", "turn-1", { text: "Where is my order?", transcripts: [] });
     await pause(20);
-    pushPacket(bus, "tts.audio", "turn-1", { audio: new Uint8Array(32000), sampleRateHz: 16000 });
+    pushPacket(bus, "tts.audio", "turn-1", { audio: new Uint8Array(64000), sampleRateHz: 16000 });
     await pause(5);
 
+    pushPacket(bus, "vad.speech_started", "turn-2", { confidence: 1 }, 1000);
+    pushPacket(bus, "vad.speech_activity", "turn-2", {}, 1250);
     pushPacket(bus, "eos.turn_complete", "turn-2", { text: "Okay.", transcripts: [] });
     await pause(20);
     expect(turns).toHaveLength(1);

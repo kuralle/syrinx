@@ -41,9 +41,9 @@ Set `endpointingOwner: 'timer'`, because the model decides when a turn ends. On 
 |---|---|---|---|
 | Factory | `fromOpenAIRealtime` | `fromGeminiLive` | `fromGrokRealtime` |
 | Package | `@kuralle-syrinx/realtime` | `@kuralle-syrinx/realtime` | `@kuralle-syrinx/grok/realtime` |
-| Default model | `gpt-realtime-2` | `gemini-3.1-flash-live-preview` | `grok-voice-latest` |
+| Default model | `gpt-realtime-2` | `gemini-3.1-flash-live-preview` | `grok-voice-3.0` |
 | Needs `socketFactory` | Yes | No | Yes |
-| Cuts the model's memory to what was heard | Yes | No | No |
+| Cuts the model's memory to what was heard | Yes | No | Yes |
 | Resumes a session after a drop | By replaying history | Yes, with a provider handle | By replaying history |
 
 ## Gemini Live

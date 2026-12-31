@@ -1,4 +1,4 @@
-import type { VoicePacket, AsyncPacket, PacketByKind } from "./packets.js";
+import type { VoicePacket, PacketByKind } from "./packets.js";
 import { ErrorCategory, type ConversationMetricPacket, type PipelineErrorPacket } from "./packets.js";
 import { RingBuffer } from "./ring-buffer.js";
 
@@ -71,7 +71,6 @@ export interface PipelineBusConfig {
   mediaCapacity?: number;
   mainCapacity?: number;
   bgCapacity?: number;
-  criticalBatchSize?: number;
   onBackgroundDrop?: (dropped: VoicePacket) => void;
   onMediaDrop?: (dropped: VoicePacket) => void;
   onMainDrop?: (dropped: VoicePacket) => void;
@@ -86,8 +85,7 @@ export class PipelineBusImpl implements PipelineBus {
   private readonly main: RingBuffer<VoicePacket>;
   private readonly background: RingBuffer<VoicePacket>;
   private handlers = new Map<string, Set<PacketHandler>>();
-  private concurrentHandlers = new Set<PacketHandler>();
-  private readonly serialMediaHandlers = new Set<PacketHandler>();
+  private readonly serialQueues = new Map<PacketHandler, SerialQueue>();
   private running = false;
   private flushingMedia = false;
   private sttAudioDepth = 0;
@@ -101,7 +99,6 @@ export class PipelineBusImpl implements PipelineBus {
 
   readonly allPackets: ReadableStream<{ route: Route; packet: VoicePacket }>;
 
-  private readonly criticalBatchSize: number;
   private readonly onMediaDrop: ((dropped: VoicePacket) => void) | undefined;
   private readonly onMainDrop: ((dropped: VoicePacket) => void) | undefined;
   private mainOverflowLogged = false;
@@ -115,11 +112,9 @@ export class PipelineBusImpl implements PipelineBus {
     const mediaCapacity = config?.mediaCapacity ?? 8192;
     const mainCapacity = config?.mainCapacity ?? 4096;
     const bgCapacity = config?.bgCapacity ?? 2048;
-    this.criticalBatchSize = config?.criticalBatchSize ?? 4;
     if (mediaCapacity < 1) throw new Error("mediaCapacity must be >= 1");
     if (mainCapacity < 1) throw new Error("mainCapacity must be >= 1");
     if (bgCapacity < 1) throw new Error("bgCapacity must be >= 1");
-    if (this.criticalBatchSize < 1) throw new Error("criticalBatchSize must be >= 1");
     this.media = new RingBuffer<VoicePacket>(mediaCapacity);
     this.main = new RingBuffer<VoicePacket>(mainCapacity);
     this.background = new RingBuffer<VoicePacket>(bgCapacity);
@@ -168,12 +163,10 @@ export class PipelineBusImpl implements PipelineBus {
     }
     const h = handler as unknown as PacketHandler;
     set.add(h);
-    if (mode?.concurrent) this.concurrentHandlers.add(h);
-    if (mode?.serial && (MEDIA_KINDS.has(kind) || MEDIA_ORDERED_KINDS.has(kind))) this.serialMediaHandlers.add(h);
+    if (mode?.serial && !this.serialQueues.has(h)) this.serialQueues.set(h, this.serialQueue(h));
     return () => {
       set!.delete(h);
-      this.concurrentHandlers.delete(h);
-      this.serialMediaHandlers.delete(h);
+      if (![...this.handlers.values()].some((others) => others.has(h))) this.serialQueues.delete(h);
       if (set!.size === 0) {
         this.handlers.delete(kind);
       }
@@ -256,12 +249,8 @@ export class PipelineBusImpl implements PipelineBus {
     if (this.warnedSlowKinds.has(kind)) return;
     this.warnedSlowKinds.add(kind);
     console.warn(
-      `PipelineBus: a non-concurrent handler for "${kind}" blocked the drain loop for ` +
-        `>=${String(SLOW_HANDLER_WARN_MS)}ms. On Workers/DO this stops inbound provider ` +
-        `events — audio stops being produced for that whole time, and the media lane ` +
-        `cannot compensate. Return immediately and chain the work (see the OpenAI TTS ` +
-        `plugin's synthQueue), or register the handler with { concurrent: true } if ` +
-        `ordering does not matter.`,
+      `PipelineBus: the handlers for "${kind}" held the thread for >=${String(SLOW_HANDLER_WARN_MS)}ms. ` +
+        `Nothing else in the call can run in that time, audio included. Move the computation off this thread.`,
     );
   }
 
@@ -294,16 +283,15 @@ export class PipelineBusImpl implements PipelineBus {
 
   private async drainRest(): Promise<void> {
     while (this.running) {
-      const batch = this.dequeueBatch();
-      if (batch.length === 0) {
+      const packet = this.critical.shift() ?? this.main.shift() ?? this.background.shift();
+      if (!packet) {
         await new Promise<void>((resolve) => {
           this.restResolver = resolve;
         });
         continue;
       }
-      for (const packet of batch) {
-        await this.dispatch(packet);
-      }
+      this.dispatch(packet);
+      await Promise.resolve();
     }
   }
 
@@ -331,18 +319,6 @@ export class PipelineBusImpl implements PipelineBus {
     this.wakeDrainLoop();
   }
 
-  private dequeueBatch(): VoicePacket[] {
-    const source = this.critical.length > 0 ? this.critical : this.main.length > 0 ? this.main : this.background;
-    const limit = source === this.critical ? this.criticalBatchSize : 1;
-    const batch: VoicePacket[] = [];
-    while (batch.length < limit) {
-      const packet = source.shift();
-      if (!packet) break;
-      batch.push(packet);
-    }
-    return batch;
-  }
-
   private reportQueueDelay(pkt: VoicePacket): void {
     if (!this.onQueueDelay) return;
     const at = this.enqueuedAt.get(pkt);
@@ -368,35 +344,36 @@ export class PipelineBusImpl implements PipelineBus {
     if (!matches) return;
     const isSttAudio = pkt.kind === "stt.audio";
     if (isSttAudio) this.sttAudioDepth += 1;
-    const startedAt = this.timeHandlers ? Date.now() : 0;
-    for (const handler of matches) this.invokeMediaHandler(handler, pkt);
-    if (this.timeHandlers && Date.now() - startedAt >= SLOW_HANDLER_WARN_MS) this.warnSlowHandlerOnce(pkt.kind);
+    this.deliver(matches, pkt);
     if (!isSttAudio) return;
     this.sttAudioDepth -= 1;
     if (this.sttAudioDepth === 0 && this.media.length > 0) this.flushMedia();
   }
 
-  private invokeMediaHandler(handler: PacketHandler, pkt: VoicePacket): void {
-    const returnedPromise = this.invokeWithoutWaiting(handler, pkt);
-    if (!returnedPromise || !this.serialMediaHandlers.delete(handler)) return;
-    this.emitHandlerError(
-      pkt,
-      new Error(
-        `PipelineBus: "${pkt.kind}" is dispatched synchronously on the media lane, so { serial: true } cannot be honoured. ` +
-          `Return synchronously and chain the work, or register the handler with { concurrent: true }.`,
-      ),
-    );
+  private dispatch(incoming: VoicePacket): void {
+    this.reportQueueDelay(incoming);
+    const pkt = INTERCEPTED_KINDS.has(incoming.kind) ? this.intercept(incoming) : incoming;
+    const matches = pkt && this.handlers.get(pkt.kind);
+    if (matches) this.deliver(matches, pkt);
   }
 
-  private invokeWithoutWaiting(handler: PacketHandler, pkt: VoicePacket): boolean {
+  private deliver(handlers: ReadonlySet<PacketHandler>, pkt: VoicePacket): void {
+    const startedAt = this.timeHandlers ? Date.now() : 0;
+    for (const handler of handlers) {
+      const queue = this.serialQueues.get(handler);
+      if (queue) queue.accept(pkt);
+      else void this.invoke(handler, pkt);
+    }
+    if (this.timeHandlers && Date.now() - startedAt >= SLOW_HANDLER_WARN_MS) this.warnSlowHandlerOnce(pkt.kind);
+  }
+
+  private invoke(handler: PacketHandler, pkt: VoicePacket): Promise<void> | undefined {
     try {
       const pending = handler(pkt);
-      if (!pending) return false;
-      void this.reportRejection(pending, pkt);
-      return true;
+      return pending ? this.reportRejection(pending, pkt) : undefined;
     } catch (err) {
       this.emitHandlerError(pkt, err);
-      return false;
+      return undefined;
     }
   }
 
@@ -408,37 +385,14 @@ export class PipelineBusImpl implements PipelineBus {
     }
   }
 
-  private async dispatch(incoming: VoicePacket): Promise<void> {
-    this.reportQueueDelay(incoming);
-    const pkt = INTERCEPTED_KINDS.has(incoming.kind) ? this.intercept(incoming) : incoming;
-    if (!pkt) return;
-    const matches = this.handlers.get(pkt.kind);
-    if (!matches || matches.size === 0) return;
-
-    if ("isAsync" in pkt && (pkt as unknown as AsyncPacket).isAsync) {
-      for (const h of matches) {
-        void invokeDiscardingFailure(h, pkt);
-      }
-      return;
-    }
-
-    for (const handler of matches) {
-      if (this.concurrentHandlers.has(handler)) {
-        this.invokeWithoutWaiting(handler, pkt);
-        continue;
-      }
-      try {
-        if (this.timeHandlers) {
-          const startedAt = Date.now();
-          await handler(pkt);
-          if (Date.now() - startedAt >= SLOW_HANDLER_WARN_MS) this.warnSlowHandlerOnce(pkt.kind);
-        } else {
-          await handler(pkt);
-        }
-      } catch (err) {
-        this.emitHandlerError(pkt, err);
-      }
-    }
+  private serialQueue(handler: PacketHandler): SerialQueue {
+    return new SerialQueue(
+      this.main.capacity,
+      (pkt) => (this.handlers.get(pkt.kind)?.has(handler) ? this.invoke(handler, pkt) : undefined),
+      (dropped) => {
+        this.enqueueDropMetric("pipeline.bus.listener.dropped", dropped);
+      },
+    );
   }
 
   private emitHandlerError(pkt: VoicePacket, err: unknown): void {
@@ -455,24 +409,42 @@ export class PipelineBusImpl implements PipelineBus {
   }
 
   private drainOnStop(queue: RingBuffer<VoicePacket>): void {
-    for (let packet = queue.shift(); packet; packet = queue.shift()) {
-      void this.dispatchDiscardingFailure(packet);
-    }
-  }
-
-  private async dispatchDiscardingFailure(pkt: VoicePacket): Promise<void> {
-    try {
-      await this.dispatch(pkt);
-    } catch {
-      return;
-    }
+    for (let packet = queue.shift(); packet; packet = queue.shift()) this.dispatch(packet);
   }
 }
 
-async function invokeDiscardingFailure(handler: PacketHandler, pkt: VoicePacket): Promise<void> {
-  try {
-    await handler(pkt);
-  } catch {
-    return;
+class SerialQueue {
+  private readonly waiting: RingBuffer<VoicePacket>;
+  private busy = false;
+
+  constructor(
+    capacity: number,
+    private readonly run: (pkt: VoicePacket) => Promise<void> | undefined,
+    private readonly onDrop: (dropped: VoicePacket) => void,
+  ) {
+    this.waiting = new RingBuffer(capacity);
+  }
+
+  accept(pkt: VoicePacket): void {
+    if (!this.busy) {
+      this.work(pkt);
+      return;
+    }
+    const dropped = this.waiting.push(pkt);
+    if (dropped) this.onDrop(dropped);
+  }
+
+  private work(first: VoicePacket): void {
+    for (let pkt: VoicePacket | undefined = first; pkt; pkt = this.waiting.shift()) {
+      const pending = this.run(pkt);
+      if (!pending) continue;
+      this.busy = true;
+      void pending.then(() => {
+        this.busy = false;
+        const next = this.waiting.shift();
+        if (next) this.work(next);
+      });
+      return;
+    }
   }
 }

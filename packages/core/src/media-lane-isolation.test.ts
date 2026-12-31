@@ -86,24 +86,27 @@ describe("media lane isolation", () => {
   });
 
   it.each(["tts.audio", "stt.audio", "stt.finalize"])(
-    "reports a serial async handler on %s once, because the media lane cannot wait for it",
+    "gives a slow serial listener on %s every packet in order, without holding the others",
     async (kind) => {
       const bus = new PipelineBusImpl();
-      const errors: string[] = [];
-      let heard = 0;
-      bus.on(kind, async () => {}, { serial: true });
-      bus.on(kind, () => { heard += 1; });
-      bus.on("pipeline.error", (p) => { errors.push(p.cause.message); });
+      const order: string[] = [];
+      const heard: string[] = [];
+      bus.on(
+        kind,
+        async (p: VoicePacket) => {
+          order.push(`start ${p.contextId}`);
+          await settle(5);
+          order.push(`end ${p.contextId}`);
+        },
+        { serial: true },
+      );
+      bus.on(kind, (p: VoicePacket) => { heard.push(p.contextId); });
       start(bus);
 
-      bus.push(Route.Media, pkt(kind), pkt(kind));
+      bus.push(Route.Media, pkt(kind, "a"), pkt(kind, "b"));
 
-      expect(heard).toBe(2);
-      await vi.waitFor(() => expect(errors).toHaveLength(1));
-      expect(errors[0]).toContain(`"${kind}" is dispatched synchronously on the media lane`);
-      bus.push(Route.Media, pkt(kind));
-      await settle(5);
-      expect(errors).toHaveLength(1);
+      expect(heard).toEqual(["a", "b"]);
+      await vi.waitFor(() => expect(order).toEqual(["start a", "end a", "start b", "end b"]));
     },
   );
 

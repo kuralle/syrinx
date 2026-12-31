@@ -18,7 +18,6 @@ export interface OpenAiCompatibleRealtimeConfig {
   readonly buildSessionUpdate: () => Record<string, unknown>;
   readonly sessionExtra?: Record<string, unknown> | (() => Record<string, unknown>);
   readonly buildResumeItems?: () => readonly RealtimeResumeMessage[];
-  readonly supportsTruncate: boolean;
   readonly requiresResponseCreateAfterToolOutput?: boolean;
   readonly defaultErrorMessage: string;
   readonly extendServerMessage?: (
@@ -170,20 +169,16 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
   }
 
   cancelResponse(audioEndMs: number): void {
-    if (!this.activeResponse) return;
     const socket = this.requireSocket();
-    socket.send({ type: "response.cancel" });
-    if (this.config.supportsTruncate && this.currentAssistantItemId) {
-      socket.send({
-        type: "conversation.item.truncate",
-        item_id: this.currentAssistantItemId,
-        content_index: 0,
-        audio_end_ms: audioEndMs,
-      });
-    }
-    if (this.config.supportsTruncate) {
-      this.currentAssistantItemId = null;
-    }
+    if (this.activeResponse) socket.send({ type: "response.cancel" });
+    if (!this.currentAssistantItemId) return;
+    socket.send({
+      type: "conversation.item.truncate",
+      item_id: this.currentAssistantItemId,
+      content_index: 0,
+      audio_end_ms: audioEndMs,
+    });
+    this.currentAssistantItemId = null;
   }
 
   injectToolResult(toolId: string, text: string): void {
@@ -225,9 +220,6 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
 
   private completeResponse(): void {
     this.activeResponse = false;
-    if (this.config.supportsTruncate) {
-      this.currentAssistantItemId = null;
-    }
     if (this.pendingResponseCreate) {
       this.pendingResponseCreate = false;
       this.requireSocket().send({ type: "response.create" });
@@ -280,14 +272,12 @@ class OpenAiCompatibleRealtimeAdapter implements RealtimeAdapter {
         break;
       case "response.created":
         this.assistantTranscript = "";
-        if (this.config.supportsTruncate) {
-          this.currentAssistantItemId = null;
-        }
+        this.currentAssistantItemId = null;
         this.activeResponse = true;
         this.stream.push({ type: "response_started" });
         break;
       case "response.output_item.added": {
-        if (!this.config.supportsTruncate) break;
+        if (!this.caps.supportsTruncate || this.caps.supportsTextOnlyModality) break;
         const item = msg["item"];
         if (item && typeof item === "object") {
           const record = item as Record<string, unknown>;

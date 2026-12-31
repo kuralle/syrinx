@@ -59,7 +59,8 @@ pnpm --filter @kuralle-syrinx/silero-vad build:wasm
 - **Frames are borrowed.** An `AudioProcessor` must not keep `frame.bytes` after it returns.
 - **The media path is synchronous.** Do not add a promise for each audio frame.
 - **Interruptions go first.** `Route.Critical` is never queued behind audio or text.
-- **Async handlers declare a mode.** Pass `{ serial: true }` or `{ concurrent: true }` to `bus.on`.
+- **The bus never waits for a handler.** An async handler passes `{ serial: true }` (its own queue) or `{ concurrent: true }` to `bus.on`.
+- **The caller's words are never judged by a word list.** Length of sound decides whether the agent stops. Words that do not stop it are kept for the next turn.
 - **Workers stay clean.** No Node-only module and no WebAssembly compiled at run time may reach the edge bundle. `verify:edge-bundle` checks this.
 - **One protocol, two hosts.** Carrier and browser logic lives in `*-protocol.ts` and is shared by Node.js and Workers.
 - **Unknown packets pass through.** Do not reject a packet kind that core does not know.

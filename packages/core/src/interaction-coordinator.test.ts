@@ -48,7 +48,7 @@ function createCoordinator(
     finalizeRequests: () => finalizes.map((packet) => packet.contextId),
     completions: collectPackets(bus, "eos.turn_complete"),
     endSpeech: () =>
-      coordinator.observe({ kind: "vad_speech_ended", contextId: "turn-1", timestampMs: 1000, hasActiveTts: false }),
+      coordinator.observe({ kind: "vad_speech_ended", contextId: "turn-1", timestampMs: 1000, soundMs: 0, hasActiveTts: false }),
     hearFinal: (text: string, timestampMs = 1100) =>
       pushPacket(bus, "stt.result", "turn-1", { text, confidence: 0.95, language: "en-US" }, timestampMs),
   };
@@ -59,7 +59,7 @@ describe("InteractionCoordinator", () => {
     const { bus, coordinator } = createCoordinator({ kind: "interrupt", interruptedContextId: "assistant-turn" });
     const interrupts = collectPackets(bus, "interrupt.detected");
 
-    coordinator.observe({ kind: "vad_speech_activity", contextId: "user", timestampMs: 1000 });
+    coordinator.observe({ kind: "vad_speech_activity", contextId: "user", timestampMs: 1000, soundMs: 0 });
     await settle();
 
     expect(interrupts.map((packet) => packet.contextId)).toEqual(["assistant-turn"]);
@@ -176,7 +176,7 @@ describe("InteractionCoordinator take_turn", () => {
     endSpeech();
     hearFinal("wait");
     await vi.advanceTimersByTimeAsync(0);
-    coordinator.observe({ kind: "vad_speech_activity", contextId: "turn-1", timestampMs: 1200 });
+    coordinator.observe({ kind: "vad_speech_activity", contextId: "turn-1", timestampMs: 1200, soundMs: 200 });
 
     await vi.advanceTimersByTimeAsync(5000);
     expect(completions).toEqual([]);

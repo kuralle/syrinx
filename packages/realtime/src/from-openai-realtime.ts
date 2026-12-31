@@ -105,7 +105,6 @@ export function fromOpenAIRealtime(opts: OpenAIRealtimeOptions): RealtimeAdapter
 
       return session;
     },
-    supportsTruncate: true,
     requiresResponseCreateAfterToolOutput: opts.requiresResponseCreateAfterToolOutput,
     defaultErrorMessage: "OpenAI Realtime error",
     ...(opts.resumeHistory ? { buildResumeItems: opts.resumeHistory } : {}),

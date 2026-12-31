@@ -32,7 +32,7 @@ async function openEos(scores: number[], config: Record<string, unknown>) {
     },
     finalized: () => finalizeRequests.map((packet) => packet.contextId),
     speechStarted: () => pushPacket(bus, "vad.speech_started", TURN, { confidence: 0.9 }),
-    speechContinued: () => pushPacket(bus, "vad.speech_activity", TURN, { isAsync: true }),
+    speechContinued: () => pushPacket(bus, "vad.speech_activity", TURN),
     speechEnded: () => pushPacket(bus, "vad.speech_ended", TURN),
     audio: (audio: Uint8Array = FRAME_10_MS) => pushPacket(bus, "vad.audio", TURN, { audio }),
     interim: (text: string) => pushPacket(bus, "stt.interim", TURN, { text }),

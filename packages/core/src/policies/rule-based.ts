@@ -10,7 +10,6 @@ export interface RuleBasedInteractionPolicyDeps {
   readonly primarySpeakerGate: PrimarySpeakerGate;
   readonly ttsPlayout: TtsPlayoutClock;
   readonly minInterruptionMs: number;
-  readonly pauseThenResolveBargeIn?: boolean;
   readonly scheduler?: Scheduler;
   readonly backchannel?: {
     readonly enabled?: boolean;
@@ -36,7 +35,6 @@ export class RuleBasedInteractionPolicy implements InteractionPolicy {
       primarySpeakerGate: deps.primarySpeakerGate,
       ttsPlayout: deps.ttsPlayout,
       minInterruptionMs: deps.minInterruptionMs,
-      pauseThenResolveBargeIn: deps.pauseThenResolveBargeIn,
       scheduler: deps.scheduler,
       onInterrupt: (id) => this.pending.push({ kind: "interrupt", interruptedContextId: id }),
     });
@@ -61,8 +59,7 @@ export class RuleBasedInteractionPolicy implements InteractionPolicy {
           kind: "vad.speech_activity",
           contextId: obs.contextId,
           timestampMs: obs.timestampMs,
-          isAsync: true,
-        });
+        }, obs.soundMs);
         break;
       case "vad_speech_ended":
         this.userSpeaking = false;
@@ -72,6 +69,7 @@ export class RuleBasedInteractionPolicy implements InteractionPolicy {
             contextId: obs.contextId,
             timestampMs: obs.timestampMs,
           },
+          obs.soundMs,
           obs.hasActiveTts,
         );
         break;
@@ -84,13 +82,13 @@ export class RuleBasedInteractionPolicy implements InteractionPolicy {
         });
         break;
       case "stt_partial":
-        this.arbiter.noteInterimEvidence(obs.text);
+        this.arbiter.noteTranscriptConfidence();
         if (obs.interruptedContextId) {
           this.arbiter.onProviderSttEvidence(obs.contextId, obs.timestampMs, obs.interruptedContextId);
         }
         break;
       case "stt_final":
-        this.arbiter.noteInterimEvidence(obs.text, obs.confidence);
+        this.arbiter.noteTranscriptConfidence(obs.confidence);
         if (obs.interruptedContextId) {
           this.arbiter.onProviderSttEvidence(obs.contextId, obs.timestampMs, obs.interruptedContextId);
         }

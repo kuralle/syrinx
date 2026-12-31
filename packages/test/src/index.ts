@@ -154,7 +154,6 @@ export class FakeVAD implements VoicePlugin {
         kind: "vad.speech_activity",
         contextId,
         timestampMs: now,
-        isAsync: true,
       });
     }
 

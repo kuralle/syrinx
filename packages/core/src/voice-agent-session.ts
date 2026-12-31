@@ -67,7 +67,8 @@ import {
   HEARD_PREFIX_PRECISION_METRIC,
 } from "./heard-assistant-prefix.js";
 import { PlayoutLedger, type HeardPrefixVerdict } from "./playout-ledger.js";
-import { TurnArbiter, isBackchannel } from "./turn-arbiter.js";
+import { CallerSound } from "./caller-sound.js";
+import { TurnArbiter } from "./turn-arbiter.js";
 import { InteractionCoordinator } from "./interaction-coordinator.js";
 import { isLifecycleInteractionPolicy, type InteractionPolicy, type WordTiming } from "./interaction-policy.js";
 import { g711ToPcm16Bytes, isG711 } from "./audio/g711.js";
@@ -106,7 +107,6 @@ export interface VoiceAgentSessionConfig {
   busConfig?: {
     mainCapacity?: number;
     bgCapacity?: number;
-    criticalBatchSize?: number;
     onQueueDelay?: (kind: string, delayMs: number) => void;
   };
   sttForceFinalizeTimeoutMs?: number;
@@ -286,6 +286,10 @@ function admittedPacket<T extends UserAudioReceivedPacket | TextToSpeechAudioPac
 }
 
 const CALLER_WORDS_TIMER = "caller_words";
+const HELD_WORDS_TIMER = "held_words";
+const DEFAULT_MIN_INTERRUPTION_MS = 400;
+const NEARLY_DONE_SPEAKING_MS = 1000;
+const CALLER_SILENT_AFTER_REPLY_MS = 2000;
 const LONGEST_NOISE_MS = 700;
 const LATE_WORDS_AFTER_NOISE_LIMIT_MS = 700;
 const LATE_WORDS_AFTER_SPEECH_LIMIT_MS = 2000;
@@ -387,7 +391,10 @@ export class VoiceAgentSession {
   private unheardReplyContextId: string | null = null;
   private carriedOnContextId: string | null = null;
   private awaitingCallerWords = false;
+  private readonly minInterruptionMs: number;
   private callerSoundStartedAtMs = 0;
+  private readonly callerSound = new CallerSound();
+  private heldWords: EndOfSpeechPacket[] = [];
   private heldReply: Array<TextToSpeechAudioPacket | TextToSpeechEndPacket> = [];
   private lastFinalizedContextId = "";
   private readonly sttPartialWordTimings = new Map<string, readonly WordTiming[]>();
@@ -476,12 +483,13 @@ export class VoiceAgentSession {
       });
     });
 
+    this.minInterruptionMs = config.minInterruptionMs ?? DEFAULT_MIN_INTERRUPTION_MS;
     this.injectedInteractionPolicy = config.interactionPolicy ?? null;
     this.ruleBasedPolicy = new RuleBasedInteractionPolicy({
       bus: this.bus,
       primarySpeakerGate: this.primarySpeakerGate,
       ttsPlayout: this.playout.clock,
-      minInterruptionMs: config.minInterruptionMs ?? 280,
+      minInterruptionMs: this.minInterruptionMs,
       scheduler: this.scheduler,
     });
     const coordinatorPolicy: InteractionPolicy = config.fullDuplex === true
@@ -710,6 +718,7 @@ export class VoiceAgentSession {
     this.interaction.dispose();
     this.watchdogs.dispose();
     this.stopAwaitingCallerWords();
+    this.scheduler.cancel(HELD_WORDS_TIMER);
     this.observabilityObserver.dispose();
     for (const contextId of this.playout.clock.activeContexts()) this.commitHeardReply(contextId);
     this.playout.clearAll();
@@ -1260,7 +1269,7 @@ export class VoiceAgentSession {
     confidence?: number,
   ): void {
     const interruptedContextId =
-      this.endpointingOwner === "provider_stt" && text.trim()
+      this.endpointingOwner === "provider_stt" && text.trim() && !this.callerSound.isMeasured(contextId)
         ? this.latestActiveTtsContextId() ?? undefined
         : undefined;
     const wordTimings = this.sttPartialWordTimings.get(contextId);
@@ -1289,6 +1298,7 @@ export class VoiceAgentSession {
       confidence: String(pkt.confidence),
     }, pkt.timestampMs);
 
+    this.callerSound.start(pkt.contextId, pkt.timestampMs);
     const interruptedContextId = this.latestActiveTtsContextId();
     if (!interruptedContextId) {
       this.carriedOnContextId = pkt.contextId;
@@ -1325,8 +1335,7 @@ export class VoiceAgentSession {
     const reply = this.unheardReplyContextId;
     if (!reply || contextId === reply || contextId !== this.carriedOnContextId) return;
     if (!text.trim()) return;
-    if (!isBackchannel(text)) this.cancelStaleGeneration(reply, timestampMs);
-    else if (!this.userSpeaking) this.releaseHeldReply();
+    this.cancelStaleGeneration(reply, timestampMs);
   }
 
   private awaitCallerWords(limitMs: number): void {
@@ -1347,15 +1356,18 @@ export class VoiceAgentSession {
   }
 
   private handleVadSpeechActivity(pkt: VadSpeechActivityPacket): void {
+    this.callerSound.hear(pkt.contextId, pkt.timestampMs);
     this.interaction.observe({
       kind: "vad_speech_activity",
       contextId: pkt.contextId,
       timestampMs: pkt.timestampMs,
+      soundMs: this.callerSound.lengthMs(pkt.contextId),
     });
   }
 
   private handleVadSpeechEnded(pkt: VadSpeechEndedPacket): void {
     this.userSpeaking = false;
+    this.callerSound.stop(pkt.contextId, pkt.timestampMs);
     this.lifeline.noteCallerStopped(pkt.timestampMs);
     this.waitingLines?.noteSoundUntil(pkt.timestampMs);
     if (this.awaitingCallerWords) {
@@ -1376,6 +1388,7 @@ export class VoiceAgentSession {
       kind: "vad_speech_ended",
       contextId: pkt.contextId,
       timestampMs: pkt.timestampMs,
+      soundMs: this.callerSound.lengthMs(pkt.contextId),
       hasActiveTts: Boolean(this.latestActiveTtsContextId()),
     });
 
@@ -1513,14 +1526,50 @@ export class VoiceAgentSession {
       return;
     }
 
-    const otherTtsActive = this.playout.clock.activeContexts().some((c) => c !== pkt.contextId);
-    if (otherTtsActive && isBackchannel(pkt.text)) {
-      this.segmentation.endUserTurn(pkt.contextId);
-      this.bus.push(Route.Background, make.metric(pkt.contextId, "turn.backchannel_dropped", pkt.text));
+    const saidWhileListening = this.wasSaidWhileListening(pkt.contextId);
+    this.callerSound.endTurn();
+    if (saidWhileListening) {
+      this.lastFinalizedContextId = pkt.contextId;
+      this.heldWords.push(pkt);
+      this.interaction.reset(pkt.contextId);
+      this.segmentation.withdrawUserTurn(pkt.contextId);
+      this.bus.push(Route.Background, make.metric(pkt.contextId, "turn.held_while_agent_speaks", pkt.text));
       this.emitAcousticSignal(pkt.contextId, pkt.timestampMs, "backchannel", { text: pkt.text });
       return;
     }
+    this.takeTurn(pkt);
+  }
 
+  private wasSaidWhileListening(contextId: string): boolean {
+    if (!this.callerSound.isMeasured(contextId) || this.callerSound.lengthMs(contextId) >= this.minInterruptionMs) return false;
+    const { clock } = this.playout;
+    const now = Date.now();
+    return clock.activeContexts().some((replyId) => clock.remainingMs(replyId, now) >= NEARLY_DONE_SPEAKING_MS);
+  }
+
+  private noteAgentQuiet(): void {
+    this.lifeline.checkSilence();
+    if (this.heldWords.length > 0) this.takeHeldWordsAfterSilence();
+  }
+
+  private takeHeldWordsAfterSilence(): void {
+    this.scheduler.schedule(HELD_WORDS_TIMER, CALLER_SILENT_AFTER_REPLY_MS, () => {
+      if (this.userSpeaking) return this.takeHeldWordsAfterSilence();
+      if (this.lifeline.isEnding || this.latestActiveTtsContextId()) return;
+      const lastWords = this.heldWords.pop();
+      if (lastWords) this.takeTurn(lastWords);
+    });
+  }
+
+  private withHeldWords(pkt: EndOfSpeechPacket): EndOfSpeechPacket {
+    this.scheduler.cancel(HELD_WORDS_TIMER);
+    const said = [...this.heldWords.splice(0), pkt];
+    if (said.length === 1) return pkt;
+    return { ...pkt, text: said.map(({ text }) => text).join(" "), transcripts: said.flatMap(({ transcripts }) => transcripts) };
+  }
+
+  private takeTurn(latest: EndOfSpeechPacket): void {
+    const pkt = this.withHeldWords(latest);
     if (this.emittedTurnLocalizations.has(pkt.contextId)) {
       this.emittedTurnLocalizations.delete(pkt.contextId);
       this.turnLocalizationStates.delete(pkt.contextId);
@@ -1608,7 +1657,7 @@ export class VoiceAgentSession {
   private finishResponse(contextId: string): void {
     if (this.respondingContextId !== contextId) return;
     this.respondingContextId = null;
-    this.lifeline.checkSilence();
+    this.noteAgentQuiet();
   }
 
   private debugResponse(
@@ -2106,7 +2155,7 @@ export class VoiceAgentSession {
         timestampMs: Date.now(),
         ttsActive: false,
       });
-      this.lifeline.checkSilence();
+      this.noteAgentQuiet();
     });
   }
 
@@ -2131,7 +2180,7 @@ export class VoiceAgentSession {
       playedOutMs: pkt.playedOutMs,
       ttsActive: !pkt.complete,
     });
-    if (pkt.complete) this.lifeline.checkSilence();
+    if (pkt.complete) this.noteAgentQuiet();
   }
 
   private handleTtsWordTimestamps(pkt: TextToSpeechWordTimestampsPacket): void {
@@ -2207,7 +2256,7 @@ export class VoiceAgentSession {
     this.playout.clear(contextId);
     this.watchdogs.clearTtsStallTimerFor(contextId);
     this.lifeline.forgetSpeech(contextId);
-    this.lifeline.checkSilence();
+    this.noteAgentQuiet();
   }
 
   private cancelStaleGeneration(contextId: string, timestampMs: number): void {

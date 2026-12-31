@@ -31,8 +31,12 @@ export function saveTurns(session: VoiceAgentSession, save: (text: string) => Pr
 
 | Mode | Behaviour |
 |---|---|
-| `{ serial: true }` | One at a time, in order |
+| `{ serial: true }` | One at a time, in order. The handler has its own queue |
 | `{ concurrent: true }` | Starts at once, without waiting for earlier ones |
+
+The call never waits for your handler. If saving a turn takes three seconds, the agent still answers and can still be interrupted. `session.close()` does not wait either, so finish important work in your own code.
+
+One function that you subscribe to several kinds keeps its packets in order across those kinds. Two separate functions do not wait for each other.
 
 ## Push
 
@@ -155,7 +159,7 @@ Build them with `dtmfSend` and `callTransfer`. See [Codecs, DTMF and transfer](/
 | `mode.switch_requested`, `mode.switch_completed` | Change between text and audio |
 | `session.disconnect` | `reason`, `announcement?`. Ends the call after the agent has finished speaking |
 | `session.announcement` | `purpose`, `text`. A sentence that Syrinx says itself: `sorry`, `repeat`, `goodbye` or `transfer_failed` |
-| `interaction.backchannel`, `interaction.duck`, `interaction.resume` | Actions from an interaction policy |
+| `interaction.backchannel` | A short sound that the agent makes while it listens, from an interaction policy |
 
 ### End a call politely
 

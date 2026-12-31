@@ -77,6 +77,8 @@ If two components decide, callers are cut off or answered twice.
 | `keyterm` | None | Words to favour |
 | `language_hint` | None | Language hints for multilingual models |
 
+In noise, Flux can hear a single word and still not report that a turn started. With a `vad` plugin, Syrinx takes that word as the caller's turn 0.7 seconds after the sound ends. A word without a matching sound is treated as noise. Without a `vad` plugin, such words are lost.
+
 Set `eager_eot_threshold` together with `speculative: true` on `ReasoningBridge`. The reply then starts before the turn is certain, and is discarded if the caller continues.
 
 ## Deepgram on Cloudflare Workers AI

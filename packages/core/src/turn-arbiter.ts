@@ -24,64 +24,28 @@ type TurnInterruptionState =
 
 type PendingTurnInterruption = Extract<TurnInterruptionState, { kind: "pending" }>;
 
-const BACKCHANNELS = new Set([
-  "yeah",
-  "yep",
-  "yup",
-  "uh huh",
-  "uhhuh",
-  "uh-huh",
-  "mhm",
-  "mm hmm",
-  "mm-hmm",
-  "mmhmm",
-  "okay",
-  "ok",
-  "right",
-  "sure",
-  "uh",
-  "um",
-  "hmm",
-  "i see",
-  "got it",
-  "gotcha",
-  "oh",
-]);
-
-export function isBackchannel(text: string): boolean {
-  const words = text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}\s'-]/gu, "")
-    .trim()
-    .replace(/\s+/g, " ");
-  return BACKCHANNELS.has(words);
-}
-
 export interface TurnArbiterDeps {
   readonly bus: PipelineBus;
   readonly primarySpeakerGate: PrimarySpeakerGate;
   readonly ttsPlayout: TtsPlayoutClock;
   readonly minInterruptionMs: number;
   readonly onInterrupt?: (interruptedContextId: string, source: "vad") => void;
-  readonly pauseThenResolveBargeIn?: boolean;
   readonly scheduler?: Scheduler;
 }
 
 export class TurnArbiter {
   private turnInterruption: TurnInterruptionState = { kind: "idle" };
-  private latestInterimText = "";
   private latestInterimConfidence: number | null = null;
-  private ducked = false;
   private localSpeechContextId: string | null = null;
+  private bystanderMs = 0;
   private readonly scheduler: Scheduler;
 
   constructor(private readonly deps: TurnArbiterDeps) {
     this.scheduler = deps.scheduler ?? new TimerScheduler();
   }
 
-  noteInterimEvidence(text: string, confidence?: number): void {
-    this.latestInterimText = text;
-    this.latestInterimConfidence = typeof confidence === "number" ? confidence : null;
+  noteTranscriptConfidence(confidence?: number): void {
+    this.latestInterimConfidence = confidence ?? null;
   }
 
   onSpeechStarted(pkt: VadSpeechStartedPacket, interruptedContextId: string): void {
@@ -105,18 +69,15 @@ export class TurnArbiter {
     this.transitionToPending(pkt, interruptedContextId, false);
   }
 
-  onSpeechActivity(pkt: VadSpeechActivityPacket): void {
-    const pending = this.pendingFor(pkt.contextId);
-    if (!pending) return;
-    if (pkt.timestampMs - pending.firstSpeechMs < this.deps.minInterruptionMs) return;
-    this.tryCommit(pkt.timestampMs);
+  onSpeechActivity(pkt: VadSpeechActivityPacket, soundMs: number): void {
+    if (this.pendingFor(pkt.contextId)) this.tryCommit(soundMs - this.bystanderMs);
   }
 
   onProviderSttEvidence(userContextId: string, timestampMs: number, interruptedContextId: string): void {
     const state = this.turnInterruption;
     if (state.kind === "pending") {
       if (state.userContextId !== userContextId) return;
-      this.tryCommit(timestampMs);
+      this.tryCommit(timestampMs - state.firstSpeechMs);
       return;
     }
     const evidence = { contextId: userContextId, timestampMs };
@@ -124,34 +85,34 @@ export class TurnArbiter {
     if (minInterruptionMs <= 0) {
       const awaitingAudio = this.shouldDeferImmediateBargeInForSpeakerGate();
       this.transitionToPending(evidence, interruptedContextId, awaitingAudio);
-      if (!awaitingAudio) this.tryCommit(timestampMs);
+      if (!awaitingAudio) this.tryCommit(0);
       return;
     }
     this.transitionToPending(evidence, interruptedContextId, false);
     this.scheduler.schedule(PROVIDER_INTERRUPT_TIMER, minInterruptionMs, () => {
-      const pending = this.pendingFor(userContextId);
-      if (!pending) return;
-      this.tryCommit(pending.firstSpeechMs + minInterruptionMs, (id) => this.emitInterruptDetected(id));
+      if (!this.pendingFor(userContextId)) return;
+      this.tryCommit(minInterruptionMs, (id) => this.emitInterruptDetected(id));
     });
   }
 
-  onSpeechEnded(pkt: VadSpeechEndedPacket, hasActiveTts: boolean): void {
+  onSpeechEnded(pkt: VadSpeechEndedPacket, totalSoundMs: number, hasActiveTts: boolean): void {
+    const soundMs = totalSoundMs - this.bystanderMs;
     this.localSpeechContextId = null;
     const pending = this.pendingFor(pkt.contextId);
     if (pending) {
-      const durationMs = pkt.timestampMs - pending.firstSpeechMs;
-      if (durationMs >= this.deps.minInterruptionMs) {
+      if (soundMs >= this.deps.minInterruptionMs) {
         if (
           this.deps.primarySpeakerGate.isEnabled() &&
           this.deps.primarySpeakerGate.hasProfile() &&
           !this.deps.primarySpeakerGate.shouldCommitBargeIn(pending.userContextId)
         ) {
-          this.suppress(pending, "interrupt.suppressed_non_primary", durationMs);
+          this.suppress(pending, "interrupt.suppressed_non_primary", soundMs);
+          this.bystanderMs = totalSoundMs;
         } else {
-          this.tryCommit(pkt.timestampMs);
+          this.tryCommit(soundMs);
         }
       } else {
-        this.suppress(pending, "interrupt.suppressed_short_speech", durationMs);
+        this.suppress(pending, "interrupt.suppressed_short_speech", soundMs);
       }
       return;
     }
@@ -168,7 +129,7 @@ export class TurnArbiter {
     this.deps.primarySpeakerGate.observeBargeInChunk(pkt.audio);
     if (pending.awaitingAudio) {
       this.setAwaitingAudio(false);
-      this.tryCommit(pkt.timestampMs);
+      this.tryCommit(pkt.timestampMs - pending.firstSpeechMs);
     }
     return true;
   }
@@ -181,7 +142,6 @@ export class TurnArbiter {
     if (!this.deps.ttsPlayout.isActive(interruptedContextId)) return;
     this.cancelProviderTimer();
     this.turnInterruption = { kind: "idle" };
-    this.ducked = false;
     this.deps.primarySpeakerGate.resetBargeInWindow();
     this.deps.bus.push(Route.Background, make.metric(interruptedContextId, "interrupt.committed_after_ms", "0"));
     this.deps.bus.push(Route.Background, make.metric(interruptedContextId, "vaqi.interruption", "1"));
@@ -191,8 +151,8 @@ export class TurnArbiter {
   clear(): void {
     this.cancelProviderTimer();
     this.turnInterruption = { kind: "idle" };
+    this.bystanderMs = 0;
     this.resetInterimEvidence();
-    this.ducked = false;
   }
 
   private cancelProviderTimer(): void {
@@ -200,7 +160,6 @@ export class TurnArbiter {
   }
 
   private resetInterimEvidence(): void {
-    this.latestInterimText = "";
     this.latestInterimConfidence = null;
   }
 
@@ -224,10 +183,6 @@ export class TurnArbiter {
       firstSpeechMs: pkt.timestampMs,
       awaitingAudio,
     };
-    if (this.deps.pauseThenResolveBargeIn && this.deps.ttsPlayout.isActive(interruptedContextId) && !this.ducked) {
-      this.deps.bus.push(Route.Main, make.interactionDuck(interruptedContextId, pkt.timestampMs));
-      this.ducked = true;
-    }
   }
 
   private setAwaitingAudio(awaitingAudio: boolean): void {
@@ -242,53 +197,45 @@ export class TurnArbiter {
   }
 
   private tryCommit(
-    nowMs: number,
+    soundMs: number,
     interrupt: (interruptedContextId: string) => void = (id) => this.decideInterrupt(id),
   ): void {
     const pending = this.turnInterruption.kind === "pending" ? this.turnInterruption : null;
     if (!pending) return;
-    if (nowMs - pending.firstSpeechMs < this.deps.minInterruptionMs) return;
+    if (soundMs < this.deps.minInterruptionMs) return;
 
     const gate = this.deps.primarySpeakerGate;
     if (gate.isEnabled() && gate.hasProfile() && !gate.shouldCommitBargeIn(pending.userContextId)) {
-      this.suppress(pending, "interrupt.suppressed_non_primary", nowMs - pending.firstSpeechMs);
+      this.suppress(pending, "interrupt.suppressed_non_primary", soundMs);
       return;
     }
 
-    const sustainedMs = nowMs - pending.firstSpeechMs;
     if (this.latestInterimConfidence !== null && this.latestInterimConfidence < 0.5) {
-      this.suppress(pending, "interrupt.suppressed_low_confidence", sustainedMs);
-      return;
-    }
-    if (this.latestInterimText && isBackchannel(this.latestInterimText)) {
-      this.suppress(pending, "interrupt.suppressed_backchannel", sustainedMs);
+      this.suppress(pending, "interrupt.suppressed_low_confidence", soundMs);
       return;
     }
     this.cancelProviderTimer();
     this.turnInterruption = { kind: "idle" };
     gate.resetBargeInWindow();
-    const wasDucked = this.ducked;
-    this.ducked = false;
 
     const { bus, ttsPlayout } = this.deps;
     if (!ttsPlayout.isActive(pending.interruptedContextId)) {
-      if (wasDucked) bus.push(Route.Main, make.interactionResume(pending.interruptedContextId, nowMs));
       this.resetInterimEvidence();
       bus.push(
         Route.Background,
-        make.metric(pending.interruptedContextId, "interrupt.gate_resolved_after_tts_end", String(sustainedMs)),
+        make.metric(pending.interruptedContextId, "interrupt.gate_resolved_after_tts_end", String(soundMs)),
       );
       return;
     }
 
     bus.push(
       Route.Background,
-      make.metric(pending.interruptedContextId, "interrupt.committed_after_ms", String(sustainedMs)),
+      make.metric(pending.interruptedContextId, "interrupt.committed_after_ms", String(soundMs)),
     );
     bus.push(Route.Background, make.metric(pending.interruptedContextId, "vaqi.interruption", "1"));
     bus.push(
       Route.Background,
-      make.metric(pending.interruptedContextId, "interrupt.latency_ms", String(sustainedMs)),
+      make.metric(pending.interruptedContextId, "interrupt.latency_ms", String(soundMs)),
     );
     interrupt(pending.interruptedContextId);
     this.resetInterimEvidence();
@@ -315,10 +262,6 @@ export class TurnArbiter {
     } else {
       this.turnInterruption = { kind: "idle" };
       this.deps.primarySpeakerGate.resetBargeInWindow();
-      if (this.ducked) {
-        this.deps.bus.push(Route.Main, make.interactionResume(pending.interruptedContextId, Date.now()));
-        this.ducked = false;
-      }
     }
     this.deps.bus.push(
       Route.Background,

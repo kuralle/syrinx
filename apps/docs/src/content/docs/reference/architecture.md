@@ -48,13 +48,15 @@ All packages share one version number. Install the same version of each. The sco
 | Route | Carries | Queue limit |
 |---|---|---|
 | `Critical` | Interruptions and errors | None |
-| `Media` | Audio frames | 8192 |
+| `Media` | Audio frames, also those for recording | 8192 |
 | `Main` | Transcripts, text and turn events | 4096 |
-| `Background` | Metrics and recording | 2048 |
+| `Background` | Metrics and usage | 2048 |
 
 Lower routes never delay higher ones. An interruption overtakes queued audio.
 
-A handler that returns a promise must say how it runs: `{ serial: true }` or `{ concurrent: true }`. A handler that blocks for more than 100 ms is logged as slow.
+A handler that returns a promise must say how it runs: `{ serial: true }` or `{ concurrent: true }`. The bus never waits for that promise, so slow work, such as saving to a database, cannot delay the call. See [Subscribe](/reference/packets/#subscribe).
+
+Code that blocks JavaScript itself does stop everything. In development, a handler that blocks for more than 100 ms is logged as slow.
 
 ## The media plane
 

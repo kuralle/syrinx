@@ -72,6 +72,20 @@ export const reasoner = fromStreamText({
 
 The session emits `agent_tool_call` and `agent_tool_result` events for each call.
 
+### When the caller makes a sound while the agent speaks
+
+People say "mhm" or cough while they listen. The agent should go on. When they really start to talk, it should stop.
+
+With a `vad` plugin, Syrinx measures how long the caller's sound lasts, in any language:
+
+| The caller's sound | What happens |
+|---|---|
+| 0.4 seconds or longer in total | The agent stops and listens |
+| Shorter, with more than a second of the reply left | The agent goes on. The words are kept and join the caller's next turn. If the caller says nothing more for 2 seconds after the reply, the words become their turn |
+| Shorter, with less than a second left | The words are the caller's turn |
+
+Change the 0.4 seconds with `minInterruptionMs` in the session options. A lower value stops the agent sooner, but also for more "mhm". Without a `vad` plugin, Syrinx cannot measure the sound, so any recognised word stops the agent.
+
 ### When the caller interrupts a tool
 
 A tool that has started finishes, even if the caller talks over the reply. The next turn waits for its result and sees it in the history. So a caller who says "Hello, are you there?" during a refund does not get a second refund.

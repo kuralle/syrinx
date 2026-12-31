@@ -95,6 +95,25 @@ describe("fromOpenAIRealtime", () => {
     expect(mock.sent.slice(1)).toEqual([{ type: "response.cancel" }]);
   });
 
+  it("tells the model what was heard when it is cut off after it finished generating", async () => {
+    const { adapter, mock } = await open();
+    mock.inject({ type: "response.created" }, itemAdded("item_1"), { type: "response.done", response: {} });
+    adapter.cancelResponse(420);
+    adapter.cancelResponse(420);
+
+    expect(mock.sent.slice(1)).toEqual([
+      { type: "conversation.item.truncate", item_id: "item_1", content_index: 0, audio_end_ms: 420 },
+    ]);
+  });
+
+  it("does not cut audio that a text-only model never made", async () => {
+    const { adapter, mock } = await open({ modalities: ["text"] });
+    mock.inject({ type: "response.created" }, itemAdded("item_1"));
+    adapter.cancelResponse(420);
+
+    expect(mock.sent.slice(1)).toEqual([{ type: "response.cancel" }]);
+  });
+
   it("sends a typed user turn as conversation.item.create(input_text) + response.create", async () => {
     const { adapter, mock } = await open();
     adapter.sendText!("when is the late-add deadline?");

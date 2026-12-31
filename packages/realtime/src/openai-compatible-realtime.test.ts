@@ -22,7 +22,6 @@ const open = (extra: Partial<OpenAiCompatibleRealtimeConfig> = {}, signal?: Abor
         supportsTextOnlyModality: true,
       },
       buildSessionUpdate: () => SESSION,
-      supportsTruncate: true,
       defaultErrorMessage: "OpenAI Realtime error",
       ...extra,
     }),

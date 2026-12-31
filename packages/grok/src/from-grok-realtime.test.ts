@@ -85,11 +85,13 @@ describe("fromGrokRealtime", () => {
     const pcm = new Uint8Array([0, 1, 2, 3]);
     adapter.sendAudio(pcm);
     inject({ type: "response.created" });
+    inject({ type: "response.output_item.added", item: { type: "message", id: "item_1" } });
     adapter.cancelResponse(420);
     adapter.injectToolResult("call_abc", "result text");
     const beforeDone = [
       { type: "input_audio_buffer.append", audio: bytesToBase64(pcm) },
       { type: "response.cancel" },
+      { type: "conversation.item.truncate", item_id: "item_1", content_index: 0, audio_end_ms: 420 },
       {
         type: "conversation.item.create",
         item: { type: "function_call_output", call_id: "call_abc", output: "result text" },
@@ -146,7 +148,7 @@ describe("fromGrokRealtime", () => {
       inputSampleRateHz: 16000,
       outputSampleRateHz: 16000,
       supportsConcurrentToolAudio: false,
-      supportsTruncate: false,
+      supportsTruncate: true,
       emitsServerSpeechStarted: false,
     });
   });

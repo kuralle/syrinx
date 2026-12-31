@@ -116,6 +116,14 @@ export class TurnSegmentation {
     this.endUserTurn(contextId);
   }
 
+  withdrawUserTurn(contextId: string): void {
+    const id = this.onSttPartial(contextId);
+    const key = iuStorageKey(id);
+    this.ledger.revoke(id);
+    this.transcriptSequence.splice(this.transcriptSequence.findIndex((entry) => iuStorageKey(entry) === key), 1);
+    this.endUserTurn(contextId);
+  }
+
   endUserTurn(contextId: string): void {
     this.openUserTurns.delete(contextId);
   }

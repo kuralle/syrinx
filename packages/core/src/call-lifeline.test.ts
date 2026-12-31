@@ -114,7 +114,7 @@ async function call(control: CallControl = {}, config: Partial<VoiceAgentSession
     makeSound(contextId: string, durationMs: number): Promise<unknown> {
       pushPacket(bus, "vad.speech_started", contextId, { confidence: 1 });
       return vi.advanceTimersByTimeAsync(durationMs / 2).then(() => {
-        pushPacket(bus, "vad.speech_activity", contextId, { isAsync: true });
+        pushPacket(bus, "vad.speech_activity", contextId);
         return vi.advanceTimersByTimeAsync(durationMs / 2).then(() => pushPacket(bus, "vad.speech_ended", contextId));
       });
     },

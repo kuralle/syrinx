@@ -55,9 +55,9 @@ describe("PipelineBusImpl", () => {
       expect(processed).toEqual(["critical", "main", "bg"]);
     });
 
-    it("delivers more Critical packets than one criticalBatchSize", async () => {
+    it("delivers a burst of Critical packets", async () => {
       const handler = vi.fn();
-      await withBus({ criticalBatchSize: 3 }, (bus) => {
+      await withBus(undefined, (bus) => {
         bus.on("critical.event", handler);
         for (let i = 0; i < 5; i++) bus.push(Route.Critical, pkt("critical.event"));
       });
@@ -260,28 +260,113 @@ describe("PipelineBusImpl", () => {
   });
 });
 
-describe("slow non-concurrent handler guard", () => {
-  const defaultWaitMs = SLOW_HANDLER_WARN_MS * 2 + 60;
+describe("a listener that takes its time", () => {
+  const never = () => new Promise<void>(() => {});
+
+  it.each([Route.Critical, Route.Main, Route.Background])(
+    "holds up nobody else on route %s, even when it never finishes",
+    async (route) => {
+      const heard: string[] = [];
+      await withBus(undefined, async (bus) => {
+        bus.on("stuck", never, { serial: true });
+        for (const kind of ["stuck", "next"]) bus.on(kind, (p) => { heard.push(`${kind} ${p.contextId}`); });
+        bus.push(route, pkt("stuck", "a"), pkt("stuck", "b"), pkt("next", "c"));
+        await settle(5);
+      });
+      expect(heard).toEqual(["stuck a", "stuck b", "next c"]);
+    },
+  );
+
+  it("handles one packet at a time, in order, across every kind it listens to", async () => {
+    const order: string[] = [];
+    await withBus(undefined, async (bus) => {
+      const listener = async (p: VoicePacket) => {
+        order.push(`start ${p.contextId}`);
+        await settle(p.contextId === "a" ? 20 : 1);
+        order.push(`end ${p.contextId}`);
+      };
+      bus.on("text", listener, { serial: true });
+      bus.on("done", listener, { serial: true });
+      bus.push(Route.Main, pkt("text", "a"), pkt("done", "b"));
+      await settle(60);
+    });
+    expect(order).toEqual(["start a", "end a", "start b", "end b"]);
+  });
+
+  it("goes on after it fails, and reports the failure", async () => {
+    const saved: string[] = [];
+    const errors: string[] = [];
+    await withBus(undefined, async (bus) => {
+      bus.on("pipeline.error", (p) => { errors.push(p.cause.message); });
+      bus.on("turn", async (p: VoicePacket) => {
+        await settle(1);
+        if (p.contextId === "a") throw new Error("disk full");
+        saved.push(p.contextId);
+      }, { serial: true });
+      bus.push(Route.Main, pkt("turn", "a"), pkt("turn", "b"));
+      await settle(40);
+    });
+    expect(saved).toEqual(["b"]);
+    expect(errors).toEqual(["disk full"]);
+  });
+
+  it("still gets what was waiting for it when the bus stops, but nothing after it unsubscribes", async () => {
+    const first = gate();
+    const saved: string[] = [];
+    const bus = new PipelineBusImpl();
+    void bus.start();
+    const save = async (p: VoicePacket) => {
+      saved.push(p.contextId);
+      await first.opened;
+    };
+    bus.on("turn", save, { serial: true });
+    const unsubscribe = bus.on("other", save, { serial: true });
+    bus.push(Route.Main, pkt("turn", "a"), pkt("other", "b"), pkt("turn", "c"));
+    await settle(5);
+    unsubscribe();
+    bus.stop();
+    first.open();
+    await settle(5);
+    expect(saved).toEqual(["a", "c"]);
+  });
+
+  it("loses only its own oldest packets when it falls too far behind, and says so", async () => {
+    const first = gate();
+    const slow: string[] = [];
+    const quick: string[] = [];
+    await withBus({ mainCapacity: 2 }, async (bus) => {
+      const metrics = collectMetrics(bus);
+      bus.on("turn", async (p: VoicePacket) => {
+        slow.push(p.contextId);
+        await first.opened;
+      }, { serial: true });
+      bus.on("turn", (p: VoicePacket) => { quick.push(p.contextId); });
+      for (const id of ["a", "b", "c", "d"]) {
+        bus.push(Route.Main, pkt("turn", id));
+        await settle(2);
+      }
+      first.open();
+      await settle(20);
+      expect(metrics).toContainEqual(["pipeline.bus.listener.dropped", "turn"]);
+    });
+    expect(quick).toEqual(["a", "b", "c", "d"]);
+    expect(slow).toEqual(["a", "c", "d"]);
+  });
 
   it.each([
-    ["warns when a serial handler holds the drain loop past the threshold", 40, { serial: true }, 1, defaultWaitMs, 1],
-    ["stays silent for a handler that returns within the threshold", null, { serial: true }, 1, defaultWaitMs, 0],
-    ["stays silent for a slow handler registered concurrent", 40, { concurrent: true }, 1, defaultWaitMs, 0],
-    ["warns once per kind, not once per packet", 20, { serial: true }, 3, SLOW_HANDLER_WARN_MS * 4 + 200, 1],
-  ] as const)("%s", async (_name, overThresholdMs, mode, packets, waitMs, warnings) => {
+    ["warns once when a listener computes past the threshold", SLOW_HANDLER_WARN_MS + 20, 1],
+    ["stays silent for a quick one", 0, 0],
+  ] as const)("%s", async (_name, busyMs, warnings) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await withBus(undefined, async (bus) => {
-      const work = () => (overThresholdMs === null ? Promise.resolve() : settle(SLOW_HANDLER_WARN_MS + overThresholdMs));
-      bus.on("stt.result", work, mode);
-      for (let i = 0; i < packets; i += 1) bus.push(Route.Main, pkt("stt.result"));
-      await settle(waitMs);
+      bus.on("stt.result", () => {
+        const until = Date.now() + busyMs;
+        while (Date.now() < until);
+      });
+      bus.push(Route.Main, pkt("stt.result"), pkt("stt.result"));
+      await settle(20);
     });
-
     expect(warn).toHaveBeenCalledTimes(warnings);
-    for (const [message] of warn.mock.calls) {
-      expect(message).toContain("stt.result");
-      expect(message).toContain("concurrent: true");
-    }
   });
 });
 

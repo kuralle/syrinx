@@ -20,6 +20,7 @@ import {
   defaultNodeSocketFactory,
   startStreamingSttSession,
   type SttEvent,
+  type SttProtocolHost,
   type SttWireProtocol,
   type StreamingSttSession,
 } from "@kuralle-syrinx/stt-core";
@@ -43,18 +44,68 @@ function meanWordConfidence(words: TurnInfoMessage["words"]): number {
 type MetricSink = (name: string, value: string) => void;
 
 const SILENCE_INTERVAL_MS = 2_000;
+const UNOPENED_TURN_LIMIT_MS = 700;
 
 class DeepgramFluxSttWireProtocol implements SttWireProtocol {
   private isTurnOpen = false;
+  private words = "";
+  private wordsBeforeSound = "";
+  private wordCount = 0;
+  private takenWordCount = 0;
+  private wordConfidence = 1;
+  private unopenedTurn: ReturnType<typeof setTimeout> | undefined;
+  private host: SttProtocolHost | null = null;
 
   constructor(
     private readonly speechStartedEvents: boolean,
     private readonly onMetric: MetricSink,
   ) {}
 
+  attach(host: SttProtocolHost): void {
+    this.host = host;
+  }
+
   onOpen(): readonly SocketData[] {
     this.isTurnOpen = false;
+    this.words = "";
+    this.takenWordCount = 0;
+    this.stopWaiting();
     return [];
+  }
+
+  noteSoundStarted(): void {
+    if (this.unopenedTurn === undefined) this.wordsBeforeSound = this.words;
+    this.stopWaiting();
+  }
+
+  noteSoundEnded(): void {
+    this.stopWaiting();
+    if (!this.isTurnOpen) this.unopenedTurn = setTimeout(() => this.takeUnopenedTurn(), UNOPENED_TURN_LIMIT_MS);
+  }
+
+  stopWaiting(): void {
+    clearTimeout(this.unopenedTurn);
+    this.unopenedTurn = undefined;
+  }
+
+  private untakenWords({ transcript = "", words = [] }: TurnInfoMessage): string {
+    if (this.takenWordCount === 0) return transcript.trim();
+    return words.slice(this.takenWordCount).map(({ word }) => word).join(" ");
+  }
+
+  private takeUnopenedTurn(): void {
+    this.unopenedTurn = undefined;
+    if (this.isTurnOpen || !this.words || this.words === this.wordsBeforeSound) return;
+    this.takenWordCount = this.wordCount;
+    this.onMetric("stt.flux.unopened_turn_taken", this.words);
+    this.host?.emit({
+      type: "final",
+      contextId: "",
+      text: this.words,
+      confidence: this.wordConfidence,
+      language: "en",
+      speechFinal: true,
+    });
   }
 
   encodeFinalize(_contextId: string): readonly SocketData[] {
@@ -120,11 +171,18 @@ class DeepgramFluxSttWireProtocol implements SttWireProtocol {
     if (msg["type"] !== "TurnInfo") return [];
 
     const info = msg as unknown as TurnInfoMessage;
-    const transcript = (info.transcript ?? "").trim();
+    const transcript = this.untakenWords(info);
+    this.words = transcript;
+    this.wordCount = info.words?.length ?? 0;
+    this.wordConfidence = meanWordConfidence(info.words);
+    if (info.event === "StartOfTurn") this.isTurnOpen = true;
+    if (info.event === "EndOfTurn") this.isTurnOpen = false;
+    if (info.event === "EndOfTurn" || this.wordCount === 0) this.takenWordCount = 0;
+    if (!transcript && this.wordCount > 0) return [];
 
     switch (info.event) {
       case "StartOfTurn":
-        this.isTurnOpen = true;
+        this.stopWaiting();
         return [
           ...(this.speechStartedEvents ? [{ type: "speech_started" } as const] : []),
           { type: "interim", contextId: "", text: transcript },
@@ -138,14 +196,13 @@ class DeepgramFluxSttWireProtocol implements SttWireProtocol {
       case "TurnResumed":
         return [{ type: "eos_retracted" }];
       case "EndOfTurn":
-        this.isTurnOpen = false;
         if (!transcript) return [];
         return [
           {
             type: "final",
             contextId: "",
             text: transcript,
-            confidence: meanWordConfidence(info.words),
+            confidence: this.wordConfidence,
             language: "en",
             speechFinal: true,
           },
@@ -169,6 +226,7 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
 
   private bus: PipelineBus | null = null;
   private session: StreamingSttSession | null = null;
+  private readonly disposers: Array<() => void> = [];
   private model = "flux-general-en";
   private endpointUrl = "wss://api.deepgram.com/v2/listen";
   private sampleRate = 16000;
@@ -219,16 +277,22 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
     this.audioCapabilities = { supportedInputFormats: [audioFormat] };
     const silence = silentFrame(audioFormat);
 
+    const protocol = new DeepgramFluxSttWireProtocol(this.speechStartedEvents, (name, value) => {
+      bus.push(Route.Background, {
+        kind: "metric.conversation",
+        contextId: "",
+        timestampMs: Date.now(),
+        name,
+        value,
+      });
+    });
+    this.disposers.push(
+      bus.on("vad.speech_started", () => protocol.noteSoundStarted()),
+      bus.on("vad.speech_ended", () => protocol.noteSoundEnded()),
+      () => protocol.stopWaiting(),
+    );
     this.session = await startStreamingSttSession(bus, {
-      protocol: new DeepgramFluxSttWireProtocol(this.speechStartedEvents, (name, value) => {
-        bus.push(Route.Background, {
-          kind: "metric.conversation",
-          contextId: "",
-          timestampMs: Date.now(),
-          name,
-          value,
-        });
-      }),
+      protocol,
       provider: { name: "deepgram", model: this.model, region: "global" },
       format: audioFormat,
       language: "en",
@@ -293,6 +357,7 @@ export class DeepgramFluxSTTPlugin implements VoicePlugin {
   }
 
   async close(): Promise<void> {
+    for (const dispose of this.disposers.splice(0)) dispose();
     await this.session?.dispose();
     this.session = null;
     this.bus = null;

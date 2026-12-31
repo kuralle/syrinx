@@ -19,11 +19,13 @@ export type InteractionObservation =
       readonly kind: "vad_speech_activity";
       readonly contextId: string;
       readonly timestampMs: number;
+      readonly soundMs: number;
     }
   | {
       readonly kind: "vad_speech_ended";
       readonly contextId: string;
       readonly timestampMs: number;
+      readonly soundMs: number;
       readonly hasActiveTts: boolean;
     }
   | {

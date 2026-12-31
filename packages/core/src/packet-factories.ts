@@ -47,8 +47,6 @@ import type {
   StopIdleTimeoutPacket,
   ModeSwitchRequestedPacket,
   InteractionBackchannelPacket,
-  InteractionDuckPacket,
-  InteractionResumePacket,
   UserTurnCommittedPacket,
   AssistantResponseStartedPacket,
   AssistantResponseCompletedPacket,
@@ -377,18 +375,4 @@ export function interactionBackchannel(
   cue: string,
 ): InteractionBackchannelPacket {
   return { kind: "interaction.backchannel", contextId, timestampMs, cue };
-}
-
-export function interactionDuck(
-  contextId: string,
-  timestampMs: number,
-): InteractionDuckPacket {
-  return { kind: "interaction.duck", contextId, timestampMs };
-}
-
-export function interactionResume(
-  contextId: string,
-  timestampMs: number,
-): InteractionResumePacket {
-  return { kind: "interaction.resume", contextId, timestampMs };
 }

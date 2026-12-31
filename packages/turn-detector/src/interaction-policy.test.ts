@@ -19,7 +19,7 @@ async function openPolicy(probabilities: number[], config?: Record<string, unkno
       policy.observe({ kind: "vad_speech_started", contextId: TURN, timestampMs: 1000, confidence: 0.95 }),
     pauseAfter: (text: string) => {
       policy.observe({ kind: "stt_partial", contextId: TURN, timestampMs: 1400, text });
-      return policy.observe({ kind: "vad_speech_ended", contextId: TURN, timestampMs: 1500, hasActiveTts: false });
+      return policy.observe({ kind: "vad_speech_ended", contextId: TURN, timestampMs: 1500, soundMs: 500, hasActiveTts: false });
     },
     frame: () =>
       policy.observe({ kind: "audio_frame", contextId: TURN, timestampMs: 1520, audio: new Int16Array(320) }),

@@ -20,16 +20,19 @@ function createPolicy(backchannel?: RuleBasedInteractionPolicyDeps["backchannel"
     minInterruptionMs: 280,
     backchannel,
   });
+  let startedAtMs = 0;
   return {
     policy,
     ttsPlayout,
     metrics: collectMetrics(bus),
-    startSpeech: (timestampMs: number, interruptedContextId = "assistant-turn") =>
-      policy.observe({ kind: "vad_speech_started", contextId: "user", timestampMs, confidence: 0.99, interruptedContextId }),
+    startSpeech: (timestampMs: number, interruptedContextId = "assistant-turn") => {
+      startedAtMs = timestampMs;
+      return policy.observe({ kind: "vad_speech_started", contextId: "user", timestampMs, confidence: 0.99, interruptedContextId });
+    },
     keepSpeaking: (timestampMs: number) =>
-      policy.observe({ kind: "vad_speech_activity", contextId: "user", timestampMs }),
+      policy.observe({ kind: "vad_speech_activity", contextId: "user", timestampMs, soundMs: timestampMs - startedAtMs }),
     endSpeech: (timestampMs: number, hasActiveTts: boolean) =>
-      policy.observe({ kind: "vad_speech_ended", contextId: "user", timestampMs, hasActiveTts }),
+      policy.observe({ kind: "vad_speech_ended", contextId: "user", timestampMs, soundMs: timestampMs - startedAtMs, hasActiveTts }),
     toolCall: (toolCallPhase: "started" | "delayed" | "complete", timestampMs: number, contextId = "turn-1") =>
       policy.observe({ kind: "delegate_state", contextId, timestampMs, toolCallPhase }),
   };
@@ -58,17 +61,6 @@ describe("RuleBasedInteractionPolicy", () => {
     await settle();
 
     expect(metrics.map(([name]) => name)).toContain("interrupt.suppressed_short_speech");
-  });
-
-  it("suppresses backchannel interim without interrupt decision", async () => {
-    const { policy, metrics, startSpeech, keepSpeaking } = createSpeakingPolicy();
-
-    startSpeech(2000);
-    policy.observe({ kind: "stt_partial", contextId: "user", timestampMs: 2050, text: "uh huh" });
-    expect(keepSpeaking(2300)).toEqual([]);
-    await settle();
-
-    expect(metrics.map(([name]) => name)).toContain("interrupt.suppressed_backchannel");
   });
 
   it("reset clears pending state", () => {

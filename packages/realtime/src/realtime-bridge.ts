@@ -99,6 +99,10 @@ interface Response {
   interrupted: boolean;
 }
 
+function hasFinishedSpeaking({ done, playoutComplete, playedMs }: Response): boolean {
+  return done && (playoutComplete || playedMs <= 0);
+}
+
 export class RealtimeBridge implements VoicePlugin {
   private bus: PipelineBus | null = null;
   private exchange: Exchange | null = null;
@@ -162,7 +166,7 @@ export class RealtimeBridge implements VoicePlugin {
         this.response.playoutComplete = pkt.complete;
       }),
       bus.on<InterruptTtsPacket>("interrupt.tts", (pkt) => {
-        this.adapter.cancelResponse(this.response?.playedMs ?? 0);
+        if (!this.response || !hasFinishedSpeaking(this.response)) this.adapter.cancelResponse(this.response?.playedMs ?? 0);
         this.inflight?.abort();
         if (this.response && pkt.contextId === this.response.contextId) this.interruptResponse(bus, this.response);
       }),
@@ -700,7 +704,7 @@ export class RealtimeBridge implements VoicePlugin {
 
   private interruptResponse(bus: PipelineBus, response: Response): void {
     if (response.interrupted) return;
-    if (response.done && (response.playoutComplete || response.playedMs <= 0)) return;
+    if (hasFinishedSpeaking(response)) return;
     response.interrupted = true;
     this.commitUntranscribedTurn(bus, response.exchange);
     bus.push(

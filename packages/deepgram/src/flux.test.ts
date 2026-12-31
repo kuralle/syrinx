@@ -124,6 +124,71 @@ describe("DeepgramFluxSTTPlugin", () => {
     expect(names).toContain("stt.flux.configure_failure");
   });
 
+  describe("a word that Flux hears without opening a turn", () => {
+    async function heardIn(noiseGuess: string) {
+      const { bus, socket } = await startFlux();
+      const turns = collectPackets(bus, "eos.turn_complete");
+      const say = async (event: string, transcript: string) => {
+        socket.send(turnInfo(event, { transcript, words: transcript.split(" ").filter(Boolean).map((word) => ({ word, confidence: 0.99 })) }));
+        await delay(20);
+      };
+      await say("Update", noiseGuess);
+      return { bus, say, turns: () => turns.map(({ text }) => text) };
+    }
+
+    it("is the caller's turn once the sound that brought it is over", async () => {
+      const call = await heardIn("");
+      pushPacket(call.bus, "vad.speech_started", "turn-1", { confidence: 0.9 });
+      await call.say("Update", "seven");
+      pushPacket(call.bus, "vad.speech_ended", "turn-1");
+      await delay(800);
+      expect(call.turns()).toEqual(["seven"]);
+
+      await call.say("StartOfTurn", "Seven.");
+      await call.say("EndOfTurn", "Seven.");
+      expect(call.turns()).toEqual(["seven"]);
+
+      await call.say("StartOfTurn", "seven");
+      await call.say("EndOfTurn", "seven");
+      expect(call.turns()).toEqual(["seven", "seven"]);
+    });
+
+    it("is not repeated when the caller goes on", async () => {
+      const call = await heardIn("");
+      pushPacket(call.bus, "vad.speech_started", "turn-1", { confidence: 0.9 });
+      await call.say("Update", "two");
+      pushPacket(call.bus, "vad.speech_ended", "turn-1");
+      await delay(800);
+      await call.say("StartOfTurn", "Two large");
+      await call.say("EndOfTurn", "Two large boxes.");
+
+      expect(call.turns()).toEqual(["two", "large boxes."]);
+    });
+
+    it("is not a turn when it was guessed from noise", async () => {
+      const call = await heardIn("two");
+      await delay(800);
+      expect(call.turns()).toEqual([]);
+
+      pushPacket(call.bus, "vad.speech_started", "turn-1", { confidence: 0.9 });
+      pushPacket(call.bus, "vad.speech_ended", "turn-1");
+      await delay(800);
+      expect(call.turns()).toEqual([]);
+    });
+
+    it("is left to Flux when Flux opens the turn in time", async () => {
+      const call = await heardIn("");
+      pushPacket(call.bus, "vad.speech_started", "turn-1", { confidence: 0.9 });
+      pushPacket(call.bus, "vad.speech_ended", "turn-1");
+      await call.say("StartOfTurn", "seven");
+      await delay(800);
+      expect(call.turns()).toEqual([]);
+
+      await call.say("EndOfTurn", "seven boxes");
+      expect(call.turns()).toEqual(["seven boxes"]);
+    });
+  });
+
   it("maps TurnInfo events onto the bus: Update→stt.interim, EndOfTurn→stt.result+eos.turn_complete", async () => {
     const { bus, socket, stop } = await startFlux();
     const interims = collectPackets(bus, "stt.interim");

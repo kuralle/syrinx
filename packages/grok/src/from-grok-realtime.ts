@@ -7,7 +7,7 @@ import {
   type RealtimeToolDef,
 } from "@kuralle-syrinx/realtime";
 
-const DEFAULT_MODEL = "grok-voice-latest";
+const DEFAULT_MODEL = "grok-voice-3.0";
 const DEFAULT_VOICE = "eve";
 const DEFAULT_SAMPLE_RATE_HZ = 24_000;
 
@@ -50,7 +50,7 @@ export function fromGrokRealtime(opts: GrokRealtimeOptions): RealtimeAdapter {
       inputSampleRateHz: inputRateHz,
       outputSampleRateHz: outputRateHz,
       supportsConcurrentToolAudio: false,
-      supportsTruncate: false,
+      supportsTruncate: true,
       emitsServerSpeechStarted: false,
     },
     buildSessionUpdate: () => {
@@ -101,7 +101,6 @@ export function fromGrokRealtime(opts: GrokRealtimeOptions): RealtimeAdapter {
 
       return session;
     },
-    supportsTruncate: false,
     defaultErrorMessage: "Grok Realtime error",
     extendServerMessage: (type, msg, ctx) => {
       if (type !== "conversation.item.input_audio_transcription.updated") return false;

@@ -250,7 +250,6 @@ export class SileroVadStateMachine {
       kind: "vad.speech_activity",
       contextId,
       timestampMs: now,
-      isAsync: true,
     };
     this.bus.push(Route.Main, activity);
   }

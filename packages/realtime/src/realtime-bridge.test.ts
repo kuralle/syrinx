@@ -1003,6 +1003,19 @@ describe("RealtimeBridge", () => {
       expect(t.adapter.cancelCalls).toEqual([340]);
     });
 
+    it("tells the model how much was heard when the caller cuts in after it finished generating", async () => {
+      const t = await openTimeline();
+      t.adapter.emit(STARTED, DONE);
+      await t.reached("tts.end");
+      const { contextId } = t.of("assistant.response_started")[0]!;
+      pushPacket(t.bus, "tts.playout_progress", contextId, { playedOutMs: 340, complete: false });
+      await sleep(10);
+      pushPacket(t.bus, "interrupt.tts", contextId);
+      await t.reached("assistant.response_interrupted");
+
+      expect(t.adapter.cancelCalls).toEqual([340]);
+    });
+
     it("leaves a fully played response completed when a later interrupt names it", async () => {
       const t = await openTimeline();
       t.adapter.emit(STARTED, DONE);
@@ -1011,9 +1024,9 @@ describe("RealtimeBridge", () => {
       pushPacket(t.bus, "tts.playout_progress", contextId, { playedOutMs: 500, complete: true });
       await sleep(10);
       pushPacket(t.bus, "interrupt.tts", contextId);
-      await waitFor(() => t.adapter.cancelCalls.length === 1);
-      await sleep(10);
+      await sleep(20);
       expect(t.of("assistant.response_interrupted")).toHaveLength(0);
+      expect(t.adapter.cancelCalls).toEqual([]);
     });
 
     it("correlates a typed turn with the response it triggers", async () => {

@@ -21,7 +21,7 @@ const committedAfter = (ms: string) => [
   ["interrupt.latency_ms", ms],
 ];
 
-function createArbiter(minInterruptionMs = 280, pauseThenResolveBargeIn?: boolean) {
+function createArbiter(minInterruptionMs = 280) {
   const bus = new PipelineBusImpl();
   void bus.start();
   const gate = new PrimarySpeakerGate();
@@ -31,31 +31,28 @@ function createArbiter(minInterruptionMs = 280, pauseThenResolveBargeIn?: boolea
     primarySpeakerGate: gate,
     ttsPlayout,
     minInterruptionMs,
-    pauseThenResolveBargeIn,
   });
   ttsPlayout.noteAudio("assistant-turn", 100, 1000);
-  const contextsOf = (kind: "interrupt.detected" | "interaction.duck" | "interaction.resume") => {
-    const packets = collectPackets(bus, kind);
-    return () => packets.map((packet) => packet.contextId);
-  };
+  const interrupts = collectPackets(bus, "interrupt.detected");
+  let startedAtMs = 0;
   return {
     arbiter,
     gate,
     ttsPlayout,
     metrics: collectMetrics(bus),
-    interrupted: contextsOf("interrupt.detected"),
-    ducked: contextsOf("interaction.duck"),
-    resumed: contextsOf("interaction.resume"),
+    interrupted: () => interrupts.map((packet) => packet.contextId),
     enrollPrimary: () => {
       for (let i = 0; i < 12; i += 1) gate.enrollUserTurnChunk(PRIMARY);
       gate.lockProfileFromFirstTurn();
     },
-    startSpeech: (timestampMs: number, contextId = "user") =>
-      arbiter.onSpeechStarted({ kind: "vad.speech_started", contextId, timestampMs, confidence: 0.99 }, "assistant-turn"),
+    startSpeech: (timestampMs: number, contextId = "user") => {
+      startedAtMs = timestampMs;
+      arbiter.onSpeechStarted({ kind: "vad.speech_started", contextId, timestampMs, confidence: 0.99 }, "assistant-turn");
+    },
     keepSpeaking: (timestampMs: number) =>
-      arbiter.onSpeechActivity({ kind: "vad.speech_activity", contextId: "user", timestampMs, isAsync: true }),
+      arbiter.onSpeechActivity({ kind: "vad.speech_activity", contextId: "user", timestampMs }, timestampMs - startedAtMs),
     endSpeech: (timestampMs: number, hasActiveTts: boolean) =>
-      arbiter.onSpeechEnded({ kind: "vad.speech_ended", contextId: "user", timestampMs }, hasActiveTts),
+      arbiter.onSpeechEnded({ kind: "vad.speech_ended", contextId: "user", timestampMs }, timestampMs - startedAtMs, hasActiveTts),
     hear: (audio: Uint8Array, fromMs: number, frames = 1) => {
       for (let i = 0; i < frames; i += 1) {
         arbiter.observeBargeInAudio({ kind: "vad.audio", contextId: "user", timestampMs: fromMs + i * 30, audio });
@@ -65,17 +62,10 @@ function createArbiter(minInterruptionMs = 280, pauseThenResolveBargeIn?: boolea
 }
 
 describe("TurnArbiter", () => {
-  it.each<[string, { before?: string; during?: [string, number?] }]>([
-    ["sustained speech when playout is active", {}],
-    ["when a backchannel interim is stale, from before the barge-in window", { before: "uh huh" }],
-    ["when the interim is not a backchannel (test:real_interrupt_not_suppressed)", { before: "wait stop" }],
-    ["when the interim during the barge-in is not a backchannel", { during: ["wait stop"] }],
-  ])("commits %s", async (_name, { before, during }) => {
-    const { arbiter, metrics, interrupted, startSpeech, keepSpeaking } = createArbiter();
+  it("commits sustained speech when playout is active", async () => {
+    const { metrics, interrupted, startSpeech, keepSpeaking } = createArbiter();
 
-    if (before) arbiter.noteInterimEvidence(before);
     startSpeech(2000);
-    if (during) arbiter.noteInterimEvidence(...during);
     keepSpeaking(2300);
     await settle();
 
@@ -83,19 +73,16 @@ describe("TurnArbiter", () => {
     expect(metrics).toEqual(committedAfter("300"));
   });
 
-  it.each<[string, [string, number?], string]>([
-    ["backchannel interim (test:backchannel_suppressed)", ["uh huh"], "interrupt.suppressed_backchannel"],
-    ["low-confidence speech evidence", ["I need help", 0.21], "interrupt.suppressed_low_confidence"],
-  ])("suppresses %s at commit", async (_name, evidence, metric) => {
+  it("does not commit when the words are barely recognised", async () => {
     const { arbiter, metrics, interrupted, startSpeech, keepSpeaking } = createArbiter();
 
     startSpeech(2000);
-    arbiter.noteInterimEvidence(...evidence);
+    arbiter.noteTranscriptConfidence(0.21);
     keepSpeaking(2300);
     await settle();
 
     expect(interrupted()).toEqual([]);
-    expect(metrics).toEqual([[metric, "300"]]);
+    expect(metrics).toEqual([["interrupt.suppressed_low_confidence", "300"]]);
   });
 
   it("suppresses short speech on speech_ended", async () => {
@@ -165,84 +152,28 @@ describe("TurnArbiter", () => {
   });
 });
 
-describe("TurnArbiter pause-then-resolve barge-in (pauseThenResolveBargeIn)", () => {
-  type Harness = ReturnType<typeof createArbiter>;
-  const endEarly = ({ endSpeech }: Harness) => endSpeech(2120, true);
-  const sustain = ({ keepSpeaking }: Harness) => keepSpeaking(2300);
-  const backchannel = ({ arbiter, keepSpeaking }: Harness) => {
-    arbiter.noteInterimEvidence("uh huh");
-    keepSpeaking(2300);
-  };
-
-  it.each([
-    ["resumes on short-speech suppression", endEarly, ["assistant-turn"]],
-    ["resumes on backchannel suppression", backchannel, ["assistant-turn"]],
-    ["emits NO resume when a real interrupt is committed", sustain, []],
-  ])("ducks on speech start during active TTS and %s", async (_name, resolve, resumed) => {
-    const harness = createArbiter(280, true);
-
-    harness.startSpeech(2000);
-    await settle();
-    expect(harness.ducked()).toEqual(["assistant-turn"]);
-    expect(harness.resumed()).toEqual([]);
-
-    resolve(harness);
-    await settle();
-    expect(harness.resumed()).toEqual(resumed);
-    expect(harness.ducked()).toHaveLength(1);
-  });
-
-  it("does NOT emit duck or resume when flag is off", async () => {
-    const harness = createArbiter(280, false);
-
-    harness.startSpeech(2000);
-    backchannel(harness);
-    await settle();
-
-    expect(harness.ducked()).toEqual([]);
-    expect(harness.resumed()).toEqual([]);
-  });
-
-  it("emits exactly one duck per pending window (no double-duck)", async () => {
-    const { ducked, startSpeech } = createArbiter(280, true);
-
-    startSpeech(2000);
-    startSpeech(2100);
-    await settle();
-
-    expect(ducked()).toHaveLength(1);
-  });
-});
-
 describe("TurnArbiter provider STT evidence", () => {
   it("commits once evidence is sustained past minInterruptionMs", async () => {
     const { arbiter, metrics, interrupted } = createArbiter();
 
-    arbiter.noteInterimEvidence("wait actually");
     arbiter.onProviderSttEvidence("user", 2000, "assistant-turn");
     await settle();
     expect(interrupted()).toEqual([]);
 
-    arbiter.noteInterimEvidence("wait actually I need");
     arbiter.onProviderSttEvidence("user", 2300, "assistant-turn");
     await settle();
     expect(interrupted()).toEqual(["assistant-turn"]);
     expect(metrics).toEqual(committedAfter("300"));
   });
 
-  it.each([
-    ["does not commit while evidence is shorter than minInterruptionMs", "hm wait", 2100, []],
-    ["suppresses backchannel evidence", "okay", 2300, [["interrupt.suppressed_backchannel", "300"]]],
-  ])("%s", async (_name, text, secondAtMs, expectedMetrics) => {
-    const { arbiter, metrics, interrupted } = createArbiter();
+  it("does not commit while evidence is shorter than minInterruptionMs", async () => {
+    const { arbiter, interrupted } = createArbiter();
 
     arbiter.onProviderSttEvidence("user", 2000, "assistant-turn");
-    arbiter.noteInterimEvidence(text);
-    arbiter.onProviderSttEvidence("user", secondAtMs, "assistant-turn");
+    arbiter.onProviderSttEvidence("user", 2100, "assistant-turn");
     await settle();
 
     expect(interrupted()).toEqual([]);
-    expect(metrics).toEqual(expectedMetrics);
   });
 
   it("cancels the deferred provider commit when the arbiter is cleared", async () => {
@@ -269,7 +200,6 @@ describe("TurnArbiter provider STT evidence", () => {
     const { arbiter, interrupted, startSpeech } = createArbiter();
 
     startSpeech(2000, "user-a");
-    arbiter.noteInterimEvidence("something from another stream");
     arbiter.onProviderSttEvidence("user-b", 2400, "assistant-turn");
     await settle();
     expect(interrupted()).toEqual([]);
@@ -356,7 +286,7 @@ describe("barge-in through VoiceAgentSession", () => {
     for (let i = 0; i < 8; i += 1) {
       pushPacket(call.session.bus, "vad.audio", "user-barge", { audio: PRIMARY }, 2020 + i * 30);
     }
-    pushPacket(call.session.bus, "vad.speech_activity", "user-barge", { isAsync: true }, 2320);
+    pushPacket(call.session.bus, "vad.speech_activity", "user-barge", {}, 2320);
     await settle(20);
 
     expect(call.interrupted()).toEqual(["assistant-turn"]);

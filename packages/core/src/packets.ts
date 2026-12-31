@@ -9,10 +9,6 @@ export interface VoicePacket {
   readonly timestampMs: number;
 }
 
-export interface AsyncPacket extends VoicePacket {
-  readonly isAsync: true;
-}
-
 export enum ErrorCategory {
   RateLimit = "rate_limit",
   NetworkTimeout = "network_timeout",
@@ -119,9 +115,8 @@ export interface VadSpeechEndedPacket extends VoicePacket {
   readonly kind: "vad.speech_ended";
 }
 
-export interface VadSpeechActivityPacket extends VoicePacket, AsyncPacket {
+export interface VadSpeechActivityPacket extends VoicePacket {
   readonly kind: "vad.speech_activity";
-  readonly isAsync: true;
 }
 
 export interface SpeechToTextAudioPacket extends VoicePacket {
@@ -427,14 +422,6 @@ export interface InteractionBackchannelPacket extends VoicePacket {
   readonly cue: string;
 }
 
-export interface InteractionDuckPacket extends VoicePacket {
-  readonly kind: "interaction.duck";
-}
-
-export interface InteractionResumePacket extends VoicePacket {
-  readonly kind: "interaction.resume";
-}
-
 export interface StartIdleTimeoutPacket extends VoicePacket {
   readonly kind: "behavior.idle_timeout_start";
 }
@@ -688,8 +675,6 @@ export interface PacketKindMap {
   "record.user_audio": RecordUserAudioPacket;
   "record.assistant_audio": RecordAssistantAudioPacket;
   "interaction.backchannel": InteractionBackchannelPacket;
-  "interaction.duck": InteractionDuckPacket;
-  "interaction.resume": InteractionResumePacket;
   "behavior.idle_timeout_start": StartIdleTimeoutPacket;
   "behavior.idle_timeout_stop": StopIdleTimeoutPacket;
   "inject.message": InjectMessagePacket;

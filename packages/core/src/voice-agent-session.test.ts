@@ -184,7 +184,7 @@ function startSpeech(session: VoiceAgentSession, contextId: string, timestampMs?
 }
 
 function continueSpeech(session: VoiceAgentSession, contextId: string, timestampMs: number): void {
-  pushPacket(session.bus, "vad.speech_activity", contextId, { isAsync: true }, timestampMs);
+  pushPacket(session.bus, "vad.speech_activity", contextId, {}, timestampMs);
 }
 
 async function startWithAssistantSpeaking(config: Partial<VoiceAgentSessionConfig>, audio = CHIRP) {
@@ -202,20 +202,6 @@ async function startLatencySession(config: Partial<VoiceAgentSessionConfig> = {}
   const events = collectEvents(session, "turn_latency");
   await session.start();
   return { session, events };
-}
-
-async function startLatencySessionWithBlockedMain(contextId: string, timestampMs: number) {
-  const session = createSession();
-  const events = collectEvents(session, "turn_latency");
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  session.bus.on("llm.delta", () => gate, { serial: true });
-  await session.start();
-  pushPacket(session.bus, "llm.delta", contextId, { text: "block main drain" }, timestampMs);
-  await sleep(20);
-  return { session, events, release };
 }
 
 async function speakAfterEnrollment(toneHz: number, assistantAudio: Uint8Array) {
@@ -817,11 +803,10 @@ describe("VoiceAgentSession", () => {
 
     it("emits turn_latency when the media loop dispatches first tts.audio before the Main anchor", async () => {
       const t0 = 900_000;
-      const { session, events, release } = await startLatencySessionWithBlockedMain("media-first-turn", t0 - 50);
+      const { session, events } = await startLatencySession();
 
       pushPacket(session.bus, "vad.speech_ended", "media-first-turn", {}, t0);
       pushAudio(session, "media-first-turn", SILENT_10MS, t0 + 350);
-      release();
       await sleep(50);
 
       expect(events).toEqual([
@@ -848,13 +833,12 @@ describe("VoiceAgentSession", () => {
 
     it("carries a pending turn_latency across contextId rotation when audio beat the anchor", async () => {
       const t0 = 920_000;
-      const { session, events, release } = await startLatencySessionWithBlockedMain("ctx-a", t0 - 50);
+      const { session, events } = await startLatencySession();
 
       const rotation = { previousContextId: "ctx-a", reason: "realtime_response_started" };
       pushPacket(session.bus, "vad.speech_ended", "ctx-a", {}, t0 + 100);
       pushPacket(session.bus, "turn.change", "ctx-b", rotation, t0 + 150);
       pushAudio(session, "ctx-b", SILENT_10MS, t0 + 400);
-      release();
       await sleep(50);
 
       expect(events).toEqual([expect.objectContaining({ turnId: "ctx-b", ttfaMs: 300, anchor: "speech_end" })]);
@@ -862,11 +846,10 @@ describe("VoiceAgentSession", () => {
 
     it("does not emit turn_latency for text-injected audio even when media beats Main", async () => {
       const t0 = 930_000;
-      const { session, events, release } = await startLatencySessionWithBlockedMain("text-injected", t0 - 50);
+      const { session, events } = await startLatencySession();
 
       pushAudio(session, "text-injected", SILENT_10MS, t0 + 200);
       pushPacket(session.bus, "llm.delta", "text-injected", { text: "Injected reply with no voice anchor." }, t0 + 100);
-      release();
       await sleep(50);
 
       expect(events).toEqual([]);
@@ -1513,8 +1496,6 @@ describe("VoiceAgentSession", () => {
   });
 
   it.each([
-    ["backchannel", 0, "yeah", 0.95, "interrupt.suppressed_backchannel"],
-    ["backchannel", 60, "yeah", 0.95, "interrupt.suppressed_backchannel"],
     ["low-confidence", 0, "wait actually", 0.3, "interrupt.suppressed_low_confidence"],
     ["low-confidence", 60, "wait actually", 0.3, "interrupt.suppressed_low_confidence"],
   ])(
@@ -1542,19 +1523,6 @@ describe("VoiceAgentSession", () => {
     expect(policy.observations).toContainEqual(
       expect.objectContaining({ kind: "stt_partial", text: "wait actually", wordTimings }),
     );
-  });
-
-  it("suppresses a backchannel provider-STT interim through the interaction seam (IP-C1 regression)", async () => {
-    const { session, interrupts, metrics } = await startWithAssistantSpeaking({ minInterruptionMs: 280 });
-
-    const t0 = Date.now();
-    pushPacket(session.bus, "stt.interim", "user", { text: "okay" }, t0);
-    await sleep(20);
-    pushPacket(session.bus, "stt.interim", "user", { text: "okay" }, t0 + 300);
-    await sleep(20);
-
-    expect(interrupts).toEqual([]);
-    expect(metrics).toContain("interrupt.suppressed_backchannel");
   });
 
   it("emits interrupt.onset_to_logic_cancel_ms and stamps interrupt.tts/llm with detected onset", async () => {
@@ -1818,16 +1786,6 @@ describe("VoiceAgentSession", () => {
 
       expect(call.played()).toEqual(["turn-1", "turn-1"]);
       expect(call.ended()).toEqual(["turn-1"]);
-      expect(call.interrupted()).toEqual([]);
-    });
-
-    it("hears the reply as soon as a hum turns out to be a hum", async () => {
-      const call = await callerCarriesOn();
-      await call.reply();
-      await call.stopTalking();
-      await call.hear("Mm-hmm.");
-
-      expect(call.played()).toEqual(["turn-1", "turn-1"]);
       expect(call.interrupted()).toEqual([]);
     });
 
@@ -2393,18 +2351,132 @@ describe("VoiceAgentSession supersede + thinking-phase barge-in", () => {
     expect(interruptLlm.map((pkt) => pkt.contextId)).toContain("turn-think");
   });
 
-  it("drops a backchannel during the assistant's turn: no cancel, no second response (B4)", async () => {
-    const { session, interruptTts, userInputs } = await startWithTurnStillPlaying("here is the answer");
+  describe("a caller who makes a sound while the agent speaks", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
 
-    completeTurn(session, "turn-2", "uh-huh");
-    await sleep(10);
+    async function agentSpeaking(leftMs: number, questionMs = 0) {
+      const session = await startSession({}, { tts: stubPlugin({}) });
+      vi.useFakeTimers();
+      const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+      const interrupts = collectPackets(session.bus, "interrupt.tts");
+      const inputs = collectPackets(session.bus, "user.input");
+      const sound = async (contextId: string, durationMs: number) => {
+        startSpeech(session, contextId);
+        for (let heardMs = 0; heardMs < durationMs; heardMs += 32) {
+          await wait(32);
+          continueSpeech(session, contextId, Date.now());
+        }
+        await wait(288);
+        pushPacket(session.bus, "vad.speech_ended", contextId);
+        await wait(5);
+      };
+      if (questionMs > 0) await sound("turn-1", questionMs);
+      completeTurn(session, "turn-1", "Two lattes.");
+      await wait(5);
+      pushAudio(session, "turn-1", new Uint8Array(32 * leftMs));
+      pushPacket(session.bus, "tts.end", "turn-1");
+      await wait(5);
+      return {
+        wait,
+        sound,
+        say: async (contextId: string, text: string, durationMs: number) => {
+          await sound(contextId, durationMs);
+          pushPacket(session.bus, "stt.result", contextId, { text, confidence: 0.98 });
+          completeTurn(session, contextId, text);
+          await wait(5);
+        },
+        stopped: () => interrupts.length > 0,
+        transcript: () => session.committedTranscript().map(({ role, text }) => `${role}: ${text}`),
+        asked: () => inputs.slice(1).map(({ text }) => text),
+      };
+    }
 
-    expect(interruptTts.map((pkt) => pkt.contextId)).not.toContain("turn-1");
-    expect(userInputs.map((pkt) => pkt.contextId)).not.toContain("turn-2");
+    it.each([64, 160, 256])("does not stop the agent with a noise of %i ms", async (durationMs) => {
+      const call = await agentSpeaking(5000);
+      await call.sound("turn-2", durationMs);
+      await call.wait(500);
+
+      expect(call.stopped()).toBe(false);
+    });
+
+    it.each(["uh-huh", "ඔව්", "हाँ", "ahorita"])("lets the agent go on after a short %s", async (text) => {
+      const call = await agentSpeaking(5000);
+      await call.say("turn-2", text, 256);
+
+      expect(call.stopped()).toBe(false);
+      expect(call.asked()).toEqual([]);
+    });
+
+    it("lets the agent go on in an app that uses one id for the whole call", async () => {
+      const call = await agentSpeaking(5000, 2400);
+      await call.say("turn-1", "mhm", 256);
+      await call.say("turn-1", "mhm", 256);
+
+      expect(call.stopped()).toBe(false);
+      expect(call.asked()).toEqual([]);
+
+      await call.sound("turn-1", 600);
+      expect(call.stopped()).toBe(true);
+    });
+
+    it("stops the agent by talking, whatever the words", async () => {
+      const call = await agentSpeaking(5000);
+      await call.sound("turn-2", 600);
+
+      expect(call.stopped()).toBe(true);
+    });
+
+    it("stops the agent by starting, pausing and going on", async () => {
+      const call = await agentSpeaking(5000);
+      await call.sound("turn-2", 256);
+      expect(call.stopped()).toBe(false);
+      await call.sound("turn-2", 256);
+
+      expect(call.stopped()).toBe(true);
+    });
+
+    it.each(["Okay.", "Yeah.", "mm-hmm", "ඔව්"])("is answered when they say %s as the agent finishes", async (text) => {
+      const call = await agentSpeaking(1200);
+      await call.say("turn-2", text, 256);
+
+      expect(call.asked()).toEqual([text]);
+    });
+
+    it("is answered with everything they said, in one go", async () => {
+      const call = await agentSpeaking(5000);
+      await call.say("turn-2", "Large.", 256);
+      await call.wait(4500);
+      await call.say("turn-3", "And a tea.", 700);
+      await call.wait(5000);
+
+      expect(call.asked()).toEqual(["Large. And a tea."]);
+      expect(call.transcript()).toEqual(["user: Two lattes.", "user: Large. And a tea."]);
+    });
+
+    it("is answered after a silence when they add nothing", async () => {
+      const call = await agentSpeaking(5000);
+      await call.say("turn-2", "Large.", 256);
+      await call.wait(4500);
+      expect(call.asked()).toEqual([]);
+      expect(call.transcript()).toEqual(["user: Two lattes."]);
+      await call.wait(2500);
+
+      expect(call.asked()).toEqual(["Large."]);
+      expect(call.transcript()).toEqual(["user: Two lattes.", "user: Large."]);
+    });
+
+    it("is answered at once when only the words were heard", async () => {
+      const call = await agentSpeaking(5000);
+      await call.say("turn-2", "Large.", 0);
+
+      expect(call.asked()).toEqual(["Large."]);
+    });
   });
 
   it.each(["Okay, 15.", "ok මගේ ඇණවුම කොහෙද", "Okay, ¿mañana?"])(
-    "answers a caller who says more than an acknowledgement over the agent: %s",
+    "answers a caller whose sound was never measured: %s",
     async (text) => {
       const { session, userInputs } = await startWithTurnStillPlaying("here is the answer");
 
@@ -2449,6 +2521,8 @@ describe("VoiceAgentSession observability seams", () => {
 
     pushAudio(session, "assistant-turn", new Uint8Array(16000), 1);
     await sleep(5);
+    startSpeech(session, "backchannel-turn", 2);
+    continueSpeech(session, "backchannel-turn", 200);
     completeTurn(session, "backchannel-turn", "yeah", 2);
     await sleep(5);
     pushPacket(session.bus, "interrupt.detected", "assistant-turn", { source: "vad" }, 3);
