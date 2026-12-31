@@ -411,32 +411,32 @@ importers:
         specifier: ^0.32.0
         version: 0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
       '@kuralle-syrinx/aisdk':
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.0
+        version: 10.0.0
       '@kuralle-syrinx/browser-client':
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.0
+        version: 10.0.0
       '@kuralle-syrinx/cf-agents':
-        specifier: ^9.0.0
-        version: 9.0.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))
+        specifier: ^10.0.0
+        version: 10.0.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))
       '@kuralle-syrinx/core':
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.0
+        version: 10.0.0
       '@kuralle-syrinx/deepgram':
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.0
+        version: 10.0.0
       '@kuralle-syrinx/guardrails':
-        specifier: ^9.0.0
-        version: 9.0.0(@kuralle-agents/core@0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))
+        specifier: ^10.0.0
+        version: 10.0.0(@kuralle-agents/core@0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))
       '@kuralle-syrinx/kuralle':
-        specifier: ^9.0.0
-        version: 9.0.0(@kuralle-agents/core@0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))
+        specifier: ^10.0.0
+        version: 10.0.0(@kuralle-agents/core@0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))
       '@kuralle-syrinx/server-websocket':
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.0
+        version: 10.0.0
       '@kuralle-syrinx/silero-vad':
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.0
+        version: 10.0.0
       agents:
         specifier: ^0.38.1
         version: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
@@ -2146,59 +2146,59 @@ packages:
     peerDependencies:
       '@kuralle-agents/rag': 0.x
 
-  '@kuralle-syrinx/aisdk@9.0.0':
-    resolution: {integrity: sha512-9z9MUT/5R0IDguMVU5dK56u6OX8BsJKJuJX9Mk4DHSeccGbyOtyLnI2bu+Vym/IgSaCAZTO2NDbsHfq0aNyZKA==}
+  '@kuralle-syrinx/aisdk@10.0.0':
+    resolution: {integrity: sha512-tR/f6aoew/kSYyqhhroy4uvma5q4+p7Ex70i9W5lH2j2x0DRm9p0n5/YJCe7uwmlEzo6n1dY5N7/4kUnt4zVww==}
 
-  '@kuralle-syrinx/browser-client@9.0.0':
-    resolution: {integrity: sha512-WOhUJHkiK50bI/EID/M9jmtdZqkUnS+AHTrwng+r2xUlC5hZkYsprpDh2duTMmENMqNPwPGvzygIyx5R4lRYNA==}
+  '@kuralle-syrinx/browser-client@10.0.0':
+    resolution: {integrity: sha512-jNrZEN/wT7DdkLX6Ol8SaeLxCjie894+cCjPR2kTS4FLTqyGnUh2gdUbIqMQZbi98xX/n8nAhCjqrUrOdIfkEA==}
 
-  '@kuralle-syrinx/cf-agents@9.0.0':
-    resolution: {integrity: sha512-rsFKA6L8yoBOcdl1sQGFZ1fy3OYdTEKVrb4djGYgjKjgOeUrLMxiXkx3vsfdXtOB+gyQw9Q2MkXM9T5j/gLm3Q==}
+  '@kuralle-syrinx/cf-agents@10.0.0':
+    resolution: {integrity: sha512-9jjo1xJay8ue3jgIhLg17iHxVKyGb00FJhlX5nLQmDbybwoWcs6bKUQ5rx/gRSxRrCU3aka96ZiSKuU9Zx8INw==}
     peerDependencies:
       agents: '>=0.14.0 <1.0.0'
 
-  '@kuralle-syrinx/core@9.0.0':
-    resolution: {integrity: sha512-ekoaBq5xAAcA23D2s3b+vv9goUu4A0+zmWmQqCFk05EV8WuUbt6CWx5gh/BeDII5T58+SRVCf78DsvjEnFoA9A==}
+  '@kuralle-syrinx/core@10.0.0':
+    resolution: {integrity: sha512-tawfo8MsXYfQFPs+ZNGxGVxZSVS+auUlgXRwjJ9Le1nlevPhW/7lgYFDFV8SkGUPZjqpXQbvd3+ea1lLs30/PQ==}
 
-  '@kuralle-syrinx/deepgram@9.0.0':
-    resolution: {integrity: sha512-c90p2xh29fXm5du0/4yAYx6HpPPTeKoxX6csAQCtEVER2HrUo7uBtoDOmc+404u8W8OcX9rRH9VPeBY4XNUkGA==}
+  '@kuralle-syrinx/deepgram@10.0.0':
+    resolution: {integrity: sha512-OZVgi83wC4xdnFOcocFfakTU34ExMwpjqU5HNr/+r83F8NOtcfZg+Df0srSBQkgM2IKqsZXuPprm5q7LA1XBng==}
 
-  '@kuralle-syrinx/guardrails@9.0.0':
-    resolution: {integrity: sha512-sl3oqTj6jup3DGKBLog5uM4h4/fEwagyty8IBnHQWUduOoyWZw9CMX1LfH9DeogFoo6QkCu+rh+RlSQtiUEz4A==}
+  '@kuralle-syrinx/guardrails@10.0.0':
+    resolution: {integrity: sha512-X7RRFTh1IPIAhHgWP4VXsYkQzrAvxkAWOyHuHVol/ArSoNgFdy+P3wK+C37kyjJNys1ka1QsNa+iv/iT0+eLEA==}
     peerDependencies:
       '@kuralle-agents/core': '>=0.32.0 <1'
     peerDependenciesMeta:
       '@kuralle-agents/core':
         optional: true
 
-  '@kuralle-syrinx/kuralle@9.0.0':
-    resolution: {integrity: sha512-D/civGT0dFe6bogxQ633W4FxFOkFN+T+vaaoAqjLcQCjXZmiF6qrU+8uPlgu0Ei6NbY4FYQ1DJ6k97K1czaFIg==}
+  '@kuralle-syrinx/kuralle@10.0.0':
+    resolution: {integrity: sha512-gvUM5IfOQmRMGXU6SJRCpOyyFZbSRCsE2WPLnu3E01DhDYlDtbwiIjMZOHe4acLdMW59BrkRycZCqPF496oG3g==}
     peerDependencies:
       '@kuralle-agents/core': '>=0.32.0 <1'
 
-  '@kuralle-syrinx/media-wasm@9.0.0':
-    resolution: {integrity: sha512-XOUUYz+apgTiSN8dME84urZGBVWsDUxEM34IgA1bYig66Lj8aGqtgIcQ2wYsrmMeZ1zzf4EA/o7F94vJqt8Tcw==}
+  '@kuralle-syrinx/media-wasm@10.0.0':
+    resolution: {integrity: sha512-PefMAgzF5c8H5UCQR7D+mz6MBXU2SlxD8aT4Gq3U8aTu8Q6ckGnZRqHUMzQMK+TLm0f2+Be2VULGLajvp6N5IA==}
 
-  '@kuralle-syrinx/realtime@9.0.0':
-    resolution: {integrity: sha512-VPGbqSK71XXtCvouvGU5MBbnCPYVJVKJrbvtUu91qMGzdgyYbG3sd8knFdrmiQyBUHwNm0+wIuHcaHzlF07dxw==}
+  '@kuralle-syrinx/realtime@10.0.0':
+    resolution: {integrity: sha512-Ys+l+bNrcT7rH9KVd6ZMaIShzei56mANxqZX+Dq/ItpAyvw0YdRrR+jQPFQc7r2mtzcC0gKNxG6B8TC4jsjb8g==}
 
-  '@kuralle-syrinx/recorder@9.0.0':
-    resolution: {integrity: sha512-RnU2Bs1wACP8y5Lfw5Swcj7f0+Rphw+9Zs7cEDwUo/E8Fu2BiZ8mHCo4tmS9YcvJud3KLFwpuCIfNuFqO+5Q8g==}
+  '@kuralle-syrinx/recorder@10.0.0':
+    resolution: {integrity: sha512-Pae85x3MsptdUi2MGr+Zd0MLX6bL9DM868jGpvyxmDnGC/MnipCurvnyEy7udif6owQpAmXBep9eaezaS2owlg==}
 
-  '@kuralle-syrinx/server-websocket@9.0.0':
-    resolution: {integrity: sha512-cyCVaXyf5YAoxbWgIQQQbkxgMzdjRoJQO9KzIKmzg+sODpnTRf2xLDNtJur3sURBNJ/5NCHP8ls2o+VSAQkkHw==}
+  '@kuralle-syrinx/server-websocket@10.0.0':
+    resolution: {integrity: sha512-T0YgkJLRLGjHYZtoXD/ZmD92/U9mFFOPzHIxvq/lOHxvW2uLh0uRv4n2XWd7oz9yxzEGxs153iI8B4LWLqDspA==}
 
-  '@kuralle-syrinx/silero-vad@9.0.0':
-    resolution: {integrity: sha512-1stSBJhVQbQoOS/uT3LuSnio5bWpzmzPcNerea+8YkpS6nLcCW43fjmhAVNkGdjC3KLUeo6zt/YxxUbJcZXuCA==}
+  '@kuralle-syrinx/silero-vad@10.0.0':
+    resolution: {integrity: sha512-U1Oecp6oL4GqVM/T0uTPRiWUc9QwO/NJtjCQPHIPda1QSI3h3wiDrQPMWuGdjndSz9+0PNMgJBG/JpxqD5a8XA==}
 
-  '@kuralle-syrinx/stt-core@9.0.0':
-    resolution: {integrity: sha512-ZEyzYFOLDc+UWfwsPl0pNd78Q1Po0de3lEw9RI90Ekb+6Zqo0Rce01wdpGyAX5AVBNjZdpQ3gLQKNKKR9avfSQ==}
+  '@kuralle-syrinx/stt-core@10.0.0':
+    resolution: {integrity: sha512-FCy/mjRAUY0HTWAUJ/LqC30NRIxfCgZIDneSFgeUhvTtQ9ueEG0dFmEZJJUE1ntZcGTOICkVLJvXadD90KpDJg==}
 
-  '@kuralle-syrinx/tts-core@9.0.0':
-    resolution: {integrity: sha512-GmNO1u40EpF8WBK+pg228N7IYG67h54lPzT5d+uIbm6Y2EbPs7hetdD+PULGGeVzYIV2IhhrQWp6W+JQSKtyGw==}
+  '@kuralle-syrinx/tts-core@10.0.0':
+    resolution: {integrity: sha512-0W7FGkaK9a2+DrTMZxTXx+mvC8B4wZ4PL7XVFwub4C4fihNic6dT/uIO4R94MsfcWrN4n7DwJtufUH179Hkdpw==}
 
-  '@kuralle-syrinx/ws@9.0.0':
-    resolution: {integrity: sha512-sugv0Zujq4+cpfcHcDRpJ/JsHSrT+tN0z05jrFURXO0+j1G3CpVKksie0W3gB89TjMffsAVB6J6g8spNad74Jg==}
+  '@kuralle-syrinx/ws@10.0.0':
+    resolution: {integrity: sha512-fmo0ZwhJ0ije7cxoia/N9iIIZIAhk+/Ej771eUDb5lop3w00g7p9wn01wahUiI82P/gnft7mXkgJJT6JQW0tKg==}
 
   '@lukeed/csprng@1.1.0':
     resolution: {integrity: sha512-Z7C/xXCiGWsg0KuKsHTKJxbWhpI3Vs5GwLfOean7MGyVFGqdRgBbAjOCh6u4bbjPc/8MJ2pZmK/0DLdCbivLDA==}
@@ -7017,25 +7017,25 @@ snapshots:
     dependencies:
       '@kuralle-agents/rag': 0.28.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
 
-  '@kuralle-syrinx/aisdk@9.0.0':
+  '@kuralle-syrinx/aisdk@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
       ai: 7.1.20(zod@4.6.7)
       zod: 4.6.7
 
-  '@kuralle-syrinx/browser-client@9.0.0':
+  '@kuralle-syrinx/browser-client@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
-      '@kuralle-syrinx/media-wasm': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
+      '@kuralle-syrinx/media-wasm': 10.0.0
 
-  '@kuralle-syrinx/cf-agents@9.0.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))':
+  '@kuralle-syrinx/cf-agents@10.0.0(agents@0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7))':
     dependencies:
-      '@kuralle-syrinx/aisdk': 9.0.0
-      '@kuralle-syrinx/core': 9.0.0
-      '@kuralle-syrinx/realtime': 9.0.0
-      '@kuralle-syrinx/recorder': 9.0.0
-      '@kuralle-syrinx/server-websocket': 9.0.0
-      '@kuralle-syrinx/ws': 9.0.0
+      '@kuralle-syrinx/aisdk': 10.0.0
+      '@kuralle-syrinx/core': 10.0.0
+      '@kuralle-syrinx/realtime': 10.0.0
+      '@kuralle-syrinx/recorder': 10.0.0
+      '@kuralle-syrinx/server-websocket': 10.0.0
+      '@kuralle-syrinx/ws': 10.0.0
       agents: 0.38.1(@ai-sdk/provider@4.0.43)(@babel/core@8.1.9)(@babel/runtime@7.29.20)(@modelcontextprotocol/client@2.6.0)(ai@7.1.20(zod@4.6.7))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(zod@4.6.7))(react@19.2.7)(rolldown@1.1.5)(vite@6.4.3(@types/node@22.19.19)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.22.3)(yaml@2.9.1))(zod@4.6.7)
       aws4fetch: 1.0.20
     transitivePeerDependencies:
@@ -7044,81 +7044,81 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@kuralle-syrinx/core@9.0.0':
+  '@kuralle-syrinx/core@10.0.0':
     dependencies:
-      '@kuralle-syrinx/media-wasm': 9.0.0
+      '@kuralle-syrinx/media-wasm': 10.0.0
 
-  '@kuralle-syrinx/deepgram@9.0.0':
+  '@kuralle-syrinx/deepgram@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
-      '@kuralle-syrinx/stt-core': 9.0.0
-      '@kuralle-syrinx/tts-core': 9.0.0
-      '@kuralle-syrinx/ws': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
+      '@kuralle-syrinx/stt-core': 10.0.0
+      '@kuralle-syrinx/tts-core': 10.0.0
+      '@kuralle-syrinx/ws': 10.0.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@kuralle-syrinx/guardrails@9.0.0(@kuralle-agents/core@0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))':
+  '@kuralle-syrinx/guardrails@10.0.0(@kuralle-agents/core@0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
     optionalDependencies:
       '@kuralle-agents/core': 0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
 
-  '@kuralle-syrinx/kuralle@9.0.0(@kuralle-agents/core@0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))':
+  '@kuralle-syrinx/kuralle@10.0.0(@kuralle-agents/core@0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7))':
     dependencies:
       '@kuralle-agents/core': 0.32.0(ai@7.1.20(zod@4.6.7))(zod@4.6.7)
-      '@kuralle-syrinx/core': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
 
-  '@kuralle-syrinx/media-wasm@9.0.0': {}
+  '@kuralle-syrinx/media-wasm@10.0.0': {}
 
-  '@kuralle-syrinx/realtime@9.0.0':
+  '@kuralle-syrinx/realtime@10.0.0':
     dependencies:
       '@google/genai': 2.8.0
-      '@kuralle-syrinx/core': 9.0.0
-      '@kuralle-syrinx/ws': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
+      '@kuralle-syrinx/ws': 10.0.0
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
       - bufferutil
       - supports-color
       - utf-8-validate
 
-  '@kuralle-syrinx/recorder@9.0.0':
+  '@kuralle-syrinx/recorder@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
 
-  '@kuralle-syrinx/server-websocket@9.0.0':
+  '@kuralle-syrinx/server-websocket@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
-      '@kuralle-syrinx/media-wasm': 9.0.0
-      '@kuralle-syrinx/ws': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
+      '@kuralle-syrinx/media-wasm': 10.0.0
+      '@kuralle-syrinx/ws': 10.0.0
       ws: 8.21.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@kuralle-syrinx/silero-vad@9.0.0':
+  '@kuralle-syrinx/silero-vad@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
 
-  '@kuralle-syrinx/stt-core@9.0.0':
+  '@kuralle-syrinx/stt-core@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
-      '@kuralle-syrinx/ws': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
+      '@kuralle-syrinx/ws': 10.0.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@kuralle-syrinx/tts-core@9.0.0':
+  '@kuralle-syrinx/tts-core@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
-      '@kuralle-syrinx/ws': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
+      '@kuralle-syrinx/ws': 10.0.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@kuralle-syrinx/ws@9.0.0':
+  '@kuralle-syrinx/ws@10.0.0':
     dependencies:
-      '@kuralle-syrinx/core': 9.0.0
+      '@kuralle-syrinx/core': 10.0.0
       ws: 8.21.0
     transitivePeerDependencies:
       - bufferutil
