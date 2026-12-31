@@ -2,6 +2,32 @@
 
 All `@kuralle-syrinx/*` packages are versioned and released in lockstep.
 
+## 10.0.0 — 2026-12-31
+
+The caller always wins: over slow code, over noise, and in any language. A deploy no longer cuts off live calls.
+
+### Breaking
+
+- **The length of the caller's sound decides whether the agent stops, not a list of English words.** The agent stops after 0.4 seconds of the caller's voice in total (`minInterruptionMs` is now 400, not 280). A shorter word, such as "okay" or "හරි", no longer stops the agent and is not lost: it joins the caller's next words, or becomes a turn of its own after 2 seconds of silence. This needs a voice detector (`vad`). Without one, any recognised word stops the agent. See [Building a voice agent](https://syrinx.kuralle.com/guides/building-a-voice-agent/).
+- **The bus never waits for a handler.** With `{ serial: true }`, a handler gets its packets one at a time from its own queue. Before, a slow handler, for example one that saves to a database, held back everything else, also interruptions. `criticalBatchSize`, `isAsync` and `AsyncPacket` are removed.
+- **A graceful shutdown lasts as long as the calls.** `close({ graceful: true })` and `installGracefulShutdown` wait for callers to leave, up to `drainDeadlineMs` (10 seconds by default). Give your platform at least as long before it stops the process.
+- **`core`:** `isBackchannel` and the packets `interaction.duck` and `interaction.resume` are removed. The metric `turn.backchannel_dropped` is now `turn.held_while_agent_speaks`. `vad_speech_activity` and `vad_speech_ended` observations carry `soundMs`.
+- **`realtime`:** `OpenAiCompatibleRealtimeConfig` has no `supportsTruncate`. `caps` decides.
+- **`grok`:** the default voice model is `grok-voice-3.0`.
+
+### Added
+
+- **`turn-detector`:** `TurnDetectorPlugin` and `TurnDetectorInteractionPolicy` take your own function to judge the caller's words, because the built-in check knows only English. The sound model was also trained and tested on English only. See the [package README](https://github.com/kuralle/syrinx/tree/main/packages/turn-detector#use-another-language).
+
+### Fixed
+
+- **A deploy no longer cuts off live calls.** A graceful shutdown closed each call as soon as the queued audio had played, so a silent call ended after 2 ms. New calls were accepted and then dropped. Live calls now go on, with new turns, and new calls are refused at once with close code 1013.
+- **A slow save no longer delays an interruption.** With a handler that took 280 ms, the agent stopped after 279 ms. Now it stops after 0.1 ms.
+- **Amounts stay in one sentence in languages without capital letters.** "රු. 5,000" was sent to text-to-speech as two sentences. The same goes for other abbreviations of single letters, also in Tamil and Hindi.
+- **Deepgram Flux:** a single word that Flux hears in noise counts when the voice detector heard a sound with it. In our test, 16 of 16 such words arrived, where 6 had been lost.
+- **Realtime models are told what the caller heard after every interruption,** also when the model had already finished its answer. Grok supports this too.
+- The guide to voice isolation says what it costs on Node.js: about 17% of a core of an Apple M1 Pro for each call, so about five calls in one process.
+
 ## 9.0.2 — 2026-12-29
 
 ### Fixed

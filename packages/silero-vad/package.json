@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/silero-vad",
-  "version": "9.0.2",
+  "version": "10.0.0",
   "private": false,
   "description": "Silero VAD plugin for Syrinx \u2014 pure WebAssembly voice activity detection for Node and Workers",
   "keywords": [

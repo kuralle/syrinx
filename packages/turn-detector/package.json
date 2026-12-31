@@ -1,6 +1,6 @@
 {
   "name": "@kuralle-syrinx/turn-detector",
-  "version": "9.0.2",
+  "version": "10.0.0",
   "private": false,
   "description": "End-of-turn detection for Syrinx: a streaming turn model in WebAssembly for Node.js and Workers",
   "keywords": [
