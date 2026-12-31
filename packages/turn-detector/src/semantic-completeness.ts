@@ -6,6 +6,8 @@ export interface SemanticCompletenessScore {
   readonly confidence: number;
 }
 
+export type ScoreWords = (text: string) => SemanticCompletenessScore;
+
 export interface SemanticEndpointFusionConfig {
   readonly enabled: boolean;
   readonly finalizeDelayMs: number;

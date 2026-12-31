@@ -95,33 +95,50 @@ describe.each(HOSTS)("Node %s server", (name, path, create, opening, contextId) 
     expect(await closed).toBe(code);
   });
 
-  it("drains gracefully with 1001, but cuts a wedged peer off at the deadline", async () => {
-    const idle = await connect();
-    await idle.answer();
-    const idleClosed = waitForClose(idle.client);
-    await idle.server.close({ graceful: true, drainDeadlineMs: 5_000 });
-    expect(await idleClosed).toBe(1001);
-
-    const busy = await connect();
-    await busy.answer();
-    speak(busy.session, contextId, 16_000 * 30);
-    await readJsonMatching(busy.client, (message) => message.event === "media" || message.type === "tts_chunk");
-    const busyClosed = waitForClose(busy.client);
-    await busy.server.close({ graceful: true, drainDeadlineMs: 60 });
-    expect(await busyClosed).toBe(1006);
-  });
-
-  it("finishes queued audio before a graceful close", async () => {
+  it("lets a live call go on during a graceful close, and closes when the caller leaves", async () => {
     const { client, server, session, answer } = await connect();
     await answer();
-    let frames = 0;
-    client.on("message", (data, isBinary) => {
-      if (!isBinary && /"(media|tts_chunk)"/.test(String(data))) frames += 1;
+    let closed = false;
+    const closing = server.close({ graceful: true, drainDeadlineMs: 30_000 }).then(() => (closed = true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(client.readyState).toBe(WebSocket.OPEN);
+
+    const spoken = readJsonMatching(client, (message) => message.event === "media" || message.type === "tts_chunk");
+    speak(session, contextId, 640);
+    await spoken;
+    expect(closed).toBe(false);
+
+    client.close();
+    await closing;
+    expect(session.state).toBe(SessionState.Closed);
+  });
+
+  it("takes no new calls during a graceful close", async () => {
+    let created = 0;
+    const { client, server } = await connect({
+      createSession: () => {
+        created += 1;
+        return observedSession().session;
+      },
     });
-    speak(session, contextId, 1600);
-    await waitForCondition(() => frames > 0);
-    await server.close({ graceful: true, drainDeadlineMs: 5_000 });
-    expect(frames).toBeGreaterThanOrEqual(name === "browser" ? 4 : 5);
+    await waitForCondition(() => created === 1);
+    const closing = server.close({ graceful: true, drainDeadlineMs: 30_000 });
+
+    const late = new WebSocket(client.url);
+    expect(await waitForClose(late)).toBe(1013);
+    expect(created).toBe(1);
+    client.close();
+    await closing;
+  });
+
+  it("ends the calls that remain at the deadline with 1001", async () => {
+    const { client, server, answer } = await connect();
+    await answer();
+    const closed = waitForClose(client);
+    const startedAt = Date.now();
+    await server.close({ graceful: true, drainDeadlineMs: 200 });
+    expect(await closed).toBe(1001);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(195);
   });
 
   it("terminates peers at once on a plain close", async () => {

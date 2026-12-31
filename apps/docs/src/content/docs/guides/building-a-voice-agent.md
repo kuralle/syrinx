@@ -263,8 +263,10 @@ const server = await createVoiceWebSocketServer({
   maxConcurrentSessions: 100,
 });
 
-installGracefulShutdown(server);
+installGracefulShutdown(server, { drainDeadlineMs: 10 * 60_000 });
 ```
+
+On `SIGTERM`, the server refuses new connections with close code 1013 and lets the live calls go on, with new turns. It closes when the last caller has left. Calls that remain at `drainDeadlineMs` (10 seconds by default) end with code 1001. Give your platform at least as long before it stops the process.
 
 An `Origin` check stops other websites. It does not identify a user, so check a session cookie or a signed token as well.
 

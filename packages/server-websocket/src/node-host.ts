@@ -76,7 +76,6 @@ export async function serveNodeTransport(
   const sessionStore = transport.sessionStore ?? new InMemorySessionStore();
   const limits = resolveLimits(options, { keepAliveIntervalMs: 0, ...transport.limits });
   const heartbeatIntervalMs = nonNegativeInteger(options.heartbeatIntervalMs) ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
-  const live = new Set<ConnectionProtocol>();
 
   wsServer.on("connection", (ws, request) => {
     const connectedAtMs = Date.now();
@@ -89,11 +88,7 @@ export async function serveNodeTransport(
         sessionStore,
         timerPrefix: "voice.node",
         connectedAtMs,
-        onSession: (_session, disposers) => {
-          startWebSocketHeartbeat(ws, heartbeatIntervalMs, disposers);
-          live.add(protocol);
-          disposers.push(() => live.delete(protocol));
-        },
+        onSession: (_session, disposers) => startWebSocketHeartbeat(ws, heartbeatIntervalMs, disposers),
       },
       protocol,
       () => options.createSession(request),
@@ -118,10 +113,11 @@ export async function serveNodeTransport(
     close: async (opts) => {
       if (closing) return;
       closing = true;
-      if (opts?.graceful === true && live.size > 0) {
-        const deadlineMs = Date.now() + (opts.drainDeadlineMs ?? DEFAULT_DRAIN_DEADLINE_MS);
-        await Promise.allSettled([...live].map((protocol) => protocol.drainAndClose(deadlineMs)));
-        await Promise.allSettled([...wsServer.clients].map((client) => waitForWebSocketClose(client, CLOSE_GRACE_MS)));
+      if (opts?.graceful === true) {
+        routed.refuseNew();
+        await allClosed(wsServer, opts.drainDeadlineMs ?? DEFAULT_DRAIN_DEADLINE_MS);
+        for (const client of wsServer.clients) client.close(1001, "server going away");
+        await allClosed(wsServer, CLOSE_GRACE_MS);
       }
       for (const client of wsServer.clients) client.terminate();
       for (const managed of await sessionStore.listAll()) {
@@ -157,6 +153,10 @@ export function serveNodeTelephony<TStart>(
         contextId: options.contextId,
       }),
   });
+}
+
+async function allClosed(wsServer: WebSocketServer, withinMs: number): Promise<void> {
+  await Promise.all([...wsServer.clients].map((client) => waitForWebSocketClose(client, withinMs)));
 }
 
 function waitForWebSocketClose(socket: WebSocket, fallbackMs: number): Promise<void> {

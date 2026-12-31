@@ -3,6 +3,7 @@ export {
   latestTranscript,
   scoreSemanticCompleteness,
   type EndpointFusionDecision,
+  type ScoreWords,
   type SemanticCompletenessLabel,
   type SemanticCompletenessScore,
   type SemanticEndpointFusionConfig,

@@ -55,6 +55,23 @@ describe("TurnDetectorInteractionPolicy", () => {
     await t.policy.close();
   });
 
+  it("judges the words with the caller's own function", async () => {
+    const model = { hear: () => null, score: () => 1, close: () => undefined };
+    const policy = new TurnDetectorInteractionPolicy(() => model, (text) =>
+      text.endsWith("සහ")
+        ? { complete: false, label: "incomplete", confidence: 0.85 }
+        : { complete: true, label: "complete", confidence: 0.55 });
+    await policy.initialize();
+    const pauseAfter = (contextId: string, text: string) => {
+      policy.observe({ kind: "vad_speech_started", contextId, timestampMs: 1000, confidence: 0.95 });
+      policy.observe({ kind: "stt_partial", contextId, timestampMs: 1400, text });
+      return policy.observe({ kind: "vad_speech_ended", contextId, timestampMs: 1500, soundMs: 500, hasActiveTts: false });
+    };
+    expect(pauseAfter("a", "මගේ ගිණුමෙන් රුපියල් දහදාහක් සහ")).toEqual([{ kind: "hold" }]);
+    expect(pauseAfter("b", "මගේ ශේෂය කීයද")).toEqual([expect.objectContaining({ kind: "take_turn" })]);
+    await policy.close();
+  });
+
   it("takes its decision back when the last words show the caller stopped mid-sentence", async () => {
     const t = await openPolicy([1]);
     t.speechStarted();

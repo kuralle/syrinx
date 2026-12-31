@@ -46,6 +46,27 @@ The model gives a new score every 160 ms, also while the caller is silent. The t
 | `early_analysis_ms` | `0` (off) | Quiet time before checking the score early. On a yes, STT is flushed during the pause, so the turn can end as soon as VAD confirms it. Try `96`. Adds STT flushes, and answers callers who pause while explaining too soon more often |
 | `semantic_endpointing_enabled` | `true` | Also check whether the words form a finished thought |
 
+## Use another language
+
+The model was trained and tested on English speech only, and the built-in word check knows only English. Test both with your callers.
+
+To judge by the sound alone, set `semantic_endpointing_enabled` to `false`. To judge the words of your language, pass your own function as the second argument. It gets the caller's words so far, and `complete: false` keeps the turn open for longer:
+
+```ts
+import { TurnDetectorPlugin, openTurnModel, type ScoreWords } from '@kuralle-syrinx/turn-detector';
+
+declare function finishedInSinhala(text: string): boolean;
+
+const scoreSinhala: ScoreWords = (text) =>
+  finishedInSinhala(text)
+    ? { complete: true, label: 'complete', confidence: 0.8 }
+    : { complete: false, label: 'incomplete', confidence: 0.8 };
+
+export const eos = new TurnDetectorPlugin(openTurnModel, scoreSinhala);
+```
+
+`TurnDetectorInteractionPolicy` takes the same two arguments.
+
 ## Use as an interaction policy
 
 `TurnDetectorInteractionPolicy` makes the same decision from the session's policy seam. Do not register `TurnDetectorPlugin` with it.

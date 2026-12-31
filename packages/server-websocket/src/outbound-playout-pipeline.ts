@@ -5,7 +5,6 @@ import { wireBackgroundAudio } from "./background-audio.js";
 import type { PacedPlayoutFrame } from "./paced-playout.js";
 import { PacedPlayoutQueue } from "./paced-playout.js";
 import { PlayoutProgressEmitter } from "./playout-progress.js";
-import { closeSocket } from "./socket-io.js";
 import { requireTtsAudioSampleRate } from "./transport-helpers.js";
 import { onUserTurnEnd } from "./user-turn-end.js";
 
@@ -28,7 +27,6 @@ export interface TelephonyOutboundCallbacks {
 export interface TelephonyOutboundHandle {
   clearPlayout(reason: string): void;
   isIdle(): boolean;
-  drainAndClose(deadlineMs: number): Promise<void>;
 }
 
 export interface RotatableTurnContext {
@@ -173,24 +171,5 @@ export function wireTelephonyOutboundPipeline(args: {
       recordDiscardedPlayout(playout.clear(), reason);
     },
     isIdle: () => playout.idle,
-    drainAndClose: (deadlineMs: number): Promise<void> => {
-      if (!socket.isOpen) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const deadlineTimer = setTimeout(() => {
-          if (socket.terminate) socket.terminate();
-          else socket.dispose();
-          resolve();
-        }, Math.max(0, deadlineMs - Date.now()));
-        const settle = (): void => {
-          clearTimeout(deadlineTimer);
-          resolve();
-        };
-        socket.onClose(settle);
-        playout.enqueueControl(() => {
-          closeSocket(socket, 1001, "server going away");
-          settle();
-        });
-      });
-    },
   };
 }

@@ -23,7 +23,7 @@ import { parseJsonRecord } from "./json-message.js";
 import { wireTelephonyOutboundPipeline, type TelephonyOutboundHandle } from "./outbound-playout-pipeline.js";
 import { forwardSessionEvents, sendInterruption } from "./session-events.js";
 import type { AudioSequenceState, ManagedSession, SessionStore } from "./session-store.js";
-import { closeSocket, sendCapped, sendJsonCapped, socketDataToText } from "./socket-io.js";
+import { sendCapped, sendJsonCapped, socketDataToText } from "./socket-io.js";
 import { gapValue, requireTtsAudioSampleRate, samplesPerFrame, splitFrames } from "./transport-helpers.js";
 import { announceTurnEpoch } from "./turn-epoch.js";
 import { TurnMetricsTracker } from "./turn-metrics.js";
@@ -114,12 +114,6 @@ export class BrowserProtocol implements ConnectionProtocol {
   onDisconnect(): void {
     this.opus.close();
     closeStreamingResamplers(this.resamplers);
-  }
-
-  drainAndClose(deadlineMs: number): Promise<void> {
-    if (this.outbound) return this.outbound.drainAndClose(deadlineMs);
-    closeSocket(this.options.socket, 1001, "server going away");
-    return Promise.resolve();
   }
 
   errorMessage(category: ConnectionErrorCategory, message: string): unknown {

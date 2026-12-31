@@ -2,6 +2,7 @@ import {
   fuseEndpointDecision,
   latestTranscript,
   scoreSemanticCompleteness,
+  type ScoreWords,
   type SemanticEndpointFusionConfig,
 } from "./semantic-completeness.js";
 import {
@@ -91,7 +92,10 @@ export class TurnDetectorPlugin implements VoicePlugin {
     { audioMs: number; firstAudioAtMs: number; timer: ReturnType<typeof setTimeout> | null }
   >();
 
-  constructor(private readonly openModel: OpenTurnModel) {}
+  constructor(
+    private readonly openModel: OpenTurnModel,
+    private readonly scoreWords: ScoreWords = scoreSemanticCompleteness,
+  ) {}
 
   async initialize(bus: PipelineBus, config: PluginConfig): Promise<void> {
     assertSampleRate(config);
@@ -238,7 +242,7 @@ export class TurnDetectorPlugin implements VoicePlugin {
     }
 
     const transcript = latestTranscript(state.finalSegments, state.latestInterim);
-    const semantic = scoreSemanticCompleteness(transcript);
+    const semantic = this.scoreWords(transcript);
     state.semanticComplete = semantic.complete;
 
     if (state.soundComplete && state.semanticComplete && state.speechMs >= this.minSpeechMs) {
@@ -320,7 +324,7 @@ export class TurnDetectorPlugin implements VoicePlugin {
 
     const transcript = latestTranscript(state.finalSegments, state.latestInterim);
     const semantic = transcript.trim()
-      ? scoreSemanticCompleteness(transcript)
+      ? this.scoreWords(transcript)
       : { complete: state.soundComplete, label: "complete" as const, confidence: 0 };
     state.semanticComplete = semantic.complete;
 
@@ -470,7 +474,7 @@ export class TurnDetectorPlugin implements VoicePlugin {
 
   private soundsFinished(state: TurnState): boolean {
     if (!this.semanticEndpointingEnabled) return true;
-    return scoreSemanticCompleteness(latestTranscript(state.finalSegments, state.latestInterim)).complete;
+    return this.scoreWords(latestTranscript(state.finalSegments, state.latestInterim)).complete;
   }
 
   private flushThenCommit(state: TurnState): void {

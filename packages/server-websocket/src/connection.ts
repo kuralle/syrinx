@@ -75,7 +75,6 @@ export interface ConnectionProtocol {
   receive(data: SocketData, isBinary: boolean): void;
   onDisconnect(): void;
   errorMessage(category: ConnectionErrorCategory, message: string): unknown;
-  drainAndClose(deadlineMs: number): Promise<void>;
 }
 
 class StartupTimeoutError extends Error {}

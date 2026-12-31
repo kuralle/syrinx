@@ -13,6 +13,7 @@ export interface TransportAdmissionOptions {
 
 export interface RoutedWebSocketServer {
   readonly wsServer: WebSocketServer;
+  readonly refuseNew: () => void;
   readonly detach: () => void;
 }
 
@@ -84,16 +85,14 @@ export function createRoutedWebSocketServer(
     perMessageDeflate: false,
   });
   const router = getOrCreateRouter(httpServer);
+  let refusing = false;
   const accept = (request: IncomingMessage, socket: Socket, head: Buffer): void => {
     const maxConcurrentSessions = admission?.maxConcurrentSessions;
     const scope = admission?.maxConcurrentSessionsScope ?? "path";
     const activeSessions = scope === "server"
       ? [...router.servers].reduce((sum, server) => sum + server.clients.size, 0)
       : wsServer.clients.size;
-    if (
-      maxConcurrentSessions !== undefined
-      && activeSessions >= maxConcurrentSessions
-    ) {
+    if (refusing || (maxConcurrentSessions !== undefined && activeSessions >= maxConcurrentSessions)) {
       admission?.onAdmissionRejected?.();
       rejectWebSocketAdmission(wsServer, request, socket, head);
       return;
@@ -124,6 +123,9 @@ export function createRoutedWebSocketServer(
   router.servers.add(wsServer);
   return {
     wsServer,
+    refuseNew: () => {
+      refusing = true;
+    },
     detach: () => {
       router.handlers.delete(path);
       router.servers.delete(wsServer);

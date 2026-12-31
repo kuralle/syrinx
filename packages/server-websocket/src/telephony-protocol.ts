@@ -168,10 +168,6 @@ export abstract class TelephonyProtocol<TStart> implements ConnectionProtocol {
     closeStreamingResamplers(this.resamplers);
   }
 
-  drainAndClose(deadlineMs: number): Promise<void> {
-    return this.outbound?.drainAndClose(deadlineMs) ?? Promise.resolve();
-  }
-
   errorMessage(_category: ConnectionErrorCategory, message: string): unknown {
     return this.errorPayload(message);
   }

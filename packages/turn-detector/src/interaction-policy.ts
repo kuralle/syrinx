@@ -10,6 +10,7 @@ import {
   fuseEndpointDecision,
   latestTranscript,
   scoreSemanticCompleteness,
+  type ScoreWords,
   type SemanticEndpointFusionConfig,
 } from "./semantic-completeness.js";
 import {
@@ -56,7 +57,10 @@ export class TurnDetectorInteractionPolicy implements LifecycleInteractionPolicy
   private minSpeechMs = 0;
   private model: TurnModel | null = null;
 
-  constructor(private readonly openModel: OpenTurnModel) {}
+  constructor(
+    private readonly openModel: OpenTurnModel,
+    private readonly scoreWords: ScoreWords = scoreSemanticCompleteness,
+  ) {}
 
   async initialize(config: PluginConfig = {}): Promise<void> {
     assertSampleRate(config);
@@ -175,7 +179,7 @@ export class TurnDetectorInteractionPolicy implements LifecycleInteractionPolicy
       return;
     }
 
-    const semantic = scoreSemanticCompleteness(transcript);
+    const semantic = this.scoreWords(transcript);
     const fusion = fuseEndpointDecision(soundComplete, semantic, state.speechMs, this.fusionConfig());
     if (fusion.release) {
       if (state.decision !== "none") return;

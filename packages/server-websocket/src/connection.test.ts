@@ -13,7 +13,6 @@ const protocol: ConnectionProtocol = {
   receive: () => undefined,
   onDisconnect: () => undefined,
   errorMessage: (category, message) => ({ category, message }),
-  drainAndClose: async () => undefined,
 };
 
 function connect(

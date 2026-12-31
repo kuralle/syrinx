@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { PipelineBusImpl, VoiceAgentSession } from "@kuralle-syrinx/core";
 import { pcm16SamplesToBytes } from "@kuralle-syrinx/core/audio";
 import { collectPackets, pushPacket } from "@kuralle-syrinx/core/testing";
-import { TurnDetectorPlugin, openTurnModel, type TurnModel } from "./index.js";
+import { TurnDetectorPlugin, openTurnModel, type ScoreWords, type TurnModel } from "./index.js";
 
 const TURN = "turn-1";
 const FRAME_10_MS = pcm16SamplesToBytes(new Int16Array(160));
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function openEos(scores: number[], config: Record<string, unknown>) {
+async function openEos(scores: number[], config: Record<string, unknown>, scoreWords?: ScoreWords) {
   let laterScore: number | null = null;
   const model: TurnModel = {
     hear: () => laterScore,
@@ -18,7 +18,7 @@ async function openEos(scores: number[], config: Record<string, unknown>) {
   };
   const bus = new PipelineBusImpl();
   const started = bus.start();
-  const plugin = new TurnDetectorPlugin(() => model);
+  const plugin = new TurnDetectorPlugin(() => model, scoreWords);
   const completions = collectPackets(bus, "eos.turn_complete");
   const finalizeRequests = collectPackets(bus, "stt.finalize");
   const interims = collectPackets(bus, "eos.interim");
@@ -68,6 +68,22 @@ describe("TurnDetectorPlugin", () => {
     t.interim("I have a question");
     await pause(10);
     expect(t.interims).toEqual([expect.objectContaining({ text: "Hi. I have a question" })]);
+    await t.close();
+  });
+
+  it.each([
+    ["මගේ ගිණුමෙන් රුපියල් දහදාහක් සහ", 0],
+    ["මගේ ශේෂය කීයද", 1],
+  ])("judges the words of %j with the function it was given", async (text, turns) => {
+    const t = await openEos([0.9], { finalize_delay_ms: 5, semantic_defer_fallback_ms: 500 }, (heard) =>
+      heard.endsWith("සහ")
+        ? { complete: false, label: "incomplete", confidence: 0.85 }
+        : { complete: true, label: "complete", confidence: 0.55 });
+    t.speechStarted();
+    t.final(text);
+    t.speechEnded();
+    await pause(40);
+    expect(t.completions).toHaveLength(turns);
     await t.close();
   });
 

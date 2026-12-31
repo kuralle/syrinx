@@ -56,6 +56,7 @@ The model's authors tuned it on recordings from the same collection, so expect s
 
 - The caller's audio arrives 44 ms later.
 - With `TurnDetectorPlugin`, the end of a turn was found 50 ms later on average, in 100 recorded turns.
+- On Node.js it uses about 17% of one CPU core for each call, measured on an Apple M1 Pro. All calls in a process share one thread, so one process carries about five such calls. Run more processes to carry more.
 - On Cloudflare Workers it uses about a fifth of a CPU core while someone speaks on a phone call, and almost nothing while the line is quiet.
 
 ## Know the limits

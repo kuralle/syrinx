@@ -595,7 +595,7 @@ describe("VoiceAgentSession", () => {
       const t0 = 700_000;
       pushPacket(session.bus, "vad.speech_ended", "turn-1", {}, t0);
       await sleep(10);
-      pushPacket(session.bus, "llm.delta", "turn-1", { text: "Hi." }, t0 + 300);
+      pushPacket(session.bus, "llm.delta", "turn-1", { text: "Hello." }, t0 + 300);
       await sleep(10);
       pushAudio(session, "turn-1", SILENT_10MS, t0 + 600);
       await sleep(20);

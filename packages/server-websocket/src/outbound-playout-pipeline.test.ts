@@ -74,27 +74,6 @@ describe("wireTelephonyOutboundPipeline", () => {
     expect(Number(cleared[0]!.value)).toBeGreaterThan(0);
     expect(socket.isOpen).toBe(true);
   });
-
-  it("drainAndClose resolves immediately when the playout queue is idle", async () => {
-    const { handle } = wirePipeline();
-    const startedAt = Date.now();
-    await handle.drainAndClose(Date.now() + 30_000);
-    expect(Date.now() - startedAt).toBeLessThan(500);
-  });
-
-  it("drainAndClose settles promptly when the socket closes before queued playout finishes", async () => {
-    const { socket, handle, speak } = wirePipeline([100]);
-    speak();
-    await sleep(50);
-    expect(handle.isIdle()).toBe(false);
-
-    const startedAt = Date.now();
-    const drained = handle.drainAndClose(Date.now() + 30_000);
-    await sleep(10);
-    socket.close(1006, "");
-    await drained;
-    expect(Date.now() - startedAt).toBeLessThan(500);
-  });
 });
 
 describe("installTelephonyTurnRotation", () => {

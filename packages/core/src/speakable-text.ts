@@ -9,7 +9,8 @@ const CALENDAR = new Set(
     ),
   ),
 );
-const INITIALS = /^(\p{Lu}|(\p{L}\.)+\p{L})$/u;
+const INITIALS = /^(\p{Lu}|(\p{L}\p{M}*\.)+\p{L}\p{M}*)$/u;
+const MAY_ABBREVIATE = /^(\p{Lo}\p{M}*|\p{Lu}\p{L})$/u;
 const ENDS_ALONE = /[。！？।॥؟]/;
 const STOP = /[.!?。！？।॥؟]/;
 const CLOSER = /[)\]}"'”’]/;
@@ -93,7 +94,10 @@ export class SpeakableText {
       if (nextWord === undefined) return "unclear";
       return CALENDAR.has(nextWord) ? "not_end" : "end";
     }
-    return INITIALS.test(word) || JOINS_NEXT.has(letters) ? "not_end" : "end";
+    if (INITIALS.test(word) || JOINS_NEXT.has(letters)) return "not_end";
+    if (!MAY_ABBREVIATE.test(word)) return "end";
+    if (following === "") return "unclear";
+    return /\d/.test(following) ? "not_end" : "end";
   }
 }
 

@@ -26,6 +26,22 @@ describe("SpeakableText", () => {
     expect(speak(words(reply))).toEqual(sentences);
   });
 
+  it.each([
+    ["ඔබේ ශේෂය රු. 45,300 කි. තව මොනවද?", ["ඔබේ ශේෂය රු. 45,300 කි.", "තව මොනවද?"]],
+    ["රැස්වීම පෙ.ව. 9.30 ට පටන් ගනී. එන්න.", ["රැස්වීම පෙ.ව. 9.30 ට පටන් ගනී.", "එන්න."]],
+    ["දුර කි.මී. 5 කි. යන්න.", ["දුර කි.මී. 5 කි.", "යන්න."]],
+    ["ලිපිනය නො. 12 පාර. එන්න.", ["ලිපිනය නො. 12 පාර.", "එන්න."]],
+    ["ස්තුතියි. එන්න.", ["ස්තුතියි.", "එන්න."]],
+    ["உங்கள் இருப்பு ரூ. 500. நன்றி. வணக்கம்.", ["உங்கள் இருப்பு ரூ. 500.", "நன்றி.", "வணக்கம்."]],
+    ["आपका शेष रु. 500 है। धन्यवाद।", ["आपका शेष रु. 500 है।", "धन्यवाद।"]],
+    ["Your balance is Rs. 45,300 today. Thanks, Mia. Bye.", ["Your balance is Rs. 45,300 today.", "Thanks, Mia.", "Bye."]],
+  ])("keeps an abbreviation with its number in %j, a few characters at a time", (reply, sentences) => {
+    for (const size of [1, 2, 3]) {
+      const parts = Array.from({ length: Math.ceil(reply.length / size) }, (_, i) => reply.slice(i * size, (i + 1) * size));
+      expect(speak(parts)).toEqual(sentences);
+    }
+  });
+
   it("ends a sentence without a space in Japanese", () => {
     expect(speak([..."こんにちは。元気ですか？はい。"])).toEqual(["こんにちは。", "元気ですか？", "はい。"]);
   });
